@@ -201,6 +201,26 @@ Because `systemd-boot` is signed directly with `SECUREBOOT_KEY`, UEFI firmware
 checks `BOOTX64.EFI` (or `BOOTAA64.EFI` on ARM64) against your custom signature
 database without needing Microsoft third-party UEFI CA certificates.
 
+## PlayStation 4 / PS4 Pro
+
+This project builds `distro.tar.xz` for the PS4 installer. For the full
+installation procedure (kernel, initramfs, payloads, rescue shell) see the
+[PS4 Linux Tutorial](https://dionkill.github.io/ps4-linux-tutorial/).
+
+Security modules (AppArmor, Landlock, etc.) are enabled via `bootargs.txt`,
+which the PS4 loader appends to the kernel command line (the kernel does not
+read the file itself). Example line:
+
+```
+lsm=landlock,lockdown,yama,integrity,apparmor,bpf
+```
+
+Whether this works depends on the kernel build: it needs
+`CONFIG_SECURITY_APPARMOR=y` and `CONFIG_AUDIT=y`. The 7.3.4 release ships a
+`.config`, so verify with `grep CONFIG_SECURITY_APPARMOR .config` before
+relying on it. If AppArmor is not compiled in, omit it from the `lsm=` list
+and from the install (`sec-policy/apparmor-d`).
+
 ## Attribution
 
 - `bin/build.py` is derived from `targets/stage1/build.py` in [Gentoo Catalyst](https://gitweb.gentoo.org/proj/catalyst.git/) (Copyright 1999-2024 Gentoo Authors) and is licensed under `GPL-2.0-or-later`.

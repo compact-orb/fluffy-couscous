@@ -1,0 +1,12 @@
+# For profiles that boot this project's own kernel with UEFI Secure Boot.
+app-admin/eclean-kernel
+app-crypt/tpm2-tools
+net-vpn/amneziawg-modules
+sys-apps/fwupd
+sys-boot/mokutil
+sys-boot/plymouth
+sys-boot/shim
+sys-firmware/sof-firmware
+sys-kernel/gentoo-kernel
+sys-kernel/installkernel
+sys-kernel/linux-firmware

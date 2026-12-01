@@ -374,12 +374,15 @@ tar_create() {
     local source_dir="${2}"
     shift 2
 
+    local compress_program
+    compress_program="${TAR_COMPRESS_PROGRAM:-zstd --long=31 --threads=0 -9}"
+
     tar --create \
         --directory="${source_dir}" \
         --file="${archive}" \
         --numeric-owner \
         --preserve-permissions \
-        --use-compress-program="zstd --long=31 --threads=0 -9" \
+        --use-compress-program="${compress_program}" \
         --xattrs-include="*.*" \
         "${@}"
 }
