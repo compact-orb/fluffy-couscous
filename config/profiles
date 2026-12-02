@@ -1,5 +1,5 @@
 # Format: <repo:profile/path> <package_set ...>
 automatic-journey:amd64/goldmont-plus/gnome common uefi amd64 goldmont-plus
-# automatic-journey:amd64/ps4/gnome         common amd64
+automatic-journey:amd64/ps4/gnome           common amd64
 automatic-journey:amd64/x86-64-v3/gnome     common uefi amd64 x86-64-v3
 # automatic-journey:arm64/armv8.2-a/gnome   common
