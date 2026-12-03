@@ -102,7 +102,6 @@ tar_create "${OUTPUT_FILE}" "${STAGE_DIR}" \
     --exclude="./root/*" \
     --exclude="./tmp/*" \
     --exclude="./var/cache/*" \
-    --exclude="./var/db/repos/*" \
     --exclude="./var/lib/systemd/catalog/database" \
     --exclude="./var/log/*" \
     --exclude="./var/tmp/*" \
