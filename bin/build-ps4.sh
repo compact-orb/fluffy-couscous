@@ -88,6 +88,7 @@ done
 
 # === Archive ===
 
+log_info "Creating rootfs archive"
 export TAR_COMPRESS_PROGRAM='xz --threads=0'
 tar_create "${OUTPUT_FILE}" "${STAGE_DIR}" \
     --exclude=".${PORTAGE_GPG_DIR}" \
