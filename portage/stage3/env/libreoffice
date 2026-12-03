@@ -1,0 +1,2 @@
+# LibreOffice's Makefile aborts root builds unless $container is set.
+container="chroot"
