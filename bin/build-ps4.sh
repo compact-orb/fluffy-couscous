@@ -64,7 +64,10 @@ chroot_run "${STAGE_DIR}" '
     '
 IFS=$'\n\t'
 
-finalize_target_portage "${STAGE_DIR}" "${PROFILE}"
+configure_portage_profile "${STAGE_DIR}" "${PROFILE}"
+unmount_repos
+persist_ebuild_repositories "${STAGE_DIR}"
+create_empty_file "${STAGE_DIR}/etc/portage/make.conf"
 
 # === Chroot Cleanup ===
 
