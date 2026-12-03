@@ -53,6 +53,7 @@ install_packages=(
     "sys-process/audit"
 )
 
+IFS=" "
 chroot_run "${STAGE_DIR}" '
     emerge --deep --jobs="$(nproc)" --newuse --update @world \
         '"${install_packages[*]}"'
@@ -61,6 +62,7 @@ chroot_run "${STAGE_DIR}" '
     ansible-pull --url="'"${ANSIBLE_PULL_URL}"'"
     passwd --delete "root"
     '
+IFS=$'\n\t'
 
 finalize_target_portage "${STAGE_DIR}" "${PROFILE}"
 
