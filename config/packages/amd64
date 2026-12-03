@@ -1,5 +1,6 @@
 app-admin/bitwarden-desktop-bin
 games-util/steam-launcher
 mail-client/thunderbird-bin
+media-video/libva-utils
 sys-firmware/intel-microcode
 www-client/google-chrome
