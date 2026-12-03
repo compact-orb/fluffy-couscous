@@ -5,13 +5,8 @@ IFS=$'\n\t'
 # === CLI Arguments & Setup ===
 
 required_commands=(
-    "awk"
-    "chmod"
-    "date"
     "dirname"
     "realpath"
-    "sed"
-    "tar"
     "xz"
 )
 
@@ -28,6 +23,7 @@ readonly PROFILE
 
 check_root
 check_required_commands
+
 readonly STAGE_DIR="${BUILD_DIR}/stage"
 readonly OUTPUT_FILE="${BUILD_DIR}/distro.tar.xz"
 readonly OUTPUT_SIG_FILE="${OUTPUT_FILE}.sig"
@@ -41,8 +37,6 @@ configure_portage "${STAGE_DIR}" "${PROFILE}" "install"
 mount_repos "${STAGE_DIR}"
 
 mount_binary_packages "${STAGE_DIR}" "${PROFILE}"
-
-create_empty_file "${STAGE_DIR}/etc/machine-id"
 
 # === Build Rootfs ===
 
@@ -60,17 +54,12 @@ install_packages=(
 )
 
 chroot_run "${STAGE_DIR}" '
-    emerge --jobs="$(nproc)" --buildpkg=n --usepkgonly \
+    emerge --deep --jobs="$(nproc)" --newuse --update @world \
         '"${install_packages[*]}"'
     emerge --depclean
     systemctl preset-all
     ansible-pull --url="'"${ANSIBLE_PULL_URL}"'"
     passwd --delete "root"
-    systemctl disable systemd-networkd.service \
-        systemd-networkd-wait-online.service
-    systemctl enable NetworkManager.service \
-        NetworkManager-wait-online.service systemd-resolved.service
-    /usr/lib/systemd/systemd-update-done
     '
 
 finalize_target_portage "${STAGE_DIR}" "${PROFILE}"
@@ -83,7 +72,9 @@ force_remove "${STAGE_DIR}/etc/resolv.conf"
 create_symbolic_link "/run/systemd/resolve/stub-resolv.conf" \
     "${STAGE_DIR}/etc/resolv.conf"
 
-# Remove machine-specific identifiers so the tarball is reusable.
+# Remove machine-specific files so the image can be reused.
+log_info "Removing machine-specific identifiers from image"
+create_empty_file "${STAGE_DIR}/etc/machine-id"
 force_remove "${STAGE_DIR}/var/lib/dbus/machine-id"
 force_remove "${STAGE_DIR}/etc/hostname"
 force_remove "${STAGE_DIR}/root/.ansible"
@@ -95,25 +86,23 @@ done
 
 # === Archive ===
 
-export TAR_COMPRESS_PROGRAM='xz --threads=0 -9'
+export TAR_COMPRESS_PROGRAM='xz --threads=0'
 tar_create "${OUTPUT_FILE}" "${STAGE_DIR}" \
+    --exclude=".${PORTAGE_GPG_DIR}" \
+    --exclude=".${PORTAGE_SECUREBOOT_DIR}" \
+    --exclude="./.criu" \
+    --exclude="./.oldroot" \
     --exclude="./boot/*" \
-    --exclude="./etc/dracut.conf.d" \
     --exclude="./etc/kernel" \
-    --exclude="./etc/portage" \
     --exclude="./etc/machine-id" \
     --exclude="./etc/resolv.conf" \
-    --exclude="./lib/firmware/*" \
     --exclude="./root/*" \
     --exclude="./tmp/*" \
-    --exclude="./usr/lib/firmware/*" \
     --exclude="./var/cache/*" \
-    --exclude="./var/db/repos" \
+    --exclude="./var/db/repos/*" \
     --exclude="./var/lib/systemd/catalog/database" \
     --exclude="./var/log/*" \
     --exclude="./var/tmp/*" \
-    --exclude=".${PORTAGE_GPG_DIR}" \
-    --exclude=".${PORTAGE_SECUREBOOT_DIR}" \
     "."
 
 # === Upload ===
@@ -126,3 +115,5 @@ upload_to_storageto "${OUTPUT_SIG_FILE}"
 force_remove "${OUTPUT_FILE}"
 force_remove "${OUTPUT_SIG_FILE}"
 force_remove "${STAGE_DIR}"
+
+log_info "PS4 image build finished."

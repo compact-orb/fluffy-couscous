@@ -29,6 +29,11 @@ jobs:
 
       - uses: ./.github/actions/setup-tools
 
+      - name: Install Host Dependencies
+        run: |
+          sudo apt update
+          sudo apt install --no-install-recommends --yes criu
+
       - name: Run build-ps4.sh
         run: |
           # Workaround for stripping carriage return characters from GitHub
