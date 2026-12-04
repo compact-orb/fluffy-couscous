@@ -1,5 +1,6 @@
 app-admin/bitwarden-desktop-bin
 games-util/bottles
+games-util/mcpelauncher
 games-util/steam-launcher
 mail-client/thunderbird-bin
 media-video/libva-utils
