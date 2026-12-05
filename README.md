@@ -229,7 +229,7 @@ setup and boot file paths, see the
 3. Optional: increase the image size before copying (example: 64 GiB):
 
    ```bash
-   truncate --size 64G linux.img
+   truncate --size=64G linux.img
    ```
 
 4. Copy `linux.img` directly to `/user/app/linux.img` on the PS4 (bypassing
