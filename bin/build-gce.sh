@@ -104,7 +104,7 @@ mount_binary_packages "${TARGET_ROOT}" "${PROFILE}"
 
 create_directory "${TARGET_ROOT}/etc/kernel"
 create_file "${TARGET_ROOT}/etc/kernel/cmdline" \
-    "rw console=tty0 console=ttyS0,38400n8d lsm=landlock,yama,apparmor,bpf"
+    "rw console=tty0 console=ttyS0,38400n8d lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality"
 
 install_packages=(
     "app-admin/ansible"
