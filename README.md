@@ -23,6 +23,9 @@ Catalyst:
 - **Google Cloud Image (`bin/build-gce.sh`)**: Builds a Google Compute Engine
   (GCE) custom raw disk image (`disk.raw`) packaged for import, with UEFI direct
   `systemd-boot`.
+- **PlayStation 4 Image (`bin/build-ps4.sh`)**: Builds a compressed Btrfs raw
+  disk image (`linux.img.tar.zst`) for PlayStation 4 / PS4 Pro with
+  `thebe-initramfs`.
 - **System Installer (`bin/install.sh`)**: Installs Gentoo onto target storage
   using binary packages, with automatic GPT partitioning (DPS), LUKS2
   encryption, TPM2 unlock, and Btrfs subvolumes.
@@ -114,6 +117,9 @@ sudo ./bin/build-install.sh --profile "automatic-journey:arm64/armv8.2-a/gnome"
 sudo ./bin/build-gce.sh --profile "automatic-journey:amd64/x86-64-v3/gnome"
 sudo ./bin/build-gce.sh --profile "automatic-journey:arm64/armv8.2-a/gnome"
 
+# Build PlayStation 4 disk image
+sudo ./bin/build-ps4.sh --profile "automatic-journey:amd64/ps4/gnome"
+
 # Install target system from booted live media
 sudo install.sh \
   --drive /dev/nvme0n1 \
@@ -151,7 +157,7 @@ Workflows set a 5.5-hour timer (`--timeout="330m"`) by default. When a build
 times out, CRIU (`criu dump` / `criu restore`) saves the running `emerge`
 processes, uploads the intermediate Btrfs image to S3, and resumes on the next
 job (up to 8 attempts for `Build` and `Bootstrap`, and up to 4 attempts for
-`Update`). Old snapshots are deleted automatically, though setting a 1–2 day
+`Update`). Old snapshots are deleted automatically, though setting a 1-2 day
 expiration rule on `resumes/` in S3 is recommended.
 
 ## Google Cloud Custom Images (Secure Boot)
@@ -203,23 +209,54 @@ database without needing Microsoft third-party UEFI CA certificates.
 
 ## PlayStation 4 / PS4 Pro
 
-This project builds `distro.tar.xz` for the PS4 installer. For the full
-installation procedure (kernel, initramfs, payloads, rescue shell) see the
+`bin/build-ps4.sh` builds a 10 GiB unpartitioned Btrfs disk image packaged as
+`linux.img.tar.zst`, intended for the
+[`rmuxnet/linux`](https://gitlab.com/rmuxnet/linux) 7.3.4 kernel and
+[`thebe-initramfs`](https://gitlab.com/gaycorp/thebe-initramfs). For payload
+setup and boot file paths, see the
 [PS4 Linux Tutorial](https://dionkill.github.io/ps4-linux-tutorial/).
 
-Security modules (AppArmor, Landlock, etc.) are enabled via `bootargs.txt`,
-which the PS4 loader appends to the kernel command line (the kernel does not
-read the file itself). Example line:
+### Installation
 
-```
-lsm=landlock,lockdown,yama,integrity,apparmor,bpf
+1. Copy the 7.3.4 `bzImage` and latest `thebe-initramfs` (`initramfs.cpio.gz`)
+   to the PS4 boot directory.
+2. Extract the disk image on your PC:
+
+   ```bash
+   tar --extract --file="linux.img.tar.zst"
+   ```
+
+3. Optional: increase the image size before copying (example: 64 GiB):
+
+   ```bash
+   truncate --size 64G linux.img
+   ```
+
+4. Copy `linux.img` directly to `/user/app/linux.img` on the PS4 (bypassing
+   `install-linux-int.sh`).
+5. Boot into Linux, log in as `root` (empty password), create a user in
+   `wheel`, and lock `root` (`passwd --lock root`). If you expanded `linux.img`
+   in step 3, grow the filesystem online:
+
+   ```bash
+   sudo btrfs filesystem resize max /
+   ```
+
+### `bootargs.txt`
+
+Example `bootargs.txt` (enables PS4 swap, hides post-initramfs boot text with
+Plymouth, and enables LSMs):
+
+```text
+quiet splash systemd.show_status=false vt.global_cursor_default=0 rd.swap lsm=landlock,lockdown,yama,integrity,apparmor,bpf video=HDMI-A-1:1920x1080@60D
 ```
 
-Whether this works depends on the kernel build: it needs
-`CONFIG_SECURITY_APPARMOR=y` and `CONFIG_AUDIT=y`. The 7.3.4 release ships a
-`.config`, so verify with `grep CONFIG_SECURITY_APPARMOR .config` before
-relying on it. If AppArmor is not compiled in, omit it from the `lsm=` list
-and from the install (`sec-policy/apparmor-d`).
+Note: `video=HDMI-A-1:1920x1080@60D` is a workaround for the author's TV only;
+remove it unless your display needs a forced 1080p60 mode.
+
+Verify that your 7.3.4 kernel `.config` includes `CONFIG_BTRFS_FS=y`,
+`CONFIG_SECURITY_APPARMOR=y`, and `CONFIG_AUDIT=y`. If AppArmor is not compiled
+in, omit it from `lsm=` and from `bin/build-ps4.sh` (`sec-policy/apparmor-d`).
 
 ## Attribution
 

@@ -32,7 +32,7 @@ jobs:
       - name: Install Host Dependencies
         run: |
           sudo apt update
-          sudo apt install --no-install-recommends --yes criu
+          sudo apt install --no-install-recommends --yes btrfs-progs criu zstd
 
       - name: Run build-ps4.sh
         run: |

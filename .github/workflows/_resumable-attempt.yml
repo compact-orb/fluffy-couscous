@@ -94,7 +94,7 @@ jobs:
           sudo apt clean
 
       - name: Disable io_uring for CRIU
-        run: sudo sysctl -w kernel.io_uring_disabled=2
+        run: sudo sysctl --write kernel.io_uring_disabled=2
 
       - name: Initialize Runner Filesystem
         if: ${{ inputs.attempt == 1 && fromJson(inputs.config).github_hosted }}
