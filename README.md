@@ -211,7 +211,7 @@ database without needing Microsoft third-party UEFI CA certificates.
 
 `bin/build-ps4.sh` builds a 10 GiB unpartitioned Btrfs disk image packaged as
 `linux.img.tar.zst`, intended for the
-[`rmuxnet/linux`](https://gitlab.com/rmuxnet/linux) 7.3.4 kernel and
+[`rmuxnet/linux`](https://gitlab.com/rmuxnet/linux) kernel and
 [`thebe-initramfs`](https://gitlab.com/gaycorp/thebe-initramfs). For payload
 setup and boot file paths, see the
 [PS4 Linux Tutorial](https://dionkill.github.io/ps4-linux-tutorial/).
@@ -252,10 +252,6 @@ lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality quiet systemd.s
 
 Note: `video=HDMI-A-1:1920x1080@60D` is a workaround for the author's TV only;
 remove it unless your display needs a forced 1080p60 mode.
-
-Verify that your 7.3.4 kernel `.config` includes `CONFIG_BTRFS_FS=y`,
-`CONFIG_SECURITY_APPARMOR=y`, and `CONFIG_AUDIT=y`. If AppArmor is not compiled
-in, omit it from `lsm=` and from `bin/build-ps4.sh` (`sec-policy/apparmor-d`).
 
 ## Attribution
 
