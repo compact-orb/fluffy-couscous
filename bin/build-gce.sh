@@ -135,7 +135,8 @@ chroot_run "${TARGET_ROOT}" '
     '
 IFS=$'\n\t'
 
-generate_target_fstab "${TARGET_ROOT}" "${ROOT_UUID}" "${BOOT_UUID}"
+generate_target_fstab "${TARGET_ROOT}" "${ROOT_UUID}" "${BOOT_UUID}" \
+    "${SWAP_SIZE_GIB}"
 
 install_secureboot_cert "${TARGET_ROOT}"
 

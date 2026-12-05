@@ -48,92 +48,6 @@ readonly TARGET_ROOT="${BUILD_DIR}/target"
 readonly OUTPUT_FILE="${PS4_DIR}/linux.img.tar.zst"
 readonly OUTPUT_SIG_FILE="${OUTPUT_FILE}.sig"
 
-mount_ps4_subvolumes() {
-    local array_name="${1}"
-    local root_target_dev="${2}"
-    local target_root="${3}"
-    log_info "Mounting PS4 target subvolumes to ${target_root}"
-
-    create_directory "${target_root}"
-    managed_mount "${array_name}" \
-        --options "${ROOT_MOUNT_OPTIONS},subvol=@" \
-        --types "btrfs" \
-        "${root_target_dev}" \
-        "${target_root}"
-
-    create_directory "${target_root}/home"
-    managed_mount "${array_name}" \
-        --options "${HOME_MOUNT_OPTIONS},subvol=@home" \
-        --types "btrfs" \
-        "${root_target_dev}" \
-        "${target_root}/home"
-
-    create_directory "${target_root}/var/log"
-    managed_mount "${array_name}" \
-        --options "${VAR_LOG_MOUNT_OPTIONS},subvol=@var_log" \
-        --types "btrfs" \
-        "${root_target_dev}" \
-        "${target_root}/var/log"
-
-    create_directory "${target_root}/var/tmp"
-    managed_mount "${array_name}" \
-        --options "${VAR_TMP_MOUNT_OPTIONS},subvol=@var_tmp" \
-        --types "btrfs" \
-        "${root_target_dev}" \
-        "${target_root}/var/tmp"
-    chmod 1777 "${target_root}/var/tmp"
-
-    create_directory "${target_root}/var/tmp/portage"
-    managed_mount "${array_name}" \
-        --options "${PORTAGE_TMP_MOUNT_OPTIONS},subvol=@var_tmp_portage" \
-        --types "btrfs" \
-        "${root_target_dev}" \
-        "${target_root}/var/tmp/portage"
-    chmod 0775 "${target_root}/var/tmp/portage"
-
-    create_directory "${target_root}/var/cache/binpkgs"
-    managed_mount "${array_name}" \
-        --options \
-        "${VAR_CACHE_BINPKGS_MOUNT_OPTIONS},subvol=@var_cache_binpkgs" \
-        --types "btrfs" \
-        "${root_target_dev}" \
-        "${target_root}/var/cache/binpkgs"
-    chmod 0755 "${target_root}/var/cache/binpkgs"
-
-    create_directory "${target_root}/var/cache/binhost"
-    managed_mount "${array_name}" \
-        --options \
-        "${VAR_CACHE_BINHOST_MOUNT_OPTIONS},subvol=@var_cache_binhost" \
-        --types "btrfs" \
-        "${root_target_dev}" \
-        "${target_root}/var/cache/binhost"
-    chmod 0755 "${target_root}/var/cache/binhost"
-}
-
-generate_ps4_fstab() {
-    local target_root="${1}"
-    local root_uuid="${2}"
-    log_info "Generating fstab for ${target_root}"
-
-    local fstab_file="${target_root}/etc/fstab"
-    local portage_opts="${PORTAGE_TMP_MOUNT_OPTIONS},subvol=@var_tmp_portage"
-    local binpkg_opts=\
-"${VAR_CACHE_BINPKGS_MOUNT_OPTIONS},subvol=@var_cache_binpkgs"
-    local binhost_opts=\
-"${VAR_CACHE_BINHOST_MOUNT_OPTIONS},subvol=@var_cache_binhost"
-
-    create_file "${fstab_file}" \
-"UUID=${root_uuid} / btrfs ${ROOT_MOUNT_OPTIONS},subvol=@ 0 0
-UUID=${root_uuid} /home btrfs ${HOME_MOUNT_OPTIONS},subvol=@home 0 0
-UUID=${root_uuid} /var/log btrfs ${VAR_LOG_MOUNT_OPTIONS},subvol=@var_log 0 0
-UUID=${root_uuid} /var/tmp btrfs ${VAR_TMP_MOUNT_OPTIONS},subvol=@var_tmp 0 0
-UUID=${root_uuid} /var/tmp/portage btrfs ${portage_opts} 0 0
-UUID=${root_uuid} /var/cache/binpkgs btrfs ${binpkg_opts} 0 0
-UUID=${root_uuid} /var/cache/binhost btrfs ${binhost_opts} 0 0
-tmpfs /tmp tmpfs defaults,noatime,nodev,nosuid,noexec,mode=1777 0 0
-tmpfs /dev/shm tmpfs defaults,noatime,nodev,nosuid,noexec 0 0"
-}
-
 # === Create Raw Btrfs Disk Image ===
 
 create_directory "${RAW_DIR}"
@@ -150,7 +64,8 @@ readonly ROOT_UUID="$(blkid --match-tag=UUID --output=value "${loop_dev}")"
 
 prepare_target_subvolumes "${loop_dev}"
 _active_ps4_mounts=()
-mount_ps4_subvolumes "_active_ps4_mounts" "${loop_dev}" "${TARGET_ROOT}"
+mount_target_subvolumes "_active_ps4_mounts" "${loop_dev}" "" \
+    "${TARGET_ROOT}"
 
 # === Environment Preparation ===
 
@@ -188,7 +103,7 @@ chroot_run "${TARGET_ROOT}" '
     '
 IFS=$'\n\t'
 
-generate_ps4_fstab "${TARGET_ROOT}" "${ROOT_UUID}"
+generate_target_fstab "${TARGET_ROOT}" "${ROOT_UUID}" ""
 
 # Workaround for the author's TV only.
 monitors_xml='<monitors version="2">

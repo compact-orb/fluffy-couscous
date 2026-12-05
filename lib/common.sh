@@ -1237,12 +1237,14 @@ mount_target_subvolumes() {
         "${root_target_dev}" \
         "${target_root}"
 
-    create_directory "${target_root}/boot"
-    managed_mount "${array_name}" \
-        --options "${BOOT_MOUNT_OPTIONS}" \
-        --types "vfat" \
-        "${boot_partition}" \
-        "${target_root}/boot"
+    if [[ -n "${boot_partition}" ]]; then
+        create_directory "${target_root}/boot"
+        managed_mount "${array_name}" \
+            --options "${BOOT_MOUNT_OPTIONS}" \
+            --types "vfat" \
+            "${boot_partition}" \
+            "${target_root}/boot"
+    fi
 
     create_directory "${target_root}/home"
     managed_mount "${array_name}" \
@@ -1292,14 +1294,14 @@ mount_target_subvolumes() {
         "${target_root}/var/cache/binhost"
     chmod 0755 "${target_root}/var/cache/binhost"
 
-    create_directory "${target_root}/swap"
-    managed_mount "${array_name}" \
-        --options "${SWAP_MOUNT_OPTIONS},subvol=@swap" \
-        --types "btrfs" \
-        "${root_target_dev}" \
-        "${target_root}/swap"
-
     if (( swap_size_gib > 0 )); then
+        create_directory "${target_root}/swap"
+        managed_mount "${array_name}" \
+            --options "${SWAP_MOUNT_OPTIONS},subvol=@swap" \
+            --types "btrfs" \
+            "${root_target_dev}" \
+            "${target_root}/swap"
+
         btrfs filesystem mkswapfile --size "${swap_size_gib}g" \
             "${target_root}/swap/swapfile"
     fi
@@ -1309,6 +1311,7 @@ generate_target_fstab() {
     local target_root="${1}"
     local root_uuid="${2}"
     local boot_uuid="${3}"
+    local swap_size_gib="${4:-0}"
     log_info "Generating fstab for ${target_root}"
 
     local fstab_file="${target_root}/etc/fstab"
@@ -1318,19 +1321,39 @@ generate_target_fstab() {
     local binhost_opts=\
 "${VAR_CACHE_BINHOST_MOUNT_OPTIONS},subvol=@var_cache_binhost"
 
-    create_file "${fstab_file}" \
-"UUID=${root_uuid} / btrfs ${ROOT_MOUNT_OPTIONS},subvol=@ 0 0
-UUID=${boot_uuid} /boot vfat ${BOOT_MOUNT_OPTIONS} 0 2
-UUID=${root_uuid} /home btrfs ${HOME_MOUNT_OPTIONS},subvol=@home 0 0
-UUID=${root_uuid} /var/log btrfs ${VAR_LOG_MOUNT_OPTIONS},subvol=@var_log 0 0
-UUID=${root_uuid} /var/tmp btrfs ${VAR_TMP_MOUNT_OPTIONS},subvol=@var_tmp 0 0
-UUID=${root_uuid} /var/tmp/portage btrfs ${portage_opts} 0 0
-UUID=${root_uuid} /var/cache/binpkgs btrfs ${binpkg_opts} 0 0
-UUID=${root_uuid} /var/cache/binhost btrfs ${binhost_opts} 0 0
-UUID=${root_uuid} /swap btrfs ${SWAP_MOUNT_OPTIONS},subvol=@swap 0 0
-/swap/swapfile none swap defaults 0 0
-tmpfs /tmp tmpfs defaults,noatime,nodev,nosuid,noexec,mode=1777 0 0
-tmpfs /dev/shm tmpfs defaults,noatime,nodev,nosuid,noexec 0 0"
+    local -a entries=(
+        "UUID=${root_uuid} / btrfs ${ROOT_MOUNT_OPTIONS},subvol=@ 0 0"
+    )
+    if [[ -n "${boot_uuid}" ]]; then
+        entries+=(
+            "UUID=${boot_uuid} /boot vfat ${BOOT_MOUNT_OPTIONS} 0 2"
+        )
+    fi
+    entries+=(
+        "UUID=${root_uuid} /home btrfs ${HOME_MOUNT_OPTIONS},subvol=@home 0 0"
+        "UUID=${root_uuid} /var/log btrfs \
+${VAR_LOG_MOUNT_OPTIONS},subvol=@var_log 0 0"
+        "UUID=${root_uuid} /var/tmp btrfs \
+${VAR_TMP_MOUNT_OPTIONS},subvol=@var_tmp 0 0"
+        "UUID=${root_uuid} /var/tmp/portage btrfs ${portage_opts} 0 0"
+        "UUID=${root_uuid} /var/cache/binpkgs btrfs ${binpkg_opts} 0 0"
+        "UUID=${root_uuid} /var/cache/binhost btrfs ${binhost_opts} 0 0"
+    )
+    if (( swap_size_gib > 0 )); then
+        entries+=(
+            "UUID=${root_uuid} /swap btrfs \
+${SWAP_MOUNT_OPTIONS},subvol=@swap 0 0"
+            "/swap/swapfile none swap defaults 0 0"
+        )
+    fi
+    entries+=(
+        "tmpfs /tmp tmpfs defaults,noatime,nodev,nosuid,noexec,mode=1777 0 0"
+        "tmpfs /dev/shm tmpfs defaults,noatime,nodev,nosuid,noexec 0 0"
+    )
+
+    local fstab_content
+    fstab_content="$(printf '%s\n' "${entries[@]}")"
+    create_file "${fstab_file}" "${fstab_content}"
 }
 
 install_secureboot_cert() {
