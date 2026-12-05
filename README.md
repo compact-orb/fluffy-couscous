@@ -244,11 +244,10 @@ setup and boot file paths, see the
 
 ### `bootargs.txt`
 
-Example `bootargs.txt` (enables PS4 swap, hides post-initramfs boot text with
-Plymouth, and enables LSMs):
+Example `bootargs.txt` (enables PS4 swap, hides post-initramfs boot text, and enables LSMs):
 
 ```text
-quiet splash systemd.show_status=false vt.global_cursor_default=0 rd.swap lsm=landlock,lockdown,yama,integrity,apparmor,bpf video=HDMI-A-1:1920x1080@60D
+quiet systemd.show_status=false vt.global_cursor_default=0 rd.swap lsm=landlock,lockdown,yama,integrity,apparmor,bpf video=HDMI-A-1:1920x1080@60D
 ```
 
 Note: `video=HDMI-A-1:1920x1080@60D` is a workaround for the author's TV only;

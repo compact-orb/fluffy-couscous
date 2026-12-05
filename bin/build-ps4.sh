@@ -172,7 +172,6 @@ install_packages=(
     "net-misc/networkmanager"
     "sec-policy/apparmor-d"
     "sys-apps/zram-generator"
-    "sys-boot/plymouth"
     "sys-fs/btrfs-progs"
     "sys-fs/dosfstools"
     "sys-process/audit"
