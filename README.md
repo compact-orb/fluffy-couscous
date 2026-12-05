@@ -24,7 +24,7 @@ Catalyst:
   (GCE) custom raw disk image (`disk.raw`) packaged for import, with UEFI direct
   `systemd-boot`.
 - **PlayStation 4 Image (`bin/build-ps4.sh`)**: Builds a compressed Btrfs raw
-  disk image (`linux.img.tar.zst`) for PlayStation 4 / PS4 Pro with
+  disk image (`linux.img.zst`) for PlayStation 4 / PS4 Pro with
   `thebe-initramfs`.
 - **System Installer (`bin/install.sh`)**: Installs Gentoo onto target storage
   using binary packages, with automatic GPT partitioning (DPS), LUKS2
@@ -209,8 +209,8 @@ database without needing Microsoft third-party UEFI CA certificates.
 
 ## PlayStation 4 / PS4 Pro
 
-`bin/build-ps4.sh` builds a 10 GiB unpartitioned Btrfs disk image packaged as
-`linux.img.tar.zst`, intended for the
+`bin/build-ps4.sh` builds a 10 GiB unpartitioned Btrfs disk image compressed as
+`linux.img.zst`, intended for the
 [`rmuxnet/linux`](https://gitlab.com/rmuxnet/linux) kernel and
 [`thebe-initramfs`](https://gitlab.com/gaycorp/thebe-initramfs). For payload
 setup and boot file paths, see the
@@ -218,23 +218,28 @@ setup and boot file paths, see the
 
 ### Installation
 
-1. Copy the 7.3.4 `bzImage` and latest `thebe-initramfs` (`initramfs.cpio.gz`)
-   to the PS4 boot directory.
-2. Extract the disk image on your PC:
+1. Copy `bzImage` and the latest `thebe-initramfs` (`initramfs.cpio.gz`) to the
+   PS4 boot directory.
+2. Decompress the disk image on your PC:
 
    ```bash
-   tar --extract --file="linux.img.tar.zst"
+   zstd --decompress "linux.img.zst"
    ```
 
-3. Optional: increase the image size before copying (example: 64 GiB):
+3. Copy the 10 GiB `linux.img` to the PS4 (bypassing `install-linux-int.sh`):
+   - To keep the 10 GiB size, copy it directly to `/user/app/linux.img`.
+   - To use a larger size without transferring zeros over the network, copy it
+     to `/user/app/linux.img.new` so `thebe-initramfs` drops to its rescue
+     shell, then expand it sparsely on the PS4 (example: 64 GiB):
 
-   ```bash
-   truncate --size=64G linux.img
-   ```
+     ```sh
+     mv /ps4hdd/app/linux.img.new /ps4hdd/app/linux.img
+     truncate -s 64G /ps4hdd/app/linux.img
+     mount -o loop /ps4hdd/app/linux.img /newroot
+     exit
+     ```
 
-4. Copy `linux.img` directly to `/user/app/linux.img` on the PS4 (bypassing
-   `install-linux-int.sh`).
-5. Boot into Linux, log in as `root` (empty password), create a user in
+4. Boot into Linux, log in as `root` (empty password), create a user in
    `wheel`, and lock `root` (`passwd --lock root`). If you expanded `linux.img`
    in step 3, grow the filesystem online:
 
