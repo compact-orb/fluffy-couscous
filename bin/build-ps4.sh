@@ -45,7 +45,7 @@ readonly PS4_DIR="${BUILD_DIR}/ps4"
 readonly RAW_DIR="${PS4_DIR}/raw"
 readonly RAW_IMAGE="${RAW_DIR}/linux.img"
 readonly TARGET_ROOT="${BUILD_DIR}/target"
-readonly OUTPUT_FILE="${PS4_DIR}/linux.img.tar.zst"
+readonly OUTPUT_FILE="${RAW_IMAGE}.zst"
 readonly OUTPUT_SIG_FILE="${OUTPUT_FILE}.sig"
 
 # === Create Raw Btrfs Disk Image ===
@@ -168,13 +168,7 @@ managed_unmount_all "_active_ps4_mounts"
 managed_losetup detach "${loop_dev}"
 
 log_info "Compressing raw disk image into ${OUTPUT_FILE}"
-tar \
-    --create \
-    --directory="${RAW_DIR}" \
-    --file="${OUTPUT_FILE}" \
-    --sparse \
-    --use-compress-program="zstd --long --threads=0 -9" \
-    "linux.img"
+zstd -9 --long --threads=0 "${RAW_IMAGE}"
 
 # === Upload ===
 
