@@ -135,6 +135,16 @@ create_file "${TARGET_ROOT}/etc/xdg/monitors.xml" "${monitors_xml}"
 create_directory "${TARGET_ROOT}/etc/skel/.config"
 create_file "${TARGET_ROOT}/etc/skel/.config/monitors.xml" "${monitors_xml}"
 
+# PS4 display driver lacks atomic mode-setting and a KMS cursor plane; force
+# Mutter to composite the cursor into the primary framebuffer so KMS capture
+# tools (e.g. Sunshine) include the pointer.
+mutter_cursor_env='# PS4 display driver lacks atomic KMS / cursor plane.
+# Composite cursor in software so KMS capture includes the pointer.
+MUTTER_DEBUG_DISABLE_HW_CURSORS=1'
+create_directory "${TARGET_ROOT}/etc/environment.d"
+create_file "${TARGET_ROOT}/etc/environment.d/99-ps4-mutter-cursor.conf" \
+    "${mutter_cursor_env}"
+
 configure_portage_profile "${TARGET_ROOT}" "${PROFILE}"
 unmount_repos
 persist_ebuild_repositories "${TARGET_ROOT}"
