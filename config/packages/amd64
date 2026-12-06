@@ -1,6 +1,7 @@
 app-admin/bitwarden-desktop-bin
 games-util/bottles
 games-util/mcpelauncher
+games-util/nightcap
 games-util/steam-launcher
 games-util/umu-launcher
 gnome-extra/gnome-shell-extension-gsconnect
