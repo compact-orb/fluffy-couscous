@@ -2,6 +2,7 @@ app-admin/bitwarden-desktop-bin
 games-util/bottles
 games-util/mcpelauncher
 games-util/steam-launcher
+games-util/umu-launcher
 gnome-extra/gnome-shell-extension-gsconnect
 mail-client/thunderbird-bin
 media-video/libva-utils
