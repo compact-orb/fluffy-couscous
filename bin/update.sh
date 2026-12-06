@@ -39,25 +39,11 @@ cli_define_flag "JOBS" "-j|--jobs" \
 cli_parse "${@}"
 readonly PROFILE PACKAGES USEPKG_EXCLUDE SKIP_SYSTEM SKIP_BINHOST_FIX \
     TIMEOUT START_TIME RESUME_ID RESUME JOBS
-init_timeout_deadline "${TIMEOUT}" "${START_TIME}"
-
-emerge_jobs=1
-if (( JOBS == 1 )); then
-    emerge_jobs="$(nproc)"
-fi
-readonly emerge_jobs
-cpus="$(nproc)"
-make_jobs=$(( cpus > 1 ? cpus - 1 : 1 ))
-readonly cpus make_jobs
-
-check_root
-check_required_commands
-readonly STAGE_DIR="${BUILD_DIR}/stage"
 
 # === Environment Preparation ===
 
-prepare_stage_environment "${STAGE_DIR}" "${PROFILE}" \
-    "${RESUME}" "${RESUME_ID}"
+init_stage_build "${JOBS}" "${TIMEOUT}" "${START_TIME}" \
+    "${PROFILE}" "${RESUME}" "${RESUME_ID}"
 
 # === System Update ===
 

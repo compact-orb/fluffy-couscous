@@ -27,6 +27,7 @@ required_commands+=(
     "mknod"
     "mktemp"
     "mount"
+    "nproc"
     "pivot_root"
     "rclone"
     "readlink"
@@ -1041,6 +1042,33 @@ exit \"\${rc}\""
 }
 
 # === Stage Build Lifecycle ===
+
+init_stage_build() {
+    local jobs="${1}"
+    local timeout="${2}"
+    local start_time="${3}"
+    local profile="${4}"
+    local resume="${5}"
+    local resume_id="${6}"
+
+    init_timeout_deadline "${timeout}" "${start_time}"
+
+    emerge_jobs=1
+    if (( jobs == 1 )); then
+        emerge_jobs="$(nproc)"
+    fi
+    readonly emerge_jobs
+    cpus="$(nproc)"
+    make_jobs=$(( cpus > 1 ? cpus - 1 : 1 ))
+    readonly cpus make_jobs
+
+    check_root
+    check_required_commands
+
+    readonly STAGE_DIR="${BUILD_DIR}/stage"
+    prepare_stage_environment "${STAGE_DIR}" "${profile}" \
+        "${resume}" "${resume_id}"
+}
 
 prepare_stage_environment() {
     local stage_dir="${1}"
