@@ -23,6 +23,8 @@ cli_define_option "USEPKG_EXCLUDE" "-e|--usepkg-exclude" \
     "Binary packages to exclude" 0 ""
 cli_define_flag "SKIP_SYSTEM" "-s|--skip-system" \
     "Skip @system update" 0
+cli_define_flag "SKIP_BINHOST_FIX" "--skip-binhost-fix" \
+    "Skip initial emaint --fix binhost" 0
 cli_define_option "TIMEOUT" "-t|--timeout" \
     "Timeout duration for emerge (e.g. 330m)" 0 ""
 cli_define_option "START_TIME" "--start-time" \
@@ -35,8 +37,8 @@ cli_define_flag "JOBS" "-j|--jobs" \
     "Enable parallel emerge jobs using nproc (defaults to 1)" 0
 
 cli_parse "${@}"
-readonly PROFILE PACKAGES USEPKG_EXCLUDE SKIP_SYSTEM TIMEOUT START_TIME \
-    RESUME_ID RESUME JOBS
+readonly PROFILE PACKAGES USEPKG_EXCLUDE SKIP_SYSTEM SKIP_BINHOST_FIX \
+    TIMEOUT START_TIME RESUME_ID RESUME JOBS
 init_timeout_deadline "${TIMEOUT}" "${START_TIME}"
 
 emerge_jobs=1
@@ -65,7 +67,9 @@ prepare_stage_environment "${STAGE_DIR}" "${PROFILE}" \
 build_exit=0
 CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
     chroot_run "${STAGE_DIR}" '
-    emaint --fix binhost
+    if (( '"${SKIP_BINHOST_FIX}"' == 0 )); then
+        emaint --fix binhost
+    fi
     # Strip whitespace so empty or comment-only inputs skip emerge.
     if [[ -n "'"${PACKAGES//[[:space:]]/}"'" ]]; then
         MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \

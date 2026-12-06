@@ -25,6 +25,8 @@ cli_define_option "USEPKG_EXCLUDE" "-e|--usepkg-exclude" \
     "Binary packages to exclude" 0 ""
 cli_define_flag "CLEAN_BINPKGS" "-c|--clean" \
     "Remove old binary packages that are not installed" 0
+cli_define_flag "SKIP_BINHOST_FIX" "--skip-binhost-fix" \
+    "Skip initial emaint --fix binhost" 0
 cli_define_option "TIMEOUT" "-t|--timeout" \
     "Timeout duration for emerge (e.g. 330m)" 0 ""
 cli_define_option "START_TIME" "--start-time" \
@@ -47,7 +49,7 @@ elif (( CLEAN_BINPKGS == 1 )); then
     exit 1
 fi
 readonly PROFILE PACKAGES PRE_PACKAGES USEPKG_EXCLUDE CLEAN_BINPKGS \
-    TIMEOUT START_TIME RESUME_ID RESUME JOBS
+    SKIP_BINHOST_FIX TIMEOUT START_TIME RESUME_ID RESUME JOBS
 init_timeout_deadline "${TIMEOUT}" "${START_TIME}"
 
 emerge_jobs=1
@@ -77,7 +79,9 @@ prepare_stage_environment "${STAGE_DIR}" "${PROFILE}" \
 build_exit=0
 CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
     chroot_run "${STAGE_DIR}" '
-    emaint --fix binhost
+    if (( '"${SKIP_BINHOST_FIX}"' == 0 )); then
+        emaint --fix binhost
+    fi
     MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
     emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
         --usepkg-exclude="'"${USEPKG_EXCLUDE}"'" \
