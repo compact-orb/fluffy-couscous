@@ -23,6 +23,9 @@ Catalyst:
 - **Google Cloud Image (`bin/build-gce.sh`)**: Builds a Google Compute Engine
   (GCE) custom raw disk image (`disk.raw`) packaged for import, with UEFI direct
   `systemd-boot`.
+- **Oracle Cloud Image (`bin/build-oci.sh`)**: Builds an Oracle Cloud
+  Infrastructure (OCI) custom QCOW2 disk image (`.qcow2`) with UEFI direct
+  `systemd-boot`.
 - **PlayStation 4 Image (`bin/build-ps4.sh`)**: Builds a compressed Btrfs raw
   disk image (`linux.img.zst`) for PlayStation 4 / PS4 Pro with
   `thebe-initramfs`.
@@ -37,13 +40,13 @@ This project uses four external services or repositories:
 1. **Custom Ebuild Overlay**: Supplies target profiles, package masks, and
    custom ebuilds (`HEAD` commits must be GPG-signed unless marked with
    `no-verify`).
-2. **Ansible Repository**: Run with `ansible-pull` by `bin/install.sh` and
-   `bin/build-gce.sh` to finish system setup.
+2. **Ansible Repository**: Run with `ansible-pull` by `bin/install.sh`,
+   `bin/build-gce.sh`, and `bin/build-oci.sh` to finish system setup.
 3. **S3 Object Storage**: Hosts binary packages (`binpkgs/<profile>/`) and
    published `stage3` archives.
 4. **storage.to**: Used for temporary (7-day) uploads of live installer ISOs,
-   GCE disk images, their detached PGP signatures (`.sig`), and Portage build
-   failure logs.
+   GCE and OCI disk images, their detached PGP signatures (`.sig`), and Portage
+   build failure logs.
 
 ## Quick Start
 
@@ -116,6 +119,10 @@ sudo ./bin/build-install.sh --profile "automatic-journey:arm64/armv8.2-a/gnome"
 # Build Google Cloud custom image
 sudo ./bin/build-gce.sh --profile "automatic-journey:amd64/x86-64-v3/gnome"
 sudo ./bin/build-gce.sh --profile "automatic-journey:arm64/armv8.2-a/gnome"
+
+# Build Oracle Cloud custom image
+sudo ./bin/build-oci.sh --profile "automatic-journey:amd64/x86-64-v3/gnome"
+sudo ./bin/build-oci.sh --profile "automatic-journey:arm64/armv8.2-a/gnome"
 
 # Build PlayStation 4 disk image
 sudo ./bin/build-ps4.sh --profile "automatic-journey:amd64/ps4/gnome"
@@ -206,6 +213,28 @@ To import the image into Google Cloud and run it with Shielded VM Secure Boot:
 Because `systemd-boot` is signed directly with `SECUREBOOT_KEY`, UEFI firmware
 checks `BOOTX64.EFI` (or `BOOTAA64.EFI` on ARM64) against your custom signature
 database without needing Microsoft third-party UEFI CA certificates.
+
+## Oracle Cloud Custom Images
+
+The `Build OCI` workflow
+([`.github/workflows/build-oci.yml`](.github/workflows/build-oci.yml)) and
+`bin/build-oci.sh` produce compressed QCOW2 disk images
+(`oci-<profile>-<date>.qcow2`) with GPT partitioning, UEFI direct
+`systemd-boot`, and `IMAGE_USER` / `IMAGE_SSH_PUBLIC_KEY` baked in.
+
+Because plain `.qcow2` imports default to BIOS in OCI, configure the image for
+UEFI and paravirtualized devices when importing:
+
+1. Upload `oci-<profile>-<date>.qcow2` to an OCI Object Storage bucket.
+2. Import the object as a `QCOW2` custom image in `PARAVIRTUALIZED` (or
+   `CUSTOM`) mode, then edit its image capabilities to set firmware to
+   `UEFI_64` and boot volume, network, and remote data volume types to
+   `PARAVIRTUALIZED`.
+3. For ARM64 images (such as `VM.Standard.A1.Flex`), add the target shape to
+   the image's compatible shapes list before launching an instance.
+
+OCI Shielded Instances do not support custom images, so Secure Boot must remain
+disabled.
 
 ## PlayStation 4 / PS4 Pro
 

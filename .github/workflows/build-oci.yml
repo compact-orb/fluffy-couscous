@@ -1,0 +1,54 @@
+name: Build OCI
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Profile in repository:profile format"
+        required: true
+        type: string
+
+env:
+  SUDO_PRESERVE_ENV: "\
+    SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,STORAGETO_KEY,\
+    IMAGE_SSH_PUBLIC_KEY"
+  SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+  S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+  SECUREBOOT_KEY: ${{ secrets.SECUREBOOT_KEY }}
+  STORAGETO_KEY: ${{ secrets.STORAGETO_KEY }}
+  IMAGE_SSH_PUBLIC_KEY: ${{ secrets.IMAGE_SSH_PUBLIC_KEY }}
+
+jobs:
+  build-oci:
+    name: Build OCI
+    runs-on: >-
+      ${{ contains(inputs.profile, 'arm64') && 'ubuntu-26.04-arm' ||
+      'ubuntu-26.04' }}
+    steps:
+      - uses: compact-orb/optimize-runner-network@v1
+
+      - uses: compact-orb/switch-runner-mirror@v1
+
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-tools
+
+      - name: Install Host Dependencies
+        run: |
+          sudo apt update
+          sudo apt install --no-install-recommends --yes \
+            btrfs-progs criu dosfstools qemu-utils
+
+      - name: Run [invalid URL]
+        run: |
+          # Workaround for stripping carriage return characters from GitHub
+          # Actions environment variables set via the web interface.
+          for var in ${SUDO_PRESERVE_ENV//,/ }; do
+            declare -n ref="${var}"
+            ref="${ref//$'\r'/}"
+          done
+          # Workaround for missing `/run/user/0`.
+          sudo mkdir --mode="0700" --parents "/run/user/0"
+
+          sudo --preserve-env=${SUDO_PRESERVE_ENV} \
+            bin/build-oci.sh --profile="${{ inputs.profile }}"
