@@ -21,7 +21,6 @@ app-text/tessdata_fast
 app-text/tesseract
 app-text/xournalpp
 dev-db/mariadb
-dev-db/sqlitebrowser
 dev-debug/gdb
 dev-debug/strace
 dev-java/openjdk
