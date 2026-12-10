@@ -50,7 +50,6 @@ net-analyzer/traceroute
 net-dns/bind
 net-fs/nfs-utils
 net-libs/nodejs
-net-misc/gnome-remote-desktop
 net-misc/moonlight
 net-misc/mosh
 net-misc/networkmanager
