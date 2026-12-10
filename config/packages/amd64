@@ -1,5 +1,6 @@
 app-admin/bitwarden-desktop-bin
 dev-db/sqlitebrowser
+dev-util/android-sdk-cmdline-tools
 games-util/bottles
 games-util/mcpelauncher
 games-util/nightcap

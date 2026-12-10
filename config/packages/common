@@ -27,7 +27,6 @@ dev-java/openjdk
 dev-java/openjdk:21
 dev-java/openjdk:25
 dev-libs/mimalloc
-dev-util/android-sdk-cmdline-tools
 dev-util/android-tools
 dev-util/antigravity-cli
 dev-util/github-cli
