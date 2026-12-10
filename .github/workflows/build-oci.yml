@@ -39,7 +39,7 @@ jobs:
           sudo apt install --no-install-recommends --yes \
             btrfs-progs criu dosfstools qemu-utils
 
-      - name: Run [invalid URL]
+      - name: Run build-oci.sh
         run: |
           # Workaround for stripping carriage return characters from GitHub
           # Actions environment variables set via the web interface.
