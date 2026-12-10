@@ -6,8 +6,16 @@ games-util/mcpelauncher
 games-util/nightcap
 games-util/steam-launcher
 games-util/umu-launcher
+gnome-base/gnome
+gnome-base/gnome-light
+gnome-extra/gnome-browser-connector
+gnome-extra/gnome-logs
+gnome-extra/gnome-shell-extension-appindicator
 gnome-extra/gnome-shell-extension-gsconnect
+gnome-extra/gnome-system-monitor
+gnome-extra/gnome-tweaks
 mail-client/thunderbird-bin
 media-video/libva-utils
+net-misc/gnome-remote-desktop
 sys-firmware/intel-microcode
 www-client/google-chrome

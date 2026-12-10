@@ -32,13 +32,6 @@ dev-util/antigravity-cli
 dev-util/github-cli
 dev-vcs/git
 dev-vcs/git-lfs
-gnome-base/gnome
-gnome-base/gnome-light
-gnome-extra/gnome-browser-connector
-gnome-extra/gnome-logs
-gnome-extra/gnome-shell-extension-appindicator
-gnome-extra/gnome-system-monitor
-gnome-extra/gnome-tweaks
 media-fonts/fonts-meta
 media-fonts/intel-one-mono
 media-gfx/darktable
