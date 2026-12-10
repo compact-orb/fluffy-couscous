@@ -16,6 +16,7 @@ gnome-extra/gnome-system-monitor
 gnome-extra/gnome-tweaks
 mail-client/thunderbird-bin
 media-gfx/img2pdf
+media-gfx/simple-scan
 media-video/libva-utils
 net-misc/gnome-remote-desktop
 sys-firmware/intel-microcode
