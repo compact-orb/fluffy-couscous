@@ -48,7 +48,7 @@ def is_chroot_process(
     target_root: str,
     target_dev_ino: Optional[Tuple[int, int]] = None,
 ) -> bool:
-    """Return True if proc_dir belongs to a process rooted at or under target_root."""
+    """Return True if proc_dir is a process rooted at or under target_root."""
     root_path = os.path.join(proc_dir, "root")
     if target_dev_ino is not None:
         try:
@@ -90,7 +90,7 @@ def iter_chroot_processes(
     target_root: str,
     target_dev_ino: Optional[Tuple[int, int]] = None,
 ) -> Iterator[Tuple[int, str]]:
-    """Yield (pid, proc_dir) for every numeric /proc entry inside target_root."""
+    """Yield (pid, proc_dir) for numeric /proc entries inside target_root."""
     try:
         with os.scandir(proc_root) as entries:
             for entry in entries:
@@ -301,24 +301,24 @@ def _build_parser() -> argparse.ArgumentParser:
         "wait-safe-point",
         help="Wait for CRIU-safe point and terminate idle GPG daemons.",
     )
-    wait_parser.add_argument("--target-root", required=True)
-    wait_parser.add_argument("--gpg-dir", default="")
-    wait_parser.add_argument("--secureboot-dir", default="")
-    wait_parser.add_argument("--proc-root", default="/proc")
-    wait_parser.add_argument("--max-attempts", type=int, default=1200)
-    wait_parser.add_argument("--poll-interval", type=float, default=0.5)
     wait_parser.add_argument("--agent-attempts", type=int, default=20)
     wait_parser.add_argument("--agent-poll-interval", type=float, default=0.2)
+    wait_parser.add_argument("--gpg-dir", default="")
+    wait_parser.add_argument("--max-attempts", type=int, default=1200)
+    wait_parser.add_argument("--poll-interval", type=float, default=0.5)
+    wait_parser.add_argument("--proc-root", default="/proc")
+    wait_parser.add_argument("--secureboot-dir", default="")
+    wait_parser.add_argument("--target-root", required=True)
 
     kill_parser = subparsers.add_parser(
         "kill",
         help="Terminate lingering processes inside target_root.",
     )
-    kill_parser.add_argument("--target-root", required=True)
-    kill_parser.add_argument("--proc-root", default="/proc")
-    kill_parser.add_argument("--term-attempts", type=int, default=30)
     kill_parser.add_argument("--kill-attempts", type=int, default=10)
     kill_parser.add_argument("--poll-interval", type=float, default=0.5)
+    kill_parser.add_argument("--proc-root", default="/proc")
+    kill_parser.add_argument("--target-root", required=True)
+    kill_parser.add_argument("--term-attempts", type=int, default=30)
 
     return parser
 

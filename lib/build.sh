@@ -700,9 +700,9 @@ wait_for_criu_safe_point() {
     # /var/cache/binpkgs, fetching distfiles, or invoking gpg/signing keys so
     # no binary package or excluded key file is open during criu dump.
     python3 "${WORK_DIR}/lib/chroot_proc.py" wait-safe-point \
-        --target-root "${real_target_root}" \
         --gpg-dir "${PORTAGE_GPG_DIR:-}" \
-        --secureboot-dir "${PORTAGE_SECUREBOOT_DIR:-}"
+        --secureboot-dir "${PORTAGE_SECUREBOOT_DIR:-}" \
+        --target-root "${real_target_root}"
 
     # Clean up any lingering agent sockets so future invocations after restore
     # never encounter stale sockets.

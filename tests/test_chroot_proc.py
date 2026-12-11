@@ -297,13 +297,13 @@ class TestKillChrootProcesses(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
 
     def test_sigterm_clean_exit(self) -> None:
-        p501 = make_fake_proc(
+        make_fake_proc(
             self.proc_root,
             501,
             root_target=str(self.chroot_dir),
             exe_target="/usr/bin/python3",
         )
-        p502 = make_fake_proc(
+        make_fake_proc(
             self.proc_root,
             502,
             root_target=str(self.chroot_dir / "nested"),
@@ -331,8 +331,14 @@ class TestKillChrootProcesses(unittest.TestCase):
             [(501, signal.SIGTERM), (502, signal.SIGTERM)],
         )
         lines = out.getvalue().splitlines()
-        self.assertIn("WARN\tSending SIGTERM to chroot process 501 (python3)", lines)
-        self.assertIn("WARN\tSending SIGTERM to chroot process 502 (unknown)", lines)
+        self.assertIn(
+            "WARN\tSending SIGTERM to chroot process 501 (python3)",
+            lines,
+        )
+        self.assertIn(
+            "WARN\tSending SIGTERM to chroot process 502 (unknown)",
+            lines,
+        )
 
     def test_sigkill_escalation_succeeds(self) -> None:
         p600 = make_fake_proc(
@@ -398,7 +404,8 @@ class TestKillChrootProcesses(unittest.TestCase):
         lines = out.getvalue().splitlines()
         self.assertEqual(
             lines[-1],
-            f"ERROR\tFailed to terminate all chroot processes for {self.chroot_dir}",
+            "ERROR\tFailed to terminate all chroot processes for "
+            f"{self.chroot_dir}",
         )
 
 
@@ -420,14 +427,14 @@ class TestCLIIntegration(unittest.TestCase):
                 sys.executable,
                 helper,
                 "wait-safe-point",
-                "--target-root",
-                str(self.chroot_dir),
-                "--proc-root",
-                str(self.proc_root),
                 "--gpg-dir",
                 "",
+                "--proc-root",
+                str(self.proc_root),
                 "--secureboot-dir",
                 "",
+                "--target-root",
+                str(self.chroot_dir),
             ],
             capture_output=True,
             text=True,
@@ -440,10 +447,10 @@ class TestCLIIntegration(unittest.TestCase):
                 sys.executable,
                 helper,
                 "kill",
-                "--target-root",
-                str(self.chroot_dir),
                 "--proc-root",
                 str(self.proc_root),
+                "--target-root",
+                str(self.chroot_dir),
             ],
             capture_output=True,
             text=True,
@@ -452,7 +459,9 @@ class TestCLIIntegration(unittest.TestCase):
         self.assertEqual(res_kill.returncode, 0, res_kill.stderr)
         self.assertEqual(res_kill.stdout, "")
 
-    def test_bash_kill_chroot_processes_streams_logs_and_exit_code(self) -> None:
+    def test_bash_kill_chroot_processes_streams_logs_and_exit_code(
+        self,
+    ) -> None:
         # Verify lib/common.sh's kill_chroot_processes streams WARN and ERROR
         # through log_warn/log_error and preserves non-zero exit codes under
         # set -euo pipefail.
@@ -490,19 +499,26 @@ printf 'RC=%s\\n' "${{rc}}"
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("RC=1", res.stdout)
-        self.assertIn("WARNING: Sending SIGTERM to chroot process 123 (bash)", res.stderr)
+        self.assertIn(
+            "WARNING: Sending SIGTERM to chroot process 123 (bash)",
+            res.stderr,
+        )
         self.assertIn(
             "ERROR: Failed to terminate all chroot processes for /tmp/x",
             res.stderr,
         )
 
-    def test_bash_wait_for_criu_safe_point_invokes_helper_and_cleans_sockets(self) -> None:
+    def test_bash_wait_for_criu_safe_point_invokes_helper_and_cleans_sockets(
+        self,
+    ) -> None:
         gnupg_dir = self.chroot_dir / "root" / ".gnupg"
         gnupg_dir.mkdir(parents=True)
         stale_sock = gnupg_dir / "S.gpg-agent"
         stale_sock.write_text("", encoding="utf-8")
 
-        portage_gpg_dir = self.chroot_dir / "var" / "lib" / "portage" / "gnupg-sign"
+        portage_gpg_dir = (
+            self.chroot_dir / "var" / "lib" / "portage" / "gnupg-sign"
+        )
         portage_gpg_dir.mkdir(parents=True)
         stale_portage_sock = portage_gpg_dir / "S.gpg-agent.extra"
         stale_portage_sock.write_text("", encoding="utf-8")
@@ -534,12 +550,12 @@ wait_for_criu_safe_point "{self.chroot_dir}"
             [
                 f"{REPO_ROOT}/lib/chroot_proc.py",
                 "wait-safe-point",
-                "--target-root",
-                str(self.chroot_dir),
                 "--gpg-dir",
                 "/var/lib/portage/gnupg-sign",
                 "--secureboot-dir",
                 "/var/lib/portage/secureboot",
+                "--target-root",
+                str(self.chroot_dir),
             ],
         )
         self.assertFalse(stale_sock.exists())
