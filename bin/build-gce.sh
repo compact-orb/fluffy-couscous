@@ -193,16 +193,16 @@ log_info "Raw disk image allocated size before packaging: ${raw_allocated_size}"
 
 tar_compress_args=()
 if command -v pigz > /dev/null 2>&1; then
-    tar_compress_args=(--use-compress-program="pigz")
+    tar_compress_args=(--sparse --use-compress-program="pigz")
 else
     log_warn "pigz is not installed; falling back to single-threaded gzip"
-    tar_compress_args=(--gzip)
+    tar_compress_args=(--gzip --sparse)
 fi
 
 log_info "Compressing raw disk image into ${image_file} (GNU oldgnu format)"
 package_start="$(date +%s)"
 tar --create --directory="${RAW_DIR}" --file="${image_file}" \
-    --format=oldgnu --sparse "${tar_compress_args[@]}" "disk.raw"
+    --format=oldgnu "${tar_compress_args[@]}" "disk.raw"
 package_elapsed="$(( $(date +%s) - package_start ))"
 archive_size="$(du --human-readable "${image_file}" | awk '{print $1}')"
 log_info "Packaged ${image_file} (${archive_size}) in ${package_elapsed}s"
