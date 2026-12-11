@@ -85,13 +85,24 @@ jobs:
         uses: compact-orb/switch-runner-mirror@v1
 
       - name: Install Host Dependencies
-        run: |
-          sudo apt update
-          sudo DEBIAN_FRONTEND=noninteractive apt install \
-            --no-install-recommends --yes \
-            aria2 btrfs-progs criu cryptsetup curl fuse3 gawk git gnupg udev \
-            unzip util-linux-extra xz-utils zstd
-          sudo apt clean
+        # eclipse-score/apt-install v2.0.0
+        uses: eclipse-score/apt-install@c1b9a8ff92a064cd3eac3a3e5071ae62ac7eb496
+        with:
+          packages: |
+            aria2
+            btrfs-progs
+            criu
+            cryptsetup
+            curl
+            fuse3
+            gawk
+            git
+            gnupg
+            udev
+            unzip
+            util-linux-extra
+            xz-utils
+            zstd
 
       - name: Disable io_uring for CRIU
         run: sudo sysctl --write kernel.io_uring_disabled=2

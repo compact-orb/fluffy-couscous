@@ -30,9 +30,13 @@ jobs:
       - uses: ./.github/actions/setup-tools
 
       - name: Install Host Dependencies
-        run: |
-          sudo apt update
-          sudo apt install --no-install-recommends --yes btrfs-progs criu zstd
+        # eclipse-score/apt-install v2.0.0
+        uses: eclipse-score/apt-install@c1b9a8ff92a064cd3eac3a3e5071ae62ac7eb496
+        with:
+          packages: |
+            btrfs-progs
+            criu
+            zstd
 
       - name: Run build-ps4.sh
         run: |
