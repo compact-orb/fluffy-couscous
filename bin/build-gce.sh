@@ -178,8 +178,7 @@ done
 
 # === Unmount and Package Image Archive ===
 
-managed_unmount_all "_active_gce_mounts"
-managed_losetup detach "${loop_dev}"
+finalize_target_image "${TARGET_ROOT}" "_active_gce_mounts" "${loop_dev}"
 
 IFS=" " read -r _ repo_profile < <(parse_profile "${PROFILE}")
 profile_name="${repo_profile//\//-}"
@@ -189,9 +188,24 @@ archive_dir="${GCE_DIR}/archive"
 create_directory "${archive_dir}"
 image_file="${archive_dir}/${image_filename}"
 
+raw_allocated_size="$(du --human-readable "${RAW_IMAGE}" | awk '{print $1}')"
+log_info "Raw disk image allocated size before packaging: ${raw_allocated_size}"
+
+tar_compress_args=()
+if command -v pigz > /dev/null 2>&1; then
+    tar_compress_args=(--use-compress-program="pigz")
+else
+    log_warn "pigz is not installed; falling back to single-threaded gzip"
+    tar_compress_args=(--gzip)
+fi
+
 log_info "Compressing raw disk image into ${image_file} (GNU oldgnu format)"
+package_start="$(date +%s)"
 tar --create --directory="${RAW_DIR}" --file="${image_file}" \
-    --format=oldgnu --gzip --sparse "disk.raw"
+    --format=oldgnu --sparse "${tar_compress_args[@]}" "disk.raw"
+package_elapsed="$(( $(date +%s) - package_start ))"
+archive_size="$(du --human-readable "${image_file}" | awk '{print $1}')"
+log_info "Packaged ${image_file} (${archive_size}) in ${package_elapsed}s"
 
 image_sig_file="${image_file}.sig"
 sign_file "${image_file}" "${image_sig_file}"

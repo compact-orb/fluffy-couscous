@@ -41,6 +41,7 @@ jobs:
             btrfs-progs
             criu
             dosfstools
+            pigz
 
       - name: Run build-gce.sh
         run: |

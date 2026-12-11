@@ -17,6 +17,7 @@ required_commands+=(
     "date"
     "dirname"
     "dmesg"
+    "du"
     "env"
     "find"
     "fstrim"
@@ -439,6 +440,21 @@ publish_resume_stage() {
     force_remove "${image_file}"
     force_remove "${sig_file}"
     force_remove "${archive_dir}"
+}
+
+finalize_target_image() {
+    local target_root="${1}"
+    local mounts_array_name="${2}"
+    local loop_dev="${3:-}"
+
+    log_info "Finalizing target image at ${target_root}"
+    fstrim "${target_root}" 2> /dev/null || true
+    btrfs filesystem sync "${target_root}" 2> /dev/null || true
+    sync
+    managed_unmount_all "${mounts_array_name}" || return "${?}"
+    if [[ -n "${loop_dev}" ]]; then
+        managed_losetup detach "${loop_dev}"
+    fi
 }
 
 clear_resume_stage() {

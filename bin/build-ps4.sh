@@ -170,15 +170,19 @@ for path in "${TARGET_ROOT}"/etc/ssh/ssh_host_*; do
     fi
 done
 
-fstrim "${TARGET_ROOT}" || true
-
 # === Unmount and Package Image Archive ===
 
-managed_unmount_all "_active_ps4_mounts"
-managed_losetup detach "${loop_dev}"
+finalize_target_image "${TARGET_ROOT}" "_active_ps4_mounts" "${loop_dev}"
+
+raw_allocated_size="$(du --human-readable "${RAW_IMAGE}" | awk '{print $1}')"
+log_info "Raw disk image allocated size before packaging: ${raw_allocated_size}"
 
 log_info "Compressing raw disk image into ${OUTPUT_FILE}"
+package_start="$(date +%s)"
 zstd -9 --long --threads=0 "${RAW_IMAGE}"
+package_elapsed="$(( $(date +%s) - package_start ))"
+archive_size="$(du --human-readable "${OUTPUT_FILE}" | awk '{print $1}')"
+log_info "Packaged ${OUTPUT_FILE} (${archive_size}) in ${package_elapsed}s"
 
 # === Upload ===
 

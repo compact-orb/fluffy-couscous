@@ -190,8 +190,7 @@ done
 
 # === Unmount and Convert Disk Image ===
 
-managed_unmount_all "_active_oci_mounts"
-managed_losetup detach "${loop_dev}"
+finalize_target_image "${TARGET_ROOT}" "_active_oci_mounts" "${loop_dev}"
 
 IFS=" " read -r _ repo_profile < <(parse_profile "${PROFILE}")
 profile_name="${repo_profile//\//-}"
@@ -201,8 +200,15 @@ output_dir="${OCI_DIR}/output"
 create_directory "${output_dir}"
 image_file="${output_dir}/${image_filename}"
 
+raw_allocated_size="$(du --human-readable "${RAW_IMAGE}" | awk '{print $1}')"
+log_info "Raw disk image allocated size before packaging: ${raw_allocated_size}"
+
 log_info "Converting raw disk image to ${image_file}"
-qemu-img convert -c -f raw -O qcow2 "${RAW_IMAGE}" "${image_file}"
+package_start="$(date +%s)"
+qemu-img convert -c -m 16 -W -f raw -O qcow2 "${RAW_IMAGE}" "${image_file}"
+package_elapsed="$(( $(date +%s) - package_start ))"
+archive_size="$(du --human-readable "${image_file}" | awk '{print $1}')"
+log_info "Packaged ${image_file} (${archive_size}) in ${package_elapsed}s"
 
 image_sig_file="${image_file}.sig"
 sign_file "${image_file}" "${image_sig_file}"
