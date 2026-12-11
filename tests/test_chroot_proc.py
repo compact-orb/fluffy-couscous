@@ -116,7 +116,7 @@ class TestWaitSafePoint(unittest.TestCase):
             200,
             root_target=str(self.chroot_dir),
             exe_target="/usr/bin/gcc",
-            fds={"0": "/dev/null", "3": "/tmp/foo.o"},
+            fds={"0": "/dev/null", "3": "/build/work/foo.o"},
         )
         make_fake_proc(
             self.proc_root,
