@@ -1,0 +1,566 @@
+#!/usr/bin/env python3
+"""Unit and integration tests for lib/chroot_proc.py."""
+
+from __future__ import annotations
+
+import io
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "lib"))
+
+import chroot_proc  # noqa: E402
+
+
+def make_fake_proc(
+    proc_root: Path,
+    pid: int,
+    *,
+    root_target: Optional[str],
+    exe_target: Optional[str] = "/usr/bin/sleep",
+    cmdline: Optional[bytes] = None,
+    fds: Optional[Dict[str, str]] = None,
+) -> Path:
+    """Create a simulated /proc/<pid> directory tree."""
+    pdir = proc_root / str(pid)
+    pdir.mkdir(parents=True, exist_ok=True)
+    if root_target is not None:
+        os.symlink(root_target, pdir / "root")
+    if exe_target is not None:
+        os.symlink(exe_target, pdir / "exe")
+    if cmdline is not None:
+        (pdir / "cmdline").write_bytes(cmdline)
+    fd_dir = pdir / "fd"
+    fd_dir.mkdir(exist_ok=True)
+    if fds:
+        for fd_num, target in fds.items():
+            os.symlink(target, fd_dir / fd_num)
+    return pdir
+
+
+class TestIsChrootProcess(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="chroot-proc-test-"))
+        self.proc_root = self.tmp / "proc"
+        self.proc_root.mkdir()
+        self.chroot_dir = self.tmp / "chroot"
+        self.chroot_dir.mkdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_matches_by_device_and_inode_via_symlink_alias(self) -> None:
+        alias = self.tmp / "alias-root"
+        os.symlink(self.chroot_dir, alias)
+        pdir = make_fake_proc(self.proc_root, 100, root_target=str(alias))
+        target_dev_ino = chroot_proc._stat_dev_ino(str(self.chroot_dir))
+        self.assertTrue(
+            chroot_proc.is_chroot_process(
+                str(pdir), str(self.chroot_dir), target_dev_ino
+            )
+        )
+
+    def test_matches_nested_chroot_by_readlink_prefix(self) -> None:
+        nested = str(self.chroot_dir / "var" / "nested")
+        pdir = make_fake_proc(self.proc_root, 101, root_target=nested)
+        target_dev_ino = chroot_proc._stat_dev_ino(str(self.chroot_dir))
+        self.assertTrue(
+            chroot_proc.is_chroot_process(
+                str(pdir), str(self.chroot_dir), target_dev_ino
+            )
+        )
+
+    def test_does_not_match_sibling_prefix(self) -> None:
+        sibling = self.tmp / "chroot2"
+        sibling.mkdir()
+        pdir = make_fake_proc(self.proc_root, 102, root_target=str(sibling))
+        target_dev_ino = chroot_proc._stat_dev_ino(str(self.chroot_dir))
+        self.assertFalse(
+            chroot_proc.is_chroot_process(
+                str(pdir), str(self.chroot_dir), target_dev_ino
+            )
+        )
+
+    def test_missing_root_symlink_returns_false(self) -> None:
+        pdir = make_fake_proc(self.proc_root, 103, root_target=None)
+        target_dev_ino = chroot_proc._stat_dev_ino(str(self.chroot_dir))
+        self.assertFalse(
+            chroot_proc.is_chroot_process(
+                str(pdir), str(self.chroot_dir), target_dev_ino
+            )
+        )
+
+
+class TestWaitSafePoint(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="chroot-safe-test-"))
+        self.proc_root = self.tmp / "proc"
+        self.proc_root.mkdir()
+        self.chroot_dir = self.tmp / "chroot"
+        self.chroot_dir.mkdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_safe_point_immediate_when_only_safe_processes(self) -> None:
+        make_fake_proc(
+            self.proc_root,
+            200,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/gcc",
+            fds={"0": "/dev/null", "3": "/build/work/foo.o"},
+        )
+        make_fake_proc(
+            self.proc_root,
+            201,
+            root_target=str(self.chroot_dir),
+            exe_target="/bin/bash",
+            cmdline=b"/bin/bash\x00/usr/lib/portage/ebuild.sh\x00compile\x00",
+            fds={"0": "/dev/null"},
+        )
+        sleeps: List[float] = []
+        kills: List[Tuple[int, int]] = []
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            gpg_dir="",
+            secureboot_dir="",
+            proc_root=str(self.proc_root),
+            kill_fn=lambda pid, sig: kills.append((pid, sig)),
+            sleep_fn=sleeps.append,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(sleeps, [])
+        self.assertEqual(kills, [])
+
+    def test_waits_for_unsafe_binary_and_ebuild_phase_and_fds(self) -> None:
+        # Start with an unsafe wget process, remove it on sleep #1,
+        # replace with unsafe ebuild.sh qmerge on sleep #1,
+        # replace with unsafe binpkg FD on sleep #2,
+        # replace with unsafe gpg_dir FD on sleep #3,
+        # clear on sleep #4.
+        p300 = make_fake_proc(
+            self.proc_root,
+            300,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/wget",
+        )
+        sleeps: List[float] = []
+
+        def fake_sleep(interval: float) -> None:
+            sleeps.append(interval)
+            step = len(sleeps)
+            if step == 1:
+                shutil.rmtree(p300)
+                make_fake_proc(
+                    self.proc_root,
+                    301,
+                    root_target=str(self.chroot_dir),
+                    exe_target="/bin/sh",
+                    cmdline=b"sh\x00/usr/lib/portage/ebuild.sh\x00qmerge\x00",
+                )
+            elif step == 2:
+                shutil.rmtree(self.proc_root / "301")
+                make_fake_proc(
+                    self.proc_root,
+                    302,
+                    root_target=str(self.chroot_dir),
+                    exe_target="/usr/bin/python3",
+                    fds={"4": "/var/cache/binpkgs/app-misc/foo.gpkg.tar"},
+                )
+            elif step == 3:
+                shutil.rmtree(self.proc_root / "302")
+                make_fake_proc(
+                    self.proc_root,
+                    303,
+                    root_target=str(self.chroot_dir),
+                    exe_target="/usr/bin/python3",
+                    fds={"5": "/var/lib/portage/gnupg-sign/private.key"},
+                )
+            elif step == 4:
+                shutil.rmtree(self.proc_root / "303")
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            gpg_dir="/var/lib/portage/gnupg-sign",
+            secureboot_dir="/var/lib/portage/secureboot",
+            proc_root=str(self.proc_root),
+            max_attempts=10,
+            poll_interval=0.5,
+            kill_fn=lambda pid, sig: None,
+            sleep_fn=fake_sleep,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(sleeps, [0.5, 0.5, 0.5, 0.5])
+
+    def test_gpg_daemons_ignored_during_wait_then_terminated(self) -> None:
+        # gpg-agent holds an FD under PORTAGE_GPG_DIR; it must NOT block
+        # the safe-point wait, and must receive SIGTERM afterward.
+        p_agent = make_fake_proc(
+            self.proc_root,
+            400,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/gpg-agent",
+            fds={"3": "/var/lib/portage/gnupg-sign/S.gpg-agent"},
+        )
+        p_sc = make_fake_proc(
+            self.proc_root,
+            401,
+            root_target=str(self.chroot_dir / "nested"),
+            exe_target="/usr/libexec/scdaemon",
+        )
+        kills: List[Tuple[int, int]] = []
+        sleeps: List[float] = []
+
+        def fake_kill(pid: int, sig: int) -> None:
+            kills.append((pid, sig))
+            if pid == 400:
+                shutil.rmtree(p_agent)
+            elif pid == 401:
+                # Simulate scdaemon exiting on the first agent poll sleep.
+                pass
+
+        def fake_sleep(interval: float) -> None:
+            sleeps.append(interval)
+            if p_sc.exists():
+                shutil.rmtree(p_sc)
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            gpg_dir="/var/lib/portage/gnupg-sign",
+            secureboot_dir="/var/lib/portage/secureboot",
+            proc_root=str(self.proc_root),
+            kill_fn=fake_kill,
+            sleep_fn=fake_sleep,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            sorted(kills),
+            [(400, signal.SIGTERM), (401, signal.SIGTERM)],
+        )
+        # Only one 0.2s agent sleep; zero 0.5s safe-point sleeps.
+        self.assertEqual(sleeps, [0.2])
+
+    def test_vanished_pid_during_kill_is_ignored(self) -> None:
+        p_agent = make_fake_proc(
+            self.proc_root,
+            450,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/dirmngr",
+        )
+
+        def vanishing_kill(pid: int, sig: int) -> None:
+            shutil.rmtree(p_agent)
+            raise ProcessLookupError(3, "No such process")
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            kill_fn=vanishing_kill,
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(rc, 0)
+
+
+class TestKillChrootProcesses(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="chroot-kill-test-"))
+        self.proc_root = self.tmp / "proc"
+        self.proc_root.mkdir()
+        self.chroot_dir = self.tmp / "chroot"
+        self.chroot_dir.mkdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_refuses_root_slash(self) -> None:
+        make_fake_proc(self.proc_root, 500, root_target="/")
+        kills: List[Tuple[int, int]] = []
+        out = io.StringIO()
+        rc = chroot_proc.kill_chroot_processes(
+            "/",
+            proc_root=str(self.proc_root),
+            kill_fn=lambda pid, sig: kills.append((pid, sig)),
+            sleep_fn=lambda _: None,
+            out=out,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(kills, [])
+        self.assertEqual(out.getvalue(), "")
+
+    def test_sigterm_clean_exit(self) -> None:
+        make_fake_proc(
+            self.proc_root,
+            501,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/python3",
+        )
+        make_fake_proc(
+            self.proc_root,
+            502,
+            root_target=str(self.chroot_dir / "nested"),
+            exe_target=None,
+        )
+        kills: List[Tuple[int, int]] = []
+        out = io.StringIO()
+
+        def fake_kill(pid: int, sig: int) -> None:
+            kills.append((pid, sig))
+            target = self.proc_root / str(pid)
+            if target.exists():
+                shutil.rmtree(target)
+
+        rc = chroot_proc.kill_chroot_processes(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            kill_fn=fake_kill,
+            sleep_fn=lambda _: None,
+            out=out,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            sorted(kills),
+            [(501, signal.SIGTERM), (502, signal.SIGTERM)],
+        )
+        lines = out.getvalue().splitlines()
+        self.assertIn(
+            "WARN\tSending SIGTERM to chroot process 501 (python3)",
+            lines,
+        )
+        self.assertIn(
+            "WARN\tSending SIGTERM to chroot process 502 (unknown)",
+            lines,
+        )
+
+    def test_sigkill_escalation_succeeds(self) -> None:
+        p600 = make_fake_proc(
+            self.proc_root,
+            600,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/stubborn",
+        )
+        kills: List[Tuple[int, int]] = []
+        sleeps: List[float] = []
+        out = io.StringIO()
+
+        def fake_kill(pid: int, sig: int) -> None:
+            kills.append((pid, sig))
+            if sig == signal.SIGKILL and p600.exists():
+                shutil.rmtree(p600)
+
+        rc = chroot_proc.kill_chroot_processes(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            term_attempts=3,
+            kill_attempts=2,
+            poll_interval=0.5,
+            kill_fn=fake_kill,
+            sleep_fn=sleeps.append,
+            out=out,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            kills,
+            [(600, signal.SIGTERM), (600, signal.SIGKILL)],
+        )
+        self.assertEqual(sleeps, [0.5, 0.5, 0.5, 0.5])
+        lines = out.getvalue().splitlines()
+        self.assertEqual(
+            lines,
+            [
+                "WARN\tSending SIGTERM to chroot process 600 (stubborn)",
+                "WARN\tChroot processes did not exit; sending SIGKILL",
+                "WARN\tSending SIGKILL to chroot process 600 (stubborn)",
+            ],
+        )
+
+    def test_persistent_process_returns_error(self) -> None:
+        make_fake_proc(
+            self.proc_root,
+            700,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/immortal",
+        )
+        out = io.StringIO()
+        rc = chroot_proc.kill_chroot_processes(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            term_attempts=2,
+            kill_attempts=2,
+            poll_interval=0.5,
+            kill_fn=lambda pid, sig: None,
+            sleep_fn=lambda _: None,
+            out=out,
+        )
+        self.assertEqual(rc, 1)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(
+            lines[-1],
+            "ERROR\tFailed to terminate all chroot processes for "
+            f"{self.chroot_dir}",
+        )
+
+
+class TestCLIIntegration(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="chroot-cli-test-"))
+        self.proc_root = self.tmp / "proc"
+        self.proc_root.mkdir()
+        self.chroot_dir = self.tmp / "chroot"
+        self.chroot_dir.mkdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_cli_wait_safe_point_and_kill_empty(self) -> None:
+        helper = str(REPO_ROOT / "lib" / "chroot_proc.py")
+        res_wait = subprocess.run(
+            [
+                sys.executable,
+                helper,
+                "wait-safe-point",
+                "--gpg-dir",
+                "",
+                "--proc-root",
+                str(self.proc_root),
+                "--secureboot-dir",
+                "",
+                "--target-root",
+                str(self.chroot_dir),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_wait.returncode, 0, res_wait.stderr)
+
+        res_kill = subprocess.run(
+            [
+                sys.executable,
+                helper,
+                "kill",
+                "--proc-root",
+                str(self.proc_root),
+                "--target-root",
+                str(self.chroot_dir),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_kill.returncode, 0, res_kill.stderr)
+        self.assertEqual(res_kill.stdout, "")
+
+    def test_bash_kill_chroot_processes_streams_logs_and_exit_code(
+        self,
+    ) -> None:
+        # Verify lib/common.sh's kill_chroot_processes streams WARN and ERROR
+        # through log_warn/log_error and preserves non-zero exit codes under
+        # set -euo pipefail.
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+
+# Verify python3 was added to required_commands
+found_py=0
+for cmd in "${{required_commands[@]}}"; do
+    if [[ "${{cmd}}" == "python3" ]]; then
+        found_py=1
+        break
+    fi
+done
+(( found_py == 1 ))
+
+# Override python3 with a stub that emits WARN + ERROR and exits 1
+python3() {{
+    printf 'WARN\\tSending SIGTERM to chroot process 123 (bash)\\n'
+    printf 'ERROR\\tFailed to terminate all chroot processes for /tmp/x\\n'
+    return 1
+}}
+
+rc=0
+kill_chroot_processes "{self.chroot_dir}" || rc="${{?}}"
+printf 'RC=%s\\n' "${{rc}}"
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("RC=1", res.stdout)
+        self.assertIn(
+            "WARNING: Sending SIGTERM to chroot process 123 (bash)",
+            res.stderr,
+        )
+        self.assertIn(
+            "ERROR: Failed to terminate all chroot processes for /tmp/x",
+            res.stderr,
+        )
+
+    def test_bash_wait_for_criu_safe_point_invokes_helper_and_cleans_sockets(
+        self,
+    ) -> None:
+        gnupg_dir = self.chroot_dir / "root" / ".gnupg"
+        gnupg_dir.mkdir(parents=True)
+        stale_sock = gnupg_dir / "S.gpg-agent"
+        stale_sock.write_text("", encoding="utf-8")
+
+        portage_gpg_dir = (
+            self.chroot_dir / "var" / "lib" / "portage" / "gnupg-sign"
+        )
+        portage_gpg_dir.mkdir(parents=True)
+        stale_portage_sock = portage_gpg_dir / "S.gpg-agent.extra"
+        stale_portage_sock.write_text("", encoding="utf-8")
+
+        args_log = self.tmp / "py-args.txt"
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+python3() {{
+    printf '%s\\n' "${{@}}" > "{args_log}"
+    return 0
+}}
+
+wait_for_criu_safe_point "{self.chroot_dir}"
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        recorded = args_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            recorded,
+            [
+                f"{REPO_ROOT}/lib/chroot_proc.py",
+                "wait-safe-point",
+                "--gpg-dir",
+                "/var/lib/portage/gnupg-sign",
+                "--secureboot-dir",
+                "/var/lib/portage/secureboot",
+                "--target-root",
+                str(self.chroot_dir),
+            ],
+        )
+        self.assertFalse(stale_sock.exists())
+        self.assertFalse(stale_portage_sock.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

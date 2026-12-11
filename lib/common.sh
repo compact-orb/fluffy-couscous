@@ -22,6 +22,7 @@ required_commands+=(
     "mktemp"
     "mount"
     "openssl"
+    "python3"
     "rclone"
     "readlink"
     "realpath"
@@ -1138,68 +1139,30 @@ kill_chroot_processes() {
         return
     fi
 
-    local -a pids=()
-    local p
-    for p in /proc/[0-9]*; do
-        if is_chroot_process "${p}" "${target_root}"; then
-            pids+=("${p##*/}")
-        fi
+    local proc_fd proc_pid exit_code=0 level message
+    exec {proc_fd}< <(
+        python3 "${WORK_DIR}/lib/chroot_proc.py" kill \
+            --target-root "${target_root}"
+    )
+    proc_pid="${!}"
+    while IFS=$'\t' read -r level message <&"${proc_fd}"; do
+        case "${level}" in
+            WARN)
+                log_warn "${message}"
+                ;;
+            ERROR)
+                log_error "${message}"
+                ;;
+            *)
+                if [[ -n "${level}" ]]; then
+                    log_warn "${level}${message:+	${message}}"
+                fi
+                ;;
+        esac
     done
-
-    if (( ${#pids[@]} == 0 )); then
-        return 0
-    fi
-
-    local pid exe
-    for pid in "${pids[@]}"; do
-        exe="$(basename "$(readlink "/proc/${pid}/exe" 2> /dev/null)" \
-            2> /dev/null || true)"
-        log_warn "Sending SIGTERM to chroot process ${pid} (${exe:-unknown})"
-        kill -s "TERM" "${pid}" 2> /dev/null || true
-    done
-
-    local iteration
-    for (( iteration=0; iteration<30; iteration++ )); do
-        sleep 0.5
-        local has_lingering=0
-        for p in /proc/[0-9]*; do
-            if is_chroot_process "${p}" "${target_root}"; then
-                has_lingering=1
-                break
-            fi
-        done
-        if (( has_lingering == 0 )); then
-            return 0
-        fi
-    done
-
-    log_warn "Chroot processes did not exit; sending SIGKILL"
-    for p in /proc/[0-9]*; do
-        if is_chroot_process "${p}" "${target_root}"; then
-            pid="${p##*/}"
-            exe="$(basename "$(readlink "/proc/${pid}/exe" 2> /dev/null)" \
-                2> /dev/null || true)"
-            log_warn "Sending SIGKILL to chroot process ${pid} (${exe:-unknown})"
-            kill -s "KILL" "${pid}" 2> /dev/null || true
-        fi
-    done
-
-    for (( iteration=0; iteration<10; iteration++ )); do
-        sleep 0.5
-        local has_lingering=0
-        for p in /proc/[0-9]*; do
-            if is_chroot_process "${p}" "${target_root}"; then
-                has_lingering=1
-                break
-            fi
-        done
-        if (( has_lingering == 0 )); then
-            return 0
-        fi
-    done
-
-    log_error "Failed to terminate all chroot processes for ${target_root}"
-    return 1
+    exec {proc_fd}<&-
+    wait "${proc_pid}" || exit_code="${?}"
+    return "${exit_code}"
 }
 
 chroot_run() {
