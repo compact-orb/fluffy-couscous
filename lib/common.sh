@@ -706,9 +706,31 @@ load_ebuild_repositories() {
     readonly _ebuild_repositories_loaded=1
 }
 
+_sync_ebuild_repository() {
+    local repo_name="${1}"
+    local repo_url="${2}"
+    local repo_dir="${3}"
+
+    if [[ -d "${repo_dir}" ]]; then
+        log_info "Updating ${repo_name} in ${repo_dir}"
+        git -C "${repo_dir}" fetch --depth 1 origin && \
+            git -C "${repo_dir}" reset --hard FETCH_HEAD
+    else
+        log_info "Cloning ${repo_url} into ${repo_dir}"
+        git clone --depth 1 --quiet "${repo_url}" "${repo_dir}"
+    fi
+}
+
 download_ebuild_repositories() {
     if [[ -v _ebuild_repositories_downloaded ]]; then
         return
+    fi
+
+    local max_jobs="${REPO_SYNC_JOBS:-5}"
+    if ! [[ "${max_jobs}" =~ ^[1-9][0-9]*$ ]]; then
+        log_error "Invalid REPO_SYNC_JOBS value '${max_jobs}';" \
+            "must be a positive integer"
+        return 1
     fi
 
     log_info "Downloading ebuild repositories"
@@ -717,20 +739,55 @@ download_ebuild_repositories() {
 
     load_ebuild_repositories
 
+    create_directory "${LOCAL_REPOS_DIR}"
+
+    local -a worker_pids=()
+    local -a worker_repos=()
+    local next_wait_idx=0
+    local sync_failed=0
+
+    local repo_entry
     for repo_entry in "${_repo_entries[@]}"; do
         local repo_name repo_url verify_mode
         IFS=" " read -r repo_name repo_url verify_mode _ <<< "${repo_entry}"
 
         local repo_dir="${LOCAL_REPOS_DIR}/${repo_name}"
 
-        if [[ -d "${repo_dir}" ]]; then
-            log_info "Updating ${repo_name} in ${repo_dir}"
-            git -C "${repo_dir}" fetch --depth 1 origin
-            git -C "${repo_dir}" reset --hard FETCH_HEAD
-        else
-            log_info "Cloning ${repo_url} into ${repo_dir}"
-            git clone --depth 1 --quiet "${repo_url}" "${repo_dir}"
+        while (( ${#worker_pids[@]} - next_wait_idx >= max_jobs )); do
+            if ! wait "${worker_pids[next_wait_idx]}"; then
+                log_error "Failed to sync repository" \
+                    "${worker_repos[next_wait_idx]}"
+                sync_failed=1
+            fi
+            (( ++next_wait_idx ))
+        done
+
+        (
+            _sync_ebuild_repository "${repo_name}" "${repo_url}" "${repo_dir}"
+        ) &
+        worker_pids+=("${!}")
+        worker_repos+=("${repo_name}")
+    done
+
+    while (( next_wait_idx < ${#worker_pids[@]} )); do
+        if ! wait "${worker_pids[next_wait_idx]}"; then
+            log_error "Failed to sync repository" \
+                "${worker_repos[next_wait_idx]}"
+            sync_failed=1
         fi
+        (( ++next_wait_idx ))
+    done
+
+    if (( sync_failed != 0 )); then
+        return 1
+    fi
+
+    for repo_entry in "${_repo_entries[@]}"; do
+        local repo_name repo_url verify_mode
+        IFS=" " read -r repo_name repo_url verify_mode _ <<< "${repo_entry}"
+
+        local repo_dir="${LOCAL_REPOS_DIR}/${repo_name}"
+
         # Enforce GPG commit signature verification on ebuild repositories
         # using bundled keys (keys/*.asc) unless explicitly exempted (e.g.
         # for contributor overlays like guru).
@@ -739,7 +796,7 @@ download_ebuild_repositories() {
         else
             log_info "Verifying latest commit signature for ${repo_name}" \
                 "in ${repo_dir}"
-            git -C "${repo_dir}" verify-commit HEAD
+            git -C "${repo_dir}" verify-commit HEAD || return 1
         fi
     done
 
