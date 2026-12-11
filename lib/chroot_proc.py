@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Fast /proc scanning helper for chroot safe-point waiting and cleanup."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import sys
+import time
+from typing import Callable, Iterator, Optional, Sequence, TextIO, Tuple
+
+GPG_DAEMONS = frozenset({"gpg-agent", "scdaemon", "dirmngr"})
+UNSAFE_BINARIES = frozenset({"gpg", "gpgsm", "wget", "curl", "aria2c"})
+SHELL_BINARIES = frozenset({"bash", "sh"})
+UNSAFE_EBUILD_PHASES = (
+    "pretend",
+    "setup",
+    "qmerge",
+    "preinst",
+    "postinst",
+    "prerm",
+    "postrm",
+)
+BASE_UNSAFE_FD_SUBSTRINGS = (
+    "/var/cache/binpkgs",
+    "/build/binpkgs/",
+)
+
+
+def _normalize_target_root(target_root: str) -> str:
+    if not target_root:
+        return ""
+    stripped = target_root.rstrip("/")
+    return stripped if stripped else "/"
+
+
+def _stat_dev_ino(path: str) -> Optional[Tuple[int, int]]:
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def is_chroot_process(
+    proc_dir: str,
+    target_root: str,
+    target_dev_ino: Optional[Tuple[int, int]] = None,
+) -> bool:
+    """Return True if proc_dir belongs to a process rooted at or under target_root."""
+    root_path = os.path.join(proc_dir, "root")
+    if target_dev_ino is not None:
+        try:
+            st = os.stat(root_path)
+            if (st.st_dev, st.st_ino) == target_dev_ino:
+                return True
+        except OSError:
+            pass
+
+    try:
+        root_link = os.readlink(root_path)
+    except OSError:
+        return False
+
+    if root_link == target_root:
+        return True
+    target_prefix = "/" if target_root == "/" else f"{target_root}/"
+    return root_link.startswith(target_prefix)
+
+
+def _read_exe_basename(proc_dir: str) -> str:
+    try:
+        return os.path.basename(os.readlink(os.path.join(proc_dir, "exe")))
+    except OSError:
+        return ""
+
+
+def _read_cmdline(proc_dir: str) -> str:
+    try:
+        with open(os.path.join(proc_dir, "cmdline"), "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return ""
+    return raw.decode("utf-8", errors="replace").replace("\x00", " ")
+
+
+def iter_chroot_processes(
+    proc_root: str,
+    target_root: str,
+    target_dev_ino: Optional[Tuple[int, int]] = None,
+) -> Iterator[Tuple[int, str]]:
+    """Yield (pid, proc_dir) for every numeric /proc entry inside target_root."""
+    try:
+        with os.scandir(proc_root) as entries:
+            for entry in entries:
+                name = entry.name
+                if not (name.isascii() and name.isdigit()):
+                    continue
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                proc_dir = entry.path
+                if is_chroot_process(proc_dir, target_root, target_dev_ino):
+                    yield int(name), proc_dir
+    except OSError:
+        return
+
+
+def _has_unsafe_fd(proc_dir: str, fd_substrings: Tuple[str, ...]) -> bool:
+    fd_dir = os.path.join(proc_dir, "fd")
+    try:
+        with os.scandir(fd_dir) as entries:
+            for entry in entries:
+                try:
+                    fd_target = os.readlink(entry.path)
+                except OSError:
+                    continue
+                for substr in fd_substrings:
+                    if substr in fd_target:
+                        return True
+    except OSError:
+        return False
+    return False
+
+
+def has_unsafe_process(
+    proc_root: str,
+    target_root: str,
+    target_dev_ino: Optional[Tuple[int, int]],
+    fd_substrings: Tuple[str, ...],
+) -> bool:
+    """Return True if any chroot process is in an unsafe state for CRIU dump."""
+    for _, proc_dir in iter_chroot_processes(
+        proc_root, target_root, target_dev_ino
+    ):
+        exe = _read_exe_basename(proc_dir)
+        if exe in GPG_DAEMONS:
+            continue
+        if exe in UNSAFE_BINARIES:
+            return True
+        if exe in SHELL_BINARIES:
+            cmdline = _read_cmdline(proc_dir)
+            if "ebuild.sh" in cmdline and any(
+                phase in cmdline for phase in UNSAFE_EBUILD_PHASES
+            ):
+                return True
+        if _has_unsafe_fd(proc_dir, fd_substrings):
+            return True
+    return False
+
+
+def _build_fd_substrings(
+    gpg_dir: str, secureboot_dir: str
+) -> Tuple[str, ...]:
+    substrings = list(BASE_UNSAFE_FD_SUBSTRINGS)
+    if gpg_dir:
+        substrings.append(gpg_dir)
+    if secureboot_dir:
+        substrings.append(secureboot_dir)
+    return tuple(substrings)
+
+
+def wait_safe_point(
+    target_root: str,
+    *,
+    gpg_dir: str = "",
+    secureboot_dir: str = "",
+    proc_root: str = "/proc",
+    max_attempts: int = 1200,
+    poll_interval: float = 0.5,
+    agent_attempts: int = 20,
+    agent_poll_interval: float = 0.2,
+    kill_fn: Callable[[int, int], None] = os.kill,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> int:
+    """Wait until chroot reaches a CRIU-safe point and stop idle GPG daemons."""
+    norm_root = _normalize_target_root(target_root)
+    if not norm_root:
+        return 0
+
+    target_dev_ino = _stat_dev_ino(norm_root)
+    fd_substrings = _build_fd_substrings(gpg_dir, secureboot_dir)
+
+    for _ in range(max_attempts):
+        if not has_unsafe_process(
+            proc_root, norm_root, target_dev_ino, fd_substrings
+        ):
+            break
+        sleep_fn(poll_interval)
+
+    for pid, proc_dir in iter_chroot_processes(
+        proc_root, norm_root, target_dev_ino
+    ):
+        exe = _read_exe_basename(proc_dir)
+        if exe in GPG_DAEMONS:
+            try:
+                kill_fn(pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+    for _ in range(agent_attempts):
+        has_agent = False
+        for _, proc_dir in iter_chroot_processes(
+            proc_root, norm_root, target_dev_ino
+        ):
+            if _read_exe_basename(proc_dir) in GPG_DAEMONS:
+                has_agent = True
+                break
+        if not has_agent:
+            break
+        sleep_fn(agent_poll_interval)
+
+    return 0
+
+
+def _emit(stream: TextIO, level: str, message: str) -> None:
+    stream.write(f"{level}\t{message}\n")
+    stream.flush()
+
+
+def _has_any_chroot_process(
+    proc_root: str,
+    target_root: str,
+    target_dev_ino: Optional[Tuple[int, int]],
+) -> bool:
+    for _ in iter_chroot_processes(proc_root, target_root, target_dev_ino):
+        return True
+    return False
+
+
+def kill_chroot_processes(
+    target_root: str,
+    *,
+    proc_root: str = "/proc",
+    term_attempts: int = 30,
+    kill_attempts: int = 10,
+    poll_interval: float = 0.5,
+    kill_fn: Callable[[int, int], None] = os.kill,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    out: TextIO = sys.stdout,
+) -> int:
+    """Terminate all processes rooted at or under target_root."""
+    norm_root = _normalize_target_root(target_root)
+    if not norm_root or norm_root == "/":
+        return 0
+
+    target_dev_ino = _stat_dev_ino(norm_root)
+    initial = list(
+        iter_chroot_processes(proc_root, norm_root, target_dev_ino)
+    )
+    if not initial:
+        return 0
+
+    for pid, proc_dir in initial:
+        exe = _read_exe_basename(proc_dir) or "unknown"
+        _emit(out, "WARN", f"Sending SIGTERM to chroot process {pid} ({exe})")
+        try:
+            kill_fn(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+    for _ in range(term_attempts):
+        sleep_fn(poll_interval)
+        if not _has_any_chroot_process(proc_root, norm_root, target_dev_ino):
+            return 0
+
+    _emit(out, "WARN", "Chroot processes did not exit; sending SIGKILL")
+    for pid, proc_dir in iter_chroot_processes(
+        proc_root, norm_root, target_dev_ino
+    ):
+        exe = _read_exe_basename(proc_dir) or "unknown"
+        _emit(out, "WARN", f"Sending SIGKILL to chroot process {pid} ({exe})")
+        try:
+            kill_fn(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    for _ in range(kill_attempts):
+        sleep_fn(poll_interval)
+        if not _has_any_chroot_process(proc_root, norm_root, target_dev_ino):
+            return 0
+
+    _emit(
+        out,
+        "ERROR",
+        f"Failed to terminate all chroot processes for {norm_root}",
+    )
+    return 1
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Fast /proc scanning helper for chroot process management."
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    wait_parser = subparsers.add_parser(
+        "wait-safe-point",
+        help="Wait for CRIU-safe point and terminate idle GPG daemons.",
+    )
+    wait_parser.add_argument("--target-root", required=True)
+    wait_parser.add_argument("--gpg-dir", default="")
+    wait_parser.add_argument("--secureboot-dir", default="")
+    wait_parser.add_argument("--proc-root", default="/proc")
+    wait_parser.add_argument("--max-attempts", type=int, default=1200)
+    wait_parser.add_argument("--poll-interval", type=float, default=0.5)
+    wait_parser.add_argument("--agent-attempts", type=int, default=20)
+    wait_parser.add_argument("--agent-poll-interval", type=float, default=0.2)
+
+    kill_parser = subparsers.add_parser(
+        "kill",
+        help="Terminate lingering processes inside target_root.",
+    )
+    kill_parser.add_argument("--target-root", required=True)
+    kill_parser.add_argument("--proc-root", default="/proc")
+    kill_parser.add_argument("--term-attempts", type=int, default=30)
+    kill_parser.add_argument("--kill-attempts", type=int, default=10)
+    kill_parser.add_argument("--poll-interval", type=float, default=0.5)
+
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "wait-safe-point":
+        return wait_safe_point(
+            args.target_root,
+            gpg_dir=args.gpg_dir,
+            secureboot_dir=args.secureboot_dir,
+            proc_root=args.proc_root,
+            max_attempts=args.max_attempts,
+            poll_interval=args.poll_interval,
+            agent_attempts=args.agent_attempts,
+            agent_poll_interval=args.agent_poll_interval,
+        )
+
+    if args.command == "kill":
+        return kill_chroot_processes(
+            args.target_root,
+            proc_root=args.proc_root,
+            term_attempts=args.term_attempts,
+            kill_attempts=args.kill_attempts,
+            poll_interval=args.poll_interval,
+        )
+
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

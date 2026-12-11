@@ -699,94 +699,10 @@ wait_for_criu_safe_point() {
     # Wait up to 600 seconds if a package is actively writing to
     # /var/cache/binpkgs, fetching distfiles, or invoking gpg/signing keys so
     # no binary package or excluded key file is open during criu dump.
-    local attempt
-    for (( attempt=0; attempt<1200; attempt++ )); do
-        local unsafe=0
-        local p
-        for p in /proc/[0-9]*; do
-            if ! is_chroot_process "${p}" "${real_target_root}"; then
-                continue
-            fi
-            local exe
-            exe="$(basename "$(readlink "${p}/exe" 2> /dev/null)" \
-                2> /dev/null || true)"
-            case "${exe}" in
-                gpg-agent|scdaemon|dirmngr)
-                    continue
-                    ;;
-                gpg|gpgsm|wget|curl|aria2c)
-                    unsafe=1
-                    break
-                    ;;
-                bash|sh)
-                    local cmdline
-                    cmdline="$(tr '\0' ' ' < "${p}/cmdline" 2> /dev/null \
-                        || true)"
-                    if [[ "${cmdline}" == *"ebuild.sh"* && ( \
-                        "${cmdline}" == *"pretend"* || \
-                        "${cmdline}" == *"setup"* || \
-                        "${cmdline}" == *"qmerge"* || \
-                        "${cmdline}" == *"preinst"* || \
-                        "${cmdline}" == *"postinst"* || \
-                        "${cmdline}" == *"prerm"* || \
-                        "${cmdline}" == *"postrm"* ) ]]; then
-                        unsafe=1
-                        break
-                    fi
-                    ;;
-            esac
-            local fd fd_target
-            for fd in "${p}/fd/"*; do
-                fd_target="$(readlink "${fd}" 2> /dev/null || true)"
-                if [[ "${fd_target}" == *"/var/cache/binpkgs"* || \
-                    "${fd_target}" == *"/build/binpkgs/"* || \
-                    "${fd_target}" == *"${PORTAGE_GPG_DIR}"* || \
-                    "${fd_target}" == *"${PORTAGE_SECUREBOOT_DIR}"* ]]; then
-                    unsafe=1
-                    break 2
-                fi
-            done
-        done
-        if (( unsafe == 0 )); then
-            break
-        fi
-        sleep 0.5
-    done
-
-    # Terminate any idle gpg-agent/scdaemon/dirmngr inside the namespace and
-    # wait for them to exit before dumping.
-    local p exe
-    for p in /proc/[0-9]*; do
-        if is_chroot_process "${p}" "${real_target_root}"; then
-            exe="$(basename "$(readlink "${p}/exe" 2> /dev/null)" \
-                2> /dev/null || true)"
-            case "${exe}" in
-                gpg-agent|scdaemon|dirmngr)
-                    kill -s "TERM" "${p##*/}" 2> /dev/null || true
-                    ;;
-            esac
-        fi
-    done
-
-    for (( attempt=0; attempt<20; attempt++ )); do
-        local has_agent=0
-        for p in /proc/[0-9]*; do
-            if is_chroot_process "${p}" "${real_target_root}"; then
-                exe="$(basename "$(readlink "${p}/exe" 2> /dev/null)" \
-                    2> /dev/null || true)"
-                case "${exe}" in
-                    gpg-agent|scdaemon|dirmngr)
-                        has_agent=1
-                        break
-                        ;;
-                esac
-            fi
-        done
-        if (( has_agent == 0 )); then
-            break
-        fi
-        sleep 0.2
-    done
+    python3 "${WORK_DIR}/lib/chroot_proc.py" wait-safe-point \
+        --target-root "${real_target_root}" \
+        --gpg-dir "${PORTAGE_GPG_DIR:-}" \
+        --secureboot-dir "${PORTAGE_SECUREBOOT_DIR:-}"
 
     # Clean up any lingering agent sockets so future invocations after restore
     # never encounter stale sockets.
