@@ -728,7 +728,8 @@ download_ebuild_repositories() {
 
     local max_jobs="${REPO_SYNC_JOBS:-5}"
     if ! [[ "${max_jobs}" =~ ^[1-9][0-9]*$ ]]; then
-        log_error "Invalid REPO_SYNC_JOBS value '${max_jobs}'; must be a positive integer"
+        log_error "Invalid REPO_SYNC_JOBS value '${max_jobs}';" \
+            "must be a positive integer"
         return 1
     fi
 
@@ -754,7 +755,8 @@ download_ebuild_repositories() {
 
         while (( ${#worker_pids[@]} - next_wait_idx >= max_jobs )); do
             if ! wait "${worker_pids[next_wait_idx]}"; then
-                log_error "Failed to sync repository ${worker_repos[next_wait_idx]}"
+                log_error "Failed to sync repository" \
+                    "${worker_repos[next_wait_idx]}"
                 sync_failed=1
             fi
             (( ++next_wait_idx ))
@@ -769,7 +771,8 @@ download_ebuild_repositories() {
 
     while (( next_wait_idx < ${#worker_pids[@]} )); do
         if ! wait "${worker_pids[next_wait_idx]}"; then
-            log_error "Failed to sync repository ${worker_repos[next_wait_idx]}"
+            log_error "Failed to sync repository" \
+                "${worker_repos[next_wait_idx]}"
             sync_failed=1
         fi
         (( ++next_wait_idx ))
