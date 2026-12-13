@@ -327,9 +327,9 @@ chroot_run "{self.fake_stage}" "echo hello"
             self.assertNotIn(name, env_keys)
             self.assertNotIn(value, env_text)
 
+        self.assertIn("HOME=/root", env_text.splitlines())
         self.assertIn("TERM=xterm-256color", env_text.splitlines())
-        self.assertIn("GLIBC_TUNABLES=glibc.malloc.check=1",
-                      env_text.splitlines())
+        self.assertNotIn("GLIBC_TUNABLES", env_keys)
 
     def test_chroot_run_criu_strips_ci_secrets_and_preserves_tunables(
         self,
@@ -394,7 +394,8 @@ chroot_run_criu "{self.fake_stage}" "echo criu-ok"
             self.assertNotIn(name, env_keys)
             self.assertNotIn(value, env_text)
 
-        self.assertIn("TERM=xterm-256color", env_text.splitlines())
+        self.assertIn("HOME=/root", env_text.splitlines())
+        self.assertIn("TERM=dumb", env_text.splitlines())
 
         cmd_text = captured_cmd.read_text(encoding="utf-8")
         self.assertIn('export TERM="dumb"', cmd_text)

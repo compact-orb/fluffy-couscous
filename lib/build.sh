@@ -1055,6 +1055,38 @@ glibc.cpu.hwcaps=-AVX512F,-AVX512CD,-AVX512BW,-AVX512DQ,-AVX512VL,-RTM,-HLE"
 }
 
 chroot_run_criu() {
+    local -a extra_env=()
+    while (( $# > 0 )); do
+        case "${1}" in
+            --env)
+                if (( $# < 2 )); then
+                    log_error \
+                        "chroot_run_criu: --env requires a KEY=VALUE argument"
+                    return 1
+                fi
+                _validate_chroot_env_entry "${2}" || return 1
+                extra_env+=("${2}")
+                shift 2
+                ;;
+            --)
+                shift
+                break
+                ;;
+            --*)
+                log_error "chroot_run_criu: unknown option: ${1}"
+                return 1
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
+    if (( $# < 2 )); then
+        log_error "chroot_run_criu: requires target_root and command arguments"
+        return 1
+    fi
+
     local real_target_root
     real_target_root="$(realpath "${1}")"
     shift
@@ -1134,9 +1166,24 @@ printf \"%s\n\" \"\${rc}\" > /var/tmp/.fluffy-chroot.exit
 exit \"\${rc}\""
         chmod 0755 "${cmd_file}"
 
-        env "${CHROOT_SANITIZED_ENV_ARGS[@]}" \
-            unshare --fork --pid setsid unshare --ipc --mount --uts \
-            /bin/bash -c "
+        local -a criu_env=(
+            "HOME=/root"
+            "PATH=${_CHROOT_DEFAULT_PATH}"
+            "TERM=dumb"
+        )
+        if [[ -n "${criu_tunables}" ]]; then
+            criu_env+=("GLIBC_TUNABLES=${criu_tunables}")
+        fi
+        if (( ${#extra_env[@]} > 0 )); then
+            criu_env+=("${extra_env[@]}")
+        fi
+
+        local unshare_bin
+        unshare_bin="$(type -P unshare)" || unshare_bin="unshare"
+
+        env --ignore-environment "${criu_env[@]}" \
+            "${unshare_bin}" --fork --pid setsid \
+            unshare --ipc --mount --uts /bin/bash -c "
             set -e
             mount --make-rprivate /
             mount --rbind '${real_target_root}' '${real_target_root}'
