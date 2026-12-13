@@ -1,0 +1,5 @@
+# Default-deny all packages from unverified community overlays.
+# Explicit allowlist entries live in package.unmask/overlays.
+*/*::guru
+*/*::steam-overlay
+*/*::gentoo-zh

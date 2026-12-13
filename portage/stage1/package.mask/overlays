@@ -1,0 +1,5 @@
+# Default-deny all packages from unverified community overlays during stage1
+# bootstrap; stage1 only builds @system / packages.build from ::gentoo.
+*/*::guru
+*/*::steam-overlay
+*/*::gentoo-zh
