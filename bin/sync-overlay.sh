@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# PR-gated upstream sync for community Gentoo overlays.
+#
+# Compares upstream/<branch> against <fork>/<branch>. If the diff touches any
+# allowlisted package path for <overlay> (from package.unmask/overlays),
+# eclass/, or profiles/, pushes a sync branch and opens or updates a Pull
+# Request on <fork> instead of updating <branch> directly.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+OVERLAY=""
+FORK_REPO=""
+UPSTREAM_REPO=""
+BRANCH="master"
+UNMASK_FILE="${REPO_ROOT}/portage/stage3/package.unmask/overlays"
+FORK_URL=""
+UPSTREAM_URL=""
+
+usage() {
+    cat << 'EOF'
+Usage: sync-overlay.sh --branch <branch> --fork <owner/repo> \
+    --overlay <name> --upstream <owner/repo> [options]
+
+Options:
+  --branch <branch>          Branch name to sync (default: master)
+  --fork <owner/repo>        Target fork repository on GitHub
+  --fork-url <url>           Optional Git URL override for fork
+  --help                     Show this help message
+  --overlay <name>           Portage overlay name (e.g. guru)
+  --unmask-file <path>       Path to package.unmask allowlist file
+  --upstream <owner/repo>    Upstream repository on GitHub
+  --upstream-url <url>       Optional Git URL override for upstream
+EOF
+}
+
+while (( ${#} > 0 )); do
+    case "${1}" in
+        --branch)
+            BRANCH="${2}"
+            shift 2
+            ;;
+        --fork)
+            FORK_REPO="${2}"
+            shift 2
+            ;;
+        --fork-url)
+            FORK_URL="${2}"
+            shift 2
+            ;;
+        --help)
+            usage
+            exit 0
+            ;;
+        --overlay)
+            OVERLAY="${2}"
+            shift 2
+            ;;
+        --unmask-file)
+            UNMASK_FILE="${2}"
+            shift 2
+            ;;
+        --upstream)
+            UPSTREAM_REPO="${2}"
+            shift 2
+            ;;
+        --upstream-url)
+            UPSTREAM_URL="${2}"
+            shift 2
+            ;;
+        *)
+            printf 'Unknown option: %s\n' "${1}" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ -z "${OVERLAY}" || -z "${FORK_REPO}" || -z "${UPSTREAM_REPO}" ]]; then
+    printf 'Error: --fork, --overlay, and --upstream are required.\n' >&2
+    usage >&2
+    exit 1
+fi
+
+if [[ ! -f "${UNMASK_FILE}" ]]; then
+    printf 'Error: unmask file not found: %s\n' "${UNMASK_FILE}" >&2
+    exit 1
+fi
+
+if [[ -z "${FORK_URL}" ]]; then
+    FORK_URL="https://github.com/${FORK_REPO}.git"
+fi
+
+if [[ -z "${UPSTREAM_URL}" ]]; then
+    UPSTREAM_URL="https://github.com/${UPSTREAM_REPO}.git"
+fi
+
+# Extract allowlisted <category>/<package> paths for this overlay.
+# Always include eclass and profiles as sensitive prefixes.
+parse_sensitive_prefixes() {
+    local unmask_path="${1}"
+    local overlay_name="${2}"
+
+    printf 'eclass\nprofiles\n'
+    awk -v overlay="${overlay_name}" '
+        {
+            sub(/#.*/, "")
+            gsub(/^[ \t]+|[ \t]+$/, "")
+            if ($0 == "") next
+            atom = $1
+            suffix = "::" overlay
+            if (length(atom) <= length(suffix)) next
+            if (substr(atom, length(atom) - length(suffix) + 1) != suffix) {
+                next
+            }
+            atom = substr(atom, 1, length(atom) - length(suffix))
+            sub(/^[<>=~!]+/, "", atom)
+            sub(/:.*$/, "", atom)
+            sub(/\[.*$/, "", atom)
+            if (atom ~ /^[A-Za-z0-9_+.-]+\/[A-Za-z0-9_+.-]+$/) {
+                print atom
+            }
+        }
+    ' "${unmask_path}" | sort --unique
+}
+
+mapfile -t SENSITIVE_PREFIXES < <(
+    parse_sensitive_prefixes "${UNMASK_FILE}" "${OVERLAY}"
+)
+
+is_sensitive_path() {
+    local changed_path="${1}"
+    local prefix
+    for prefix in "${SENSITIVE_PREFIXES[@]}"; do
+        if [[ "${changed_path}" == "${prefix}" || \
+              "${changed_path}" == "${prefix}/"* ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+TMP_DIR="$(mktemp --directory)"
+cleanup() {
+    rm --force --recursive "${TMP_DIR}"
+}
+trap cleanup EXIT
+
+cd "${TMP_DIR}"
+git init --quiet
+git config core.quotePath false
+git remote add fork "${FORK_URL}"
+git remote add upstream "${UPSTREAM_URL}"
+
+printf 'Fetching %s (%s) and %s (%s)...\n' \
+    "${FORK_REPO}" "${BRANCH}" "${UPSTREAM_REPO}" "${BRANCH}"
+git fetch --no-tags --quiet fork "${BRANCH}"
+git fetch --no-tags --quiet upstream "${BRANCH}"
+
+FORK_SHA="$(git rev-parse "refs/remotes/fork/${BRANCH}")"
+UPSTREAM_SHA="$(git rev-parse "refs/remotes/upstream/${BRANCH}")"
+
+if [[ "${FORK_SHA}" == "${UPSTREAM_SHA}" ]]; then
+    printf '%s (%s) is already up to date at %s.\n' \
+        "${FORK_REPO}" "${BRANCH}" "${FORK_SHA}"
+    exit 0
+fi
+
+MATCHED_PATHS=()
+while IFS= read -r changed_path; do
+    if [[ -n "${changed_path}" ]] && is_sensitive_path "${changed_path}"; then
+        MATCHED_PATHS+=("${changed_path}")
+    fi
+done < <(git diff --name-only "${FORK_SHA}" "${UPSTREAM_SHA}")
+
+if (( ${#MATCHED_PATHS[@]} == 0 )); then
+    printf 'No allowlisted, eclass/, or profiles/ changes in %s; syncing.\n' \
+        "${OVERLAY}"
+    git push \
+        --force-with-lease="refs/heads/${BRANCH}:${FORK_SHA}" \
+        fork "${UPSTREAM_SHA}:refs/heads/${BRANCH}"
+    exit 0
+fi
+
+SYNC_BRANCH="sync/upstream-${BRANCH}"
+printf 'Sensitive changes detected in %s (%d file(s)); pushing %s.\n' \
+    "${OVERLAY}" "${#MATCHED_PATHS[@]}" "${SYNC_BRANCH}"
+
+git push --force fork "${UPSTREAM_SHA}:refs/heads/${SYNC_BRANCH}"
+
+MAX_LISTED=50
+PR_TITLE="Sync ${UPSTREAM_REPO} (${BRANCH}) - review required"
+
+build_pr_body() {
+    local total="${#MATCHED_PATHS[@]}"
+    local shown="${total}"
+    if (( shown > MAX_LISTED )); then
+        shown="${MAX_LISTED}"
+    fi
+
+    printf 'Upstream `%s` (`%s`) updated `%s..%s` and touched sensitive ' \
+        "${UPSTREAM_REPO}" "${BRANCH}" \
+        "${FORK_SHA:0:12}" "${UPSTREAM_SHA:0:12}"
+    printf 'paths.\n\n'
+    printf '### Touched Allowlisted / Eclass / Profile Paths (%d)\n\n' \
+        "${total}"
+
+    local idx
+    for (( idx = 0; idx < shown; idx++ )); do
+        printf -- '- `%s`\n' "${MATCHED_PATHS[idx]}"
+    done
+
+    if (( total > MAX_LISTED )); then
+        printf -- '- ... and %d more\n' "$(( total - MAX_LISTED ))"
+    fi
+
+    printf '\nReview the diff carefully before merging into `%s`.\n' \
+        "${BRANCH}"
+}
+
+PR_BODY="$(build_pr_body)"
+
+EXISTING_PR="$(gh pr list \
+    --base "${BRANCH}" \
+    --head "${SYNC_BRANCH}" \
+    --jq '.[0].number // empty' \
+    --json number \
+    --repo "${FORK_REPO}" \
+    --state open)"
+
+if [[ -n "${EXISTING_PR}" ]]; then
+    printf 'Updating existing PR #%s on %s.\n' "${EXISTING_PR}" "${FORK_REPO}"
+    gh pr edit "${EXISTING_PR}" \
+        --body "${PR_BODY}" \
+        --repo "${FORK_REPO}" \
+        --title "${PR_TITLE}"
+else
+    printf 'Opening new PR on %s (%s -> %s).\n' \
+        "${FORK_REPO}" "${SYNC_BRANCH}" "${BRANCH}"
+    gh pr create \
+        --base "${BRANCH}" \
+        --body "${PR_BODY}" \
+        --head "${SYNC_BRANCH}" \
+        --repo "${FORK_REPO}" \
+        --title "${PR_TITLE}"
+fi

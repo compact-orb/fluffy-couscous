@@ -147,8 +147,12 @@ updates your forks on demand in GitHub Actions:
 - **Trigger**: Manually dispatched (`workflow_dispatch`) via GitHub Actions.
 - **Authentication**: Requires a `SYNC_FORK_PAT` repository secret with write
   access to the forks under `${{ github.repository_owner }}`.
-- **Operation**: Runs `gh repo sync --force` for `gentoo-mirror` (`stable`),
-  `guru` (`master`), and `steam-overlay` (`master`).
+- **Operation**: Runs `gh repo sync --force` for `gentoo-mirror` (`stable`) and
+  PR-gated sync (`bin/sync-overlay.sh`) for `guru` (`master`), `steam-overlay`
+  (`master`), and `gentoo-zh` (`master`). Community overlay updates that touch
+  allowlisted packages in `portage/stage3/package.unmask/overlays`, `eclass/`,
+  or `profiles/` open or update a Pull Request for review instead of updating
+  the default branch directly.
 
 ## CI/CD Workflows (GitHub Actions Only)
 
