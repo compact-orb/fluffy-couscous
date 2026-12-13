@@ -246,8 +246,7 @@ force_remove "${STAGE_DIR}"
 
 sign_file "${ISO_FILE}" "${ISO_SIG_FILE}"
 
-upload_to_storageto "${ISO_FILE}"
-upload_to_storageto "${ISO_SIG_FILE}"
+upload_to_storageto "${ISO_FILE}" "${ISO_SIG_FILE}"
 
 force_remove "${ISO_FILE}"
 force_remove "${ISO_SIG_FILE}"

@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""Unit and regression tests for batched native S3, aria2c, and storageto."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
+ATTEMPT_ACTION_YML = ACTIONS_DIR / "run-resumable-attempt" / "action.yml"
+BOOTSTRAP_SH = REPO_ROOT / "bin" / "bootstrap.sh"
+IMAGE_SCRIPTS = [
+    REPO_ROOT / "bin" / "build-gce.sh",
+    REPO_ROOT / "bin" / "build-oci.sh",
+    REPO_ROOT / "bin" / "build-ps4.sh",
+    REPO_ROOT / "bin" / "build-install.sh",
+]
+
+
+class TestBatchTransfers(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="batch-transfers-test-"))
+        self.mock_bin = self.tmp / "bin"
+        self.mock_bin.mkdir()
+        self.call_log = self.tmp / "calls.log"
+        self.order_log = self.tmp / "order.log"
+        self.files_from_log = self.tmp / "files-from.log"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_mock_executable(self, name: str, body: str) -> Path:
+        path = self.mock_bin / name
+        path.write_text(f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n")
+        path.chmod(0o755)
+        return path
+
+    def _run_bash(
+        self, script: str, *, extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env["TMPDIR"] = str(self.tmp)
+        env["PATH"] = f"{self.mock_bin}:{env.get('PATH', '')}"
+        env["S3_SECRET_ACCESS_KEY"] = "test-secret"
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+
+    def _install_mock_rclone(self, *, lsf_output: str = "") -> None:
+        lsf_file = self.tmp / "lsf-output.txt"
+        lsf_file.write_text(lsf_output, encoding="utf-8")
+        self._write_mock_executable(
+            "rclone",
+            f"""
+printf '%s\\n' "$*" >> "{self.call_log}"
+printf 'rclone\\n' >> "{self.order_log}"
+prev=""
+subcmd=""
+for arg in "$@"; do
+    if [[ "${{prev}}" == "--files-from-raw" ]]; then
+        cat "${{arg}}" >> "{self.files_from_log}"
+    fi
+    if [[ -z "${{subcmd}}" && ( "${{arg}}" == "copy" || \
+        "${{arg}}" == "delete" || "${{arg}}" == "lsf" ) ]]; then
+        subcmd="${{arg}}"
+    fi
+    prev="${{arg}}"
+done
+if [[ "${{subcmd}}" == "lsf" ]]; then
+    cat "{lsf_file}"
+fi
+""",
+        )
+
+    def test_fetch_project_stage_batches_download_before_verify(self) -> None:
+        self._install_mock_rclone()
+        target_root = self.tmp / "stage"
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+
+import_bundled_keys() {{ :; }}
+verify_file() {{
+    printf 'verify:%s:%s\\n' "$(basename "$1")" "$(basename "$2")" \
+        >> "{self.order_log}"
+}}
+tar_extract() {{
+    printf 'extract:%s\\n' "$(basename "$1")" >> "{self.order_log}"
+}}
+
+fetch_project_stage "{target_root}" \
+    "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        calls = self.call_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--transfers 16", calls[0])
+        self.assertIn(" copy ", calls[0])
+        self.assertIn("--files-from-raw", calls[0])
+        self.assertIn("--no-traverse", calls[0])
+
+        files = self.files_from_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            files,
+            [
+                "stage3-amd64-x86-64-v3-gnome.tar.zst",
+                "stage3-amd64-x86-64-v3-gnome.tar.zst.sig",
+            ],
+        )
+
+        order = self.order_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            order,
+            [
+                "rclone",
+                "verify:stage3-amd64-x86-64-v3-gnome.tar.zst.sig:"
+                "stage3-amd64-x86-64-v3-gnome.tar.zst",
+                "extract:stage3-amd64-x86-64-v3-gnome.tar.zst",
+            ],
+        )
+
+    def test_publish_stage_archive_signs_then_batches_upload(self) -> None:
+        self._install_mock_rclone()
+        target_root = self.tmp / "stage"
+        target_root.mkdir()
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+import_signing_key() {{ :; }}
+tar_create() {{
+    printf 'archive' > "$1"
+    printf 'tar_create\\n' >> "{self.order_log}"
+}}
+sign_file() {{
+    printf 'sig' > "$2"
+    printf 'sign_file\\n' >> "{self.order_log}"
+}}
+
+publish_stage_archive "{target_root}" \
+    "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        calls = self.call_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--transfers 16", calls[0])
+        self.assertIn(" copy ", calls[0])
+        self.assertIn("--files-from-raw", calls[0])
+        self.assertIn("--no-traverse", calls[0])
+
+        files = self.files_from_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            files,
+            [
+                "stage3-amd64-x86-64-v3-gnome.tar.zst",
+                "stage3-amd64-x86-64-v3-gnome.tar.zst.sig",
+            ],
+        )
+
+        order = self.order_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(order, ["tar_create", "sign_file", "rclone"])
+
+    def test_clear_resume_stage_batches_three_stages_in_one_delete(
+        self,
+    ) -> None:
+        self._install_mock_rclone()
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+clear_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "55555" \
+    "stage1" "seed-ready" "seed-update"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        calls = self.call_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assertIn(" delete ", calls[0])
+        for stage in ("stage1", "seed-ready", "seed-update"):
+            base = f"{stage}-amd64-x86-64-v3-gnome-resume-55555.img.zst"
+            self.assertIn(f"--include {base}", calls[0])
+            self.assertIn(f"--include {base}.sig", calls[0])
+
+    def test_resolve_resume_stage_uses_one_lsf_and_exact_priority(
+        self,
+    ) -> None:
+        lsf_entries = "\n".join(
+            [
+                "seed-update-amd64-x86-64-v3-gnome-resume-777.img.zst",
+                "stage1-amd64-x86-64-v3-gnome-resume-777.img.zst",
+                "seed-ready-amd64-x86-64-v3-gnome-resume-777.img.zst",
+            ]
+        ) + "\n"
+        self._install_mock_rclone(lsf_output=lsf_entries)
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+resolve_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "777" \
+    "stage3" "stage3-init" "stage1" "seed-ready" "seed-update"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertEqual(res.stdout.strip(), "stage1")
+
+        calls = self.call_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assertIn(" lsf ", calls[0])
+        self.assertIn("--files-only", calls[0])
+        self.assertIn("--include *-resume-777.img.zst", calls[0])
+
+    def test_resolve_resume_stage_returns_nonzero_when_missing(self) -> None:
+        self._install_mock_rclone(lsf_output="")
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+resolve_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "777" \
+    "stage3" "stage3-init" "stage1" "seed-ready" "seed-update"
+"""
+        res = self._run_bash(script)
+        self.assertNotEqual(res.returncode, 0)
+        calls = self.call_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(calls), 1)
+
+    def test_list_resumable_profiles_uses_one_lsf_call(self) -> None:
+        lsf_entries = "\n".join(
+            [
+                "stage3-amd64-ps4-gnome-resume-888.img.zst",
+                "stage3-arm64-armv8.2-a-gnome-resume-888.img.zst",
+            ]
+        ) + "\n"
+        self._install_mock_rclone(lsf_output=lsf_entries)
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+list_resumable_profiles "888" "stage3" \
+    "automatic-journey:amd64/goldmont-plus/gnome" \
+    "automatic-journey:amd64/ps4/gnome" \
+    "automatic-journey:amd64/x86-64-v3/gnome" \
+    "automatic-journey:arm64/armv8.2-a/gnome"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertEqual(
+            res.stdout.splitlines(),
+            [
+                "automatic-journey:amd64/ps4/gnome",
+                "automatic-journey:arm64/armv8.2-a/gnome",
+            ],
+        )
+        calls = self.call_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assertIn(" lsf ", calls[0])
+
+    def test_has_resume_stage_remains_backward_compatible(self) -> None:
+        expected = "stage3-amd64-x86-64-v3-gnome-resume-999.img.zst\n"
+        self._install_mock_rclone(lsf_output=expected)
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+has_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "999" "stage3"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        calls = self.call_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assertIn(" lsf ", calls[0])
+
+    def test_fetch_seed_stage_omits_force_sequential(self) -> None:
+        self._write_mock_executable(
+            "curl", "printf '20260101/stage3-amd64-systemd.tar.xz 123\\n'"
+        )
+        self._write_mock_executable("gpg", "cat")
+        self._write_mock_executable(
+            "aria2c",
+            f"""
+printf '%s\\n' "$*" >> "{self.call_log}"
+printf 'aria2c\\n' >> "{self.order_log}"
+""",
+        )
+        out_dir = self.tmp / "seed"
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+import_bundled_keys() {{ :; }}
+verify_file() {{
+    printf 'verify\\n' >> "{self.order_log}"
+}}
+tar_extract() {{
+    printf 'extract\\n' >> "{self.order_log}"
+}}
+remove_file() {{ :; }}
+
+fetch_seed_stage "{out_dir}" "amd64" "stage3-amd64-systemd"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        calls = self.call_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("--force-sequential", calls[0])
+        self.assertIn("--max-concurrent-downloads=4", calls[0])
+
+        order = self.order_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(order, ["aria2c", "verify", "extract"])
+
+    def test_upload_to_storageto_batches_files_with_one_token_dir(
+        self,
+    ) -> None:
+        token_dirs_log = self.tmp / "token-dirs.log"
+        self._write_mock_executable(
+            "storageto",
+            f"""
+printf '%s\\n' "$*" >> "{self.call_log}"
+printf '%s\\n' "${{XDG_CONFIG_HOME:-}}" >> "{token_dirs_log}"
+printf 'https://storage.to/fake\\n'
+""",
+        )
+        img = self.tmp / "image.tar.gz"
+        sig = self.tmp / "image.tar.gz.sig"
+        img.write_text("img", encoding="utf-8")
+        sig.write_text("sig", encoding="utf-8")
+
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+upload_to_storageto "{img}" "{sig}"
+"""
+        res = self._run_bash(script, extra_env={"STORAGETO_KEY": "tok-123"})
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        calls = self.call_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assertIn(str(img), calls[0])
+        self.assertIn(str(sig), calls[0])
+
+        token_dirs = token_dirs_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(token_dirs), 1)
+        self.assertTrue(token_dirs[0])
+
+    def test_image_scripts_call_upload_to_storageto_once_with_pair(
+        self,
+    ) -> None:
+        for script_path in IMAGE_SCRIPTS:
+            text = script_path.read_text(encoding="utf-8")
+            matches = re.findall(
+                r"^upload_to_storageto\s+.+$", text, flags=re.MULTILINE
+            )
+            self.assertEqual(
+                len(matches),
+                1,
+                msg=f"{script_path.name} should call upload_to_storageto once",
+            )
+            self.assertEqual(
+                len(matches[0].split()),
+                3,
+                msg=f"{script_path.name} should pass image and signature",
+            )
+
+    def test_bootstrap_and_attempt_action_avoid_sequential_waterfalls(
+        self,
+    ) -> None:
+        bootstrap_text = BOOTSTRAP_SH.read_text(encoding="utf-8")
+        self.assertNotIn("has_resume_stage", bootstrap_text)
+        self.assertIn(
+            'resolve_resume_stage "${PROFILE}" \\\n'
+            '        "${RESUME_ID}" "stage3" "stage3-init" "stage1" \\\n'
+            '        "seed-ready" "seed-update"',
+            bootstrap_text,
+        )
+
+        action_text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        self.assertIn("s3_rclone_copy_files", action_text)
+        self.assertNotIn(
+            'for file in "${image_filename}" "${sig_filename}"', action_text
+        )
+        copy_pos = action_text.index("s3_rclone_copy_files")
+        verify_pos = action_text.index("verify_file")
+        decompress_pos = action_text.index("zstd --decompress")
+        self.assertLess(copy_pos, verify_pos)
+        self.assertLess(verify_pos, decompress_pos)
+
+
+if __name__ == "__main__":
+    unittest.main()

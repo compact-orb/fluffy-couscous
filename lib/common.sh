@@ -911,6 +911,43 @@ s3_rclone() {
         "${@}"
 }
 
+s3_rclone_copy_files() {
+    local src="${1}"
+    local dst="${2}"
+    shift 2
+
+    if (( $# == 0 )); then
+        return 0
+    fi
+
+    local files_list
+    files_list="$(mktemp)"
+    printf '%s\n' "${@}" > "${files_list}"
+
+    local exit_code=0
+    s3_rclone copy --files-from-raw "${files_list}" --no-traverse \
+        "${src}" "${dst}" || exit_code="${?}"
+    force_remove "${files_list}"
+    return "${exit_code}"
+}
+
+s3_rclone_delete_files() {
+    local remote_dir="${1}"
+    shift
+
+    if (( $# == 0 )); then
+        return 0
+    fi
+
+    local -a include_args=()
+    local file
+    for file in "${@}"; do
+        include_args+=(--include "${file}")
+    done
+
+    s3_rclone delete "${include_args[@]}" "${remote_dir}"
+}
+
 fetch_project_stage() {
     local target_root="${1}"
     local profile="${2}"
@@ -932,13 +969,10 @@ fetch_project_stage() {
     download_dir="$(mktemp --directory --tmpdir="${tmp_dir}")"
     local stage_file="${download_dir}/${stage_filename}"
     local sig_file="${download_dir}/${sig_filename}"
-    log_info "Downloading stage archive ${stage_file}"
-    s3_rclone copy ":s3:${S3_BUCKET_NAME}/${stage_filename}" \
-        "${download_dir}"
-
-    log_info "Downloading stage archive signature ${sig_file}"
-    s3_rclone copy ":s3:${S3_BUCKET_NAME}/${sig_filename}" \
-        "${download_dir}"
+    log_info \
+        "Downloading stage archive ${stage_file} and signature ${sig_file}"
+    s3_rclone_copy_files ":s3:${S3_BUCKET_NAME}" "${download_dir}" \
+        "${stage_filename}" "${sig_filename}"
 
     verify_file "${sig_file}" "${stage_file}"
 

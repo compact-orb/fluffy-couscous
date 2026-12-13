@@ -188,8 +188,7 @@ log_info "Packaged ${OUTPUT_FILE} (${archive_size}) in ${package_elapsed}s"
 
 sign_file "${OUTPUT_FILE}" "${OUTPUT_SIG_FILE}"
 
-upload_to_storageto "${OUTPUT_FILE}"
-upload_to_storageto "${OUTPUT_SIG_FILE}"
+upload_to_storageto "${OUTPUT_FILE}" "${OUTPUT_SIG_FILE}"
 
 force_remove "${OUTPUT_FILE}"
 force_remove "${OUTPUT_SIG_FILE}"
