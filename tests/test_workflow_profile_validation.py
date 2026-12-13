@@ -24,33 +24,66 @@ TARGET_WORKFLOWS = (
 )
 
 
+_BLOCK_SCALARS = ("|", "|-", "|+", ">", ">-", ">+")
+_ENV_KV_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$")
+
+
+def _collect_indented_block(
+    lines: list[str], start: int, parent_indent: int
+) -> tuple[list[str], int]:
+    """Collect lines indented more than parent_indent starting at start."""
+    block: list[str] = []
+    i = start
+    while i < len(lines):
+        curr = lines[i]
+        if curr.strip() == "":
+            block.append("")
+            i += 1
+            continue
+        if len(curr) - len(curr.lstrip(" ")) <= parent_indent:
+            break
+        block.append(curr)
+        i += 1
+    return block, i
+
+
+def _find_step_lines(lines: list[str], step_name: str) -> list[str]:
+    """Return the indented body lines of a named workflow step."""
+    for idx, line in enumerate(lines):
+        m = re.match(r"^(\s*)-\s+name:\s*(.+?)\s*$", line)
+        if m and m.group(2).strip("\"'") == step_name:
+            step_lines, _ = _collect_indented_block(
+                lines, idx + 1, len(m.group(1))
+            )
+            return step_lines
+    raise AssertionError(f"Step {step_name!r} not found")
+
+
+def _parse_env_block(env_lines: list[str]) -> dict[str, str]:
+    """Parse KEY: value entries from an indented env: block."""
+    env_vars: dict[str, str] = {}
+    for line in env_lines:
+        kv = _ENV_KV_RE.match(line)
+        if kv:
+            env_vars[kv.group(1)] = kv.group(2)
+    return env_vars
+
+
 def _extract_run_blocks(workflow_text: str) -> list[str]:
     """Extract all `run:` script bodies (inline or block scalar) from YAML."""
     blocks: list[str] = []
     lines = workflow_text.splitlines()
     i = 0
     while i < len(lines):
-        line = lines[i]
-        m = re.match(r"^(\s*(?:-\s+)?)run:\s*(.*)$", line)
+        m = re.match(r"^(\s*(?:-\s+)?)run:\s*(.*)$", lines[i])
         if not m:
             i += 1
             continue
-        key_indent = len(m.group(1))
         rest = m.group(2).strip()
-        if rest in ("|", "|-", "|+", ">", ">-", ">+"):
-            i += 1
-            body_lines: list[str] = []
-            while i < len(lines):
-                curr = lines[i]
-                if curr.strip() == "":
-                    body_lines.append("")
-                    i += 1
-                    continue
-                curr_indent = len(curr) - len(curr.lstrip(" "))
-                if curr_indent <= key_indent:
-                    break
-                body_lines.append(curr)
-                i += 1
+        if rest in _BLOCK_SCALARS:
+            body_lines, i = _collect_indented_block(
+                lines, i + 1, len(m.group(1))
+            )
             blocks.append(textwrap.dedent("\n".join(body_lines)))
         else:
             blocks.append(rest)
@@ -62,30 +95,7 @@ def _extract_step_env_and_run(
     workflow_text: str, step_name: str
 ) -> tuple[dict[str, str], str]:
     """Extract step-level env mapping and run script for a named step."""
-    lines = workflow_text.splitlines()
-    step_start = None
-    step_indent = 0
-    for idx, line in enumerate(lines):
-        m = re.match(r"^(\s*)-\s+name:\s*(.+?)\s*$", line)
-        if m and m.group(2).strip("\"'") == step_name:
-            step_start = idx
-            step_indent = len(m.group(1))
-            break
-
-    if step_start is None:
-        raise AssertionError(f"Step {step_name!r} not found")
-
-    # Collect lines belonging to this step.
-    step_lines: list[str] = []
-    for line in lines[step_start + 1 :]:
-        if line.strip() == "":
-            step_lines.append(line)
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent <= step_indent:
-            break
-        step_lines.append(line)
-
+    step_lines = _find_step_lines(workflow_text.splitlines(), step_name)
     env_vars: dict[str, str] = {}
     run_script = ""
     i = 0
@@ -93,38 +103,17 @@ def _extract_step_env_and_run(
         line = step_lines[i]
         env_match = re.match(r"^(\s*)env:\s*$", line)
         if env_match:
-            env_indent = len(env_match.group(1))
-            i += 1
-            while i < len(step_lines):
-                curr = step_lines[i]
-                if curr.strip() == "":
-                    i += 1
-                    continue
-                curr_indent = len(curr) - len(curr.lstrip(" "))
-                if curr_indent <= env_indent:
-                    break
-                kv = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$", curr)
-                if kv:
-                    env_vars[kv.group(1)] = kv.group(2)
-                i += 1
+            env_lines, i = _collect_indented_block(
+                step_lines, i + 1, len(env_match.group(1))
+            )
+            env_vars.update(_parse_env_block(env_lines))
             continue
 
         run_match = re.match(r"^(\s*)run:\s*([|>][-+]?)\s*$", line)
         if run_match:
-            run_indent = len(run_match.group(1))
-            i += 1
-            body_lines: list[str] = []
-            while i < len(step_lines):
-                curr = step_lines[i]
-                if curr.strip() == "":
-                    body_lines.append("")
-                    i += 1
-                    continue
-                curr_indent = len(curr) - len(curr.lstrip(" "))
-                if curr_indent <= run_indent:
-                    break
-                body_lines.append(curr)
-                i += 1
+            body_lines, i = _collect_indented_block(
+                step_lines, i + 1, len(run_match.group(1))
+            )
             run_script = textwrap.dedent("\n".join(body_lines))
             continue
 
@@ -208,7 +197,10 @@ class TestWorkflowProfileValidation(unittest.TestCase):
                     self.assertNotRegex(
                         block,
                         r"\$\{\{\s*inputs\.",
-                        msg=f"Direct inputs interpolation found in run: of {wf.name}",
+                        msg=(
+                            f"Direct inputs interpolation found in "
+                            f"run: of {wf.name}"
+                        ),
                     )
 
     def test_target_workflows_structure_and_guardrails(self) -> None:
@@ -233,7 +225,8 @@ class TestWorkflowProfileValidation(unittest.TestCase):
                 else:
                     self.assertIn("contains(inputs.profile, 'arm64')", text)
 
-                # Step passes inputs.profile via TARGET_PROFILE env and quotes it.
+                # Step passes inputs.profile via TARGET_PROFILE env and
+                # quotes it.
                 env_vars, run_script = _extract_step_env_and_run(
                     text, step_name
                 )
@@ -273,7 +266,10 @@ class TestWorkflowProfileValidation(unittest.TestCase):
             f"automatic-journey:amd64/x86-64-v3/gnome`touch {canary}`",
             f'automatic-journey:amd64/x86-64-v3/gnome"; touch {canary}; #',
             f"automatic-journey:amd64/x86-64-v3/gnome\n$(touch {canary})",
-            "automatic-journey:amd64/x86-64-v3/gnome\nautomatic-journey:amd64/ps4/gnome",
+            (
+                "automatic-journey:amd64/x86-64-v3/gnome\n"
+                "automatic-journey:amd64/ps4/gnome"
+            ),
             "--help",
             "-e",
             "*",
