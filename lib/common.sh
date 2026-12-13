@@ -12,6 +12,7 @@ required_commands+=(
     "cp"
     "cryptsetup"
     "dirname"
+    "env"
     "find"
     "git"
     "gpg"
@@ -1301,6 +1302,17 @@ kill_chroot_processes() {
     return "${exit_code}"
 }
 
+# Host CI secrets stripped before entering any chroot or namespace so
+# build tools (e.g. Portage) never inherit or persist them in logs.
+readonly -a CHROOT_SANITIZED_ENV_ARGS=(
+    --unset=SIGNING_KEY
+    --unset=SECUREBOOT_KEY
+    --unset=S3_SECRET_ACCESS_KEY
+    --unset=S3_RO_SECRET_ACCESS_KEY
+    --unset=STORAGETO_KEY
+    --unset=SYNC_FORK_PAT
+)
+
 chroot_run() {
     local target_root="${1}"
     log_info "Running command in chroot for ${target_root}"
@@ -1323,7 +1335,8 @@ chroot_run() {
     mount_chroot_filesystems "${target_root}"
 
     local exit_code="0"
-    chroot "${target_root}" /bin/bash --login -e \
+    env "${CHROOT_SANITIZED_ENV_ARGS[@]}" \
+        chroot "${target_root}" /bin/bash --login -e \
         -c "${*}" || exit_code="${?}"
 
     kill_chroot_processes "${target_root}"

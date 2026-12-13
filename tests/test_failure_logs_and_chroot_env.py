@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""Regression tests for failure log collection and chroot env sanitization."""
+
+from __future__ import annotations
+
+import os
+import platform
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+SECRET_ENV_VARS = (
+    "SIGNING_KEY",
+    "SECUREBOOT_KEY",
+    "S3_SECRET_ACCESS_KEY",
+    "S3_RO_SECRET_ACCESS_KEY",
+    "STORAGETO_KEY",
+    "SYNC_FORK_PAT",
+)
+
+
+class TestFailureLogsAndChrootEnv(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="fluffy-sec-test-"))
+        self.bin_dir = self.tmp / "bin"
+        self.bin_dir.mkdir()
+        self.fake_stage = self.tmp / "stage"
+        self.fake_stage.mkdir()
+        if shutil.which("zstd") is None:
+            self._write_stub(
+                "zstd",
+                """
+for arg in "$@"; do
+    if [[ "${arg}" == "-d" || "${arg}" == "--decompress" ]]; then
+        exec gzip -dc
+    fi
+done
+exec gzip -c
+""",
+            )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_stub(self, name: str, body: str) -> Path:
+        stub = self.bin_dir / name
+        stub.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body,
+                        encoding="utf-8")
+        stub.chmod(0o755)
+        return stub
+
+    def _base_env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
+        env = os.environ.copy()
+        env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
+        if extra:
+            env.update(extra)
+        return env
+
+    def test_upload_portage_failure_logs_excludes_env_and_skips_storageto(
+        self,
+    ) -> None:
+        canary_temp = (
+            self.fake_stage / "var" / "tmp" / "portage" / "app-misc"
+            / "canary-1.0" / "temp"
+        )
+        canary_temp.mkdir(parents=True)
+        (canary_temp / "environment").write_text(
+            'declare -x SIGNING_KEY="CANARY_SIGNING_KEY_SECRET_MARKER"\n',
+            encoding="utf-8",
+        )
+        (canary_temp / "environment.bz2").write_text(
+            "CANARY_BZ2_SECRET_MARKER\n",
+            encoding="utf-8",
+        )
+        (canary_temp / "build.log").write_text(
+            "compiling app-misc/canary-1.0\nfailed as expected\n",
+            encoding="utf-8",
+        )
+
+        storageto_log = self.tmp / "storageto-calls.log"
+        rclone_log = self.tmp / "rclone-calls.log"
+        captured_archive = self.tmp / "uploaded.tar.zst"
+
+        self._write_stub(
+            "storageto",
+            f'printf "%s\\n" "$*" >> "{storageto_log}"\n',
+        )
+        self._write_stub(
+            "rclone",
+            f"""
+printf "%s\\n" "$*" >> "{rclone_log}"
+for arg in "$@"; do
+    if [[ "${{arg}}" == *.tar.zst && -f "${{arg}}" ]]; then
+        cp "${{arg}}" "{captured_archive}"
+    fi
+done
+""",
+        )
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env({
+                "S3_SECRET_ACCESS_KEY": "INERT_S3_TEST_KEY",
+                "STORAGETO_KEY": "INERT_STORAGETO_TEST_KEY",
+            }),
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        # Public storage.to must never be invoked for failure logs.
+        self.assertFalse(
+            storageto_log.exists(),
+            msg="storageto must not be called by upload_portage_failure_logs",
+        )
+
+        # Private S3 upload must have received the archive.
+        self.assertTrue(rclone_log.exists(), msg="rclone stub was not called")
+        self.assertTrue(
+            captured_archive.exists(),
+            msg="rclone stub did not capture a .tar.zst archive",
+        )
+
+        # Inspect archive members and extracted contents.
+        list_res = subprocess.run(
+            ["tar", "--list", "--use-compress-program=zstd",
+             f"--file={captured_archive}"],
+            capture_output=True,
+            check=True,
+            env=self._base_env(),
+            text=True,
+        )
+        members = list_res.stdout.splitlines()
+        self.assertTrue(
+            any(m.endswith("/canary-1.0/temp/build.log") for m in members),
+            msg=f"build.log missing from archive members: {members}",
+        )
+        self.assertFalse(
+            any(m.endswith("/environment") or m.endswith("/environment.bz2")
+                for m in members),
+            msg=f"environment dump leaked into archive: {members}",
+        )
+
+        extract_dir = self.tmp / "extracted"
+        extract_dir.mkdir()
+        subprocess.run(
+            ["tar", "--extract", "--use-compress-program=zstd",
+             f"--file={captured_archive}", f"--directory={extract_dir}"],
+            check=True,
+            env=self._base_env(),
+        )
+        for path in extract_dir.rglob("*"):
+            if path.is_file():
+                content = path.read_text(encoding="utf-8", errors="replace")
+                self.assertNotIn("CANARY_SIGNING_KEY_SECRET_MARKER", content)
+                self.assertNotIn("CANARY_BZ2_SECRET_MARKER", content)
+
+        # build.log tail is still printed to stderr for CI debugging.
+        self.assertIn(
+            "=== Failed package build.log (app-misc/canary-1.0) ===",
+            res.stderr,
+        )
+        self.assertIn("failed as expected", res.stderr)
+
+    def test_upload_failure_logs_without_build_log_preserves_other_tails(
+        self,
+    ) -> None:
+        canary_temp = (
+            self.fake_stage / "var" / "tmp" / "portage" / "app-misc"
+            / "nobuildlog-1.0" / "temp"
+        )
+        canary_temp.mkdir(parents=True)
+        (canary_temp / "environment").write_text(
+            'declare -x SIGNING_KEY="CANARY_SIGNING_KEY_SECRET_MARKER"\n',
+            encoding="utf-8",
+        )
+
+        var_log = self.fake_stage / "var" / "log"
+        var_log.mkdir(parents=True)
+        (var_log / "emerge.log").write_text(
+            "emerge failed without build.log\n", encoding="utf-8"
+        )
+        (self.fake_stage / "var" / "tmp" / ".fluffy-chroot.log").write_text(
+            "chroot diagnostic line\n", encoding="utf-8"
+        )
+
+        captured_archive = self.tmp / "uploaded-nolog.tar.zst"
+        self._write_stub(
+            "rclone",
+            f"""
+for arg in "$@"; do
+    if [[ "${{arg}}" == *.tar.zst && -f "${{arg}}" ]]; then
+        cp "${{arg}}" "{captured_archive}"
+    fi
+done
+""",
+        )
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env({"S3_SECRET_ACCESS_KEY": "INERT_S3_TEST_KEY"}),
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("=== Last 50 lines of Portage emerge.log ===", res.stderr)
+        self.assertIn("emerge failed without build.log", res.stderr)
+        self.assertIn("=== Last 100 lines of chroot log ===", res.stderr)
+        self.assertIn("chroot diagnostic line", res.stderr)
+
+        list_res = subprocess.run(
+            ["tar", "--list", "--use-compress-program=zstd",
+             f"--file={captured_archive}"],
+            capture_output=True,
+            check=True,
+            env=self._base_env(),
+            text=True,
+        )
+        members = list_res.stdout.splitlines()
+        self.assertTrue(any(m.endswith("emerge.log") for m in members))
+        self.assertTrue(any(m.endswith(".fluffy-chroot.log") for m in members))
+        self.assertFalse(any("environment" in m for m in members))
+
+    def test_upload_failure_logs_skips_symlink_build_log(self) -> None:
+        canary_temp = (
+            self.fake_stage / "var" / "tmp" / "portage" / "app-misc"
+            / "symlink-1.0" / "temp"
+        )
+        canary_temp.mkdir(parents=True)
+        env_file = canary_temp / "environment"
+        env_file.write_text(
+            'declare -x SIGNING_KEY="CANARY_SIGNING_KEY_SECRET_MARKER"\n',
+            encoding="utf-8",
+        )
+        (canary_temp / "build.log").symlink_to(env_file)
+
+        rclone_log = self.tmp / "rclone-symlink.log"
+        self._write_stub(
+            "rclone",
+            f'printf "%s\\n" "$*" >> "{rclone_log}"\n',
+        )
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env({"S3_SECRET_ACCESS_KEY": "INERT_S3_TEST_KEY"}),
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertFalse(rclone_log.exists())
+        self.assertNotIn("CANARY_SIGNING_KEY_SECRET_MARKER", res.stderr)
+
+    def test_chroot_run_strips_ci_secrets_and_preserves_safe_env(self) -> None:
+        captured_env = self.tmp / "chroot-env.txt"
+        self._write_stub(
+            "chroot",
+            f'env > "{captured_env}"\n',
+        )
+
+        secret_values = {
+            name: f"CANARY_{name}_VALUE" for name in SECRET_ENV_VARS
+        }
+        extra_env = {
+            **secret_values,
+            "TERM": "xterm-256color",
+            "GLIBC_TUNABLES": "glibc.malloc.check=1",
+        }
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+
+mount_chroot_filesystems() {{ :; }}
+kill_chroot_processes() {{ :; }}
+unmount_chroot_filesystems() {{ :; }}
+
+chroot_run "{self.fake_stage}" "echo hello"
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env(extra_env),
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        env_text = captured_env.read_text(encoding="utf-8")
+        env_keys = {
+            line.split("=", 1)[0]
+            for line in env_text.splitlines()
+            if "=" in line
+        }
+
+        for name, value in secret_values.items():
+            self.assertNotIn(name, env_keys)
+            self.assertNotIn(value, env_text)
+
+        self.assertIn("TERM=xterm-256color", env_text.splitlines())
+        self.assertIn("GLIBC_TUNABLES=glibc.malloc.check=1",
+                      env_text.splitlines())
+
+    def test_chroot_run_criu_strips_ci_secrets_and_preserves_tunables(
+        self,
+    ) -> None:
+        (self.fake_stage / "var" / "tmp").mkdir(parents=True)
+        captured_env = self.tmp / "criu-unshare-env.txt"
+        captured_cmd = self.tmp / "criu-cmd.sh"
+        cmd_file = self.fake_stage / "var" / "tmp" / ".fluffy-chroot-cmd.sh"
+        exit_file = self.fake_stage / "var" / "tmp" / ".fluffy-chroot.exit"
+
+        self._write_stub(
+            "unshare",
+            f"""
+env > "{captured_env}"
+cp "{cmd_file}" "{captured_cmd}"
+printf '0\\n' > "{exit_file}"
+""",
+        )
+
+        secret_values = {
+            name: f"CANARY_{name}_VALUE" for name in SECRET_ENV_VARS
+        }
+        extra_env = {
+            **secret_values,
+            "TERM": "xterm-256color",
+            "CRIU_CPU_CLAMP": "auto",
+        }
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+prepare_criu_chroot_filesystem() {{ :; }}
+collect_criu_ext_mount_maps() {{
+    local -n _d="$2"
+    local -n _r="$3"
+    _d=()
+    _r=()
+}}
+is_chroot_process() {{ return 1; }}
+
+chroot_run_criu "{self.fake_stage}" "echo criu-ok"
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env(extra_env),
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        env_text = captured_env.read_text(encoding="utf-8")
+        env_keys = {
+            line.split("=", 1)[0]
+            for line in env_text.splitlines()
+            if "=" in line
+        }
+
+        for name, value in secret_values.items():
+            self.assertNotIn(name, env_keys)
+            self.assertNotIn(value, env_text)
+
+        self.assertIn("TERM=xterm-256color", env_text.splitlines())
+
+        cmd_text = captured_cmd.read_text(encoding="utf-8")
+        self.assertIn('export TERM="dumb"', cmd_text)
+        if platform.machine() == "x86_64":
+            self.assertIn("export GLIBC_TUNABLES=", cmd_text)
+
+
+if __name__ == "__main__":
+    unittest.main()
