@@ -136,9 +136,8 @@ runs:
         sig_filename="${image_filename}.sig"
 
         mkdir --parents /tmp/resume
-        for file in "${image_filename}" "${sig_filename}"; do
-          s3_rclone copy ":s3:${S3_BUCKET_NAME}/resumes/${file}" /tmp/resume/
-        done
+        s3_rclone_copy_files ":s3:${S3_BUCKET_NAME}/resumes" /tmp/resume \
+          "${image_filename}" "${sig_filename}"
 
         import_bundled_keys
         verify_file "/tmp/resume/${sig_filename}" \
