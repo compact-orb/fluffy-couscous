@@ -38,11 +38,12 @@ readonly ESP_MOUNT_DIR="${BUILD_DIR}/esp"
 readonly ESP_IMG="${BUILD_DIR}/esp.img"
 readonly ISO_DIR="${BUILD_DIR}/iso"
 readonly ISO_VOLID="INSTALL"
-IFS=" " read -r _ repo_profile < <(parse_profile "${PROFILE}")
+parsed_profile="$(parse_profile "${PROFILE}")"
+IFS=" " read -r _ repo_profile <<< "${parsed_profile}"
 readonly ISO_FILE=\
 "${BUILD_DIR}/install-${repo_profile//\//-}-$(date --utc +%Y%m%d).iso"
 readonly ISO_SIG_FILE="${ISO_FILE}.sig"
-unset repo_profile
+unset parsed_profile repo_profile
 
 # === Environment Preparation ===
 

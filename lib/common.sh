@@ -392,24 +392,81 @@ tar_create() {
 
 # === Configuration Parsing ===
 
+# Validates a single path segment (repository name, resume ID, architecture,
+# seed name). Rejects empty values, "." or "..", and any character outside
+# ASCII [A-Za-z0-9._-].
+validate_path_segment() {
+    local value="${1-}"
+    local label="${2:-path segment}"
+    local LC_ALL=C
+
+    if [[ -z "${value}" || "${value}" == "." || "${value}" == ".." ]]; then
+        log_error "Invalid ${label}: ${value}"
+        return 1
+    fi
+
+    if [[ ! "${value}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        log_error "Invalid ${label}: ${value}"
+        return 1
+    fi
+}
+
+# Validates a multi-segment relative path (such as a Portage profile path).
+# Rejects empty values, leading/trailing slashes, empty segments ("//"),
+# "." or ".." segments, and any character outside ASCII [A-Za-z0-9._/-].
+validate_relative_path() {
+    local value="${1-}"
+    local label="${2:-relative path}"
+    local LC_ALL=C
+
+    if [[ -z "${value}" || "${value}" == /* || "${value}" == */ \
+        || "${value}" == *//* ]]; then
+        log_error "Invalid ${label}: ${value}"
+        return 1
+    fi
+
+    if [[ ! "${value}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+        log_error "Invalid ${label}: ${value}"
+        return 1
+    fi
+
+    local -a segments=()
+    IFS="/" read -r -a segments <<< "${value}"
+    local segment
+    for segment in "${segments[@]}"; do
+        if [[ -z "${segment}" || "${segment}" == "." \
+            || "${segment}" == ".." ]]; then
+            log_error "Invalid ${label}: ${value}"
+            return 1
+        fi
+    done
+}
+
 # Splits "repo:profile/path" into "repo profile/path", defaulting to "gentoo"
 # when no repository prefix is specified.
 parse_profile() {
-    local target_profile="${1//$'\r'/}"
+    local target_profile="${1-}"
     local repo repo_profile
-    IFS=":" read -r repo repo_profile <<< "${target_profile}"
-    if [[ -z "${repo_profile}" ]]; then
-        repo_profile="${repo}"
+    if [[ "${target_profile}" == *:* ]]; then
+        repo="${target_profile%%:*}"
+        repo_profile="${target_profile#*:}"
+    else
         repo="gentoo"
+        repo_profile="${target_profile}"
     fi
+
+    validate_path_segment "${repo}" "repository name" || return 1
+    validate_relative_path "${repo_profile}" "profile path" || return 1
+
     printf "%s %s\n" "${repo}" "${repo_profile}"
 }
 
 # Extracts the architecture prefix from a "repo:arch/..." or "arch/..." profile.
 get_profile_arch() {
     local profile="${1}"
-    local repo repo_profile
-    IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
+    local parsed_profile repo repo_profile
+    parsed_profile="$(parse_profile "${profile}")" || return 1
+    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
     local arch="${repo_profile%%/*}"
     if [[ -z "${arch}" ]]; then
         log_error "Unable to determine architecture from profile: ${profile}"
@@ -954,14 +1011,18 @@ fetch_project_stage() {
     local target_root="${1}"
     local profile="${2}"
     local stage_type="${3}"
+
+    local parsed_profile repo repo_profile
+    parsed_profile="$(parse_profile "${profile}")" || return 1
+    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
+    validate_relative_path "${repo_profile}" "profile path" || return 1
+
     log_info "Downloading and extracting Gentoo ${stage_type} to ${target_root}"
 
     import_bundled_keys
 
     create_directory "${target_root}"
 
-    local repo repo_profile
-    IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
     local profile_name="${repo_profile//\//-}"
     local stage_filename="${stage_type}-${profile_name}.tar.zst"
     local sig_filename="${stage_filename}.sig"
@@ -1001,13 +1062,17 @@ configure_portage_profile() {
     local target_root target_display
     normalize_target_root "${1-}" target_root target_display
     local profile="${2}"
+
+    local parsed_profile repo repo_profile
+    parsed_profile="$(parse_profile "${profile}")" || return 1
+    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
+    validate_path_segment "${repo}" "repository name" || return 1
+    validate_relative_path "${repo_profile}" "profile path" || return 1
+
     log_info "Configuring Portage profile for ${target_display}"
 
     local portage_conf_dir="${target_root}/etc/portage"
     create_directory "${portage_conf_dir}"
-
-    local repo repo_profile
-    IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
 
     local portage_conf_profile_dir="${portage_conf_dir}/make.profile"
     local relative_repo_profile_dir=\
@@ -1084,15 +1149,19 @@ configure_portage_binary_packages() {
     local target_root target_display
     normalize_target_root "${1-}" target_root target_display
     local profile="${2}"
+
+    local parsed_profile repo repo_profile
+    parsed_profile="$(parse_profile "${profile}")" || return 1
+    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
+    validate_path_segment "${repo}" "repository name" || return 1
+    validate_relative_path "${repo_profile}" "profile path" || return 1
+
     log_info "Configuring Portage binary packages for ${target_display}"
 
     load_binpkg_repositories
 
     local repo_dir="${target_root}/etc/portage/binrepos.conf"
     create_directory "${repo_dir}"
-
-    local repo repo_profile
-    IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
 
     local repo_entry
     for repo_entry in "${_binpkg_repo_entries[@]}"; do

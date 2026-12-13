@@ -180,7 +180,8 @@ done
 
 finalize_target_image "${TARGET_ROOT}" "_active_gce_mounts" "${loop_dev}"
 
-IFS=" " read -r _ repo_profile < <(parse_profile "${PROFILE}")
+parsed_profile="$(parse_profile "${PROFILE}")"
+IFS=" " read -r _ repo_profile <<< "${parsed_profile}"
 profile_name="${repo_profile//\//-}"
 date_tag="$(date --utc +"%Y%m%d")"
 image_filename="gce-${profile_name}-${date_tag}.tar.gz"

@@ -294,6 +294,9 @@ fetch_seed_stage() {
     local architecture="${2}"
     local name="${3}"
 
+    validate_path_segment "${architecture}" "seed architecture" || return 1
+    validate_path_segment "${name}" "seed name" || return 1
+
     log_info "Downloading and extracting latest ${name} to ${output_dir}"
 
     import_bundled_keys
@@ -336,8 +339,13 @@ has_resume_stage() {
     local resume_id="${2}"
     local stage_type="${3}"
 
-    local repo repo_profile
-    IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
+    validate_path_segment "${resume_id}" "resume ID" || return 1
+
+    local parsed_profile repo repo_profile
+    parsed_profile="$(parse_profile "${profile}")" || return 1
+    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
+    validate_relative_path "${repo_profile}" "profile path" || return 1
+
     local stage_prefix="${stage_type}-${repo_profile//\//-}"
     local image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst"
 
@@ -366,6 +374,8 @@ package_sparse_image() {
 list_resume_objects() {
     local resume_id="${1}"
 
+    validate_path_segment "${resume_id}" "resume ID" || return 1
+
     s3_rclone lsf --files-only --include "*-resume-${resume_id}.img.tar.zst" \
         ":s3:${S3_BUCKET_NAME}/resumes/" 2> /dev/null | \
         tr --delete '\r' || true
@@ -376,8 +386,12 @@ resolve_resume_stage() {
     local resume_id="${2}"
     shift 2
 
-    local repo repo_profile
-    IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
+    validate_path_segment "${resume_id}" "resume ID" || return 1
+
+    local parsed_profile repo repo_profile
+    parsed_profile="$(parse_profile "${profile}")" || return 1
+    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
+    validate_relative_path "${repo_profile}" "profile path" || return 1
     local profile_slug="${repo_profile//\//-}"
 
     local -A existing=()
@@ -405,6 +419,8 @@ list_resumable_profiles() {
     local stage_type="${2:-stage3}"
     shift 2 2> /dev/null || shift 1
 
+    validate_path_segment "${resume_id}" "resume ID" || return 1
+
     local -A existing=()
     local filename
     while IFS= read -r filename; do
@@ -413,9 +429,10 @@ list_resumable_profiles() {
         fi
     done < <(list_resume_objects "${resume_id}")
 
-    local profile repo repo_profile profile_slug expected
+    local profile parsed_profile repo repo_profile profile_slug expected
     for profile in "${@}"; do
-        IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
+        parsed_profile="$(parse_profile "${profile}")" || return 1
+        IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
         profile_slug="${repo_profile//\//-}"
         expected="${stage_type}-${profile_slug}-resume-${resume_id}.img.tar.zst"
         if [[ -v existing["${expected}"] ]]; then
@@ -430,12 +447,16 @@ publish_stage_archive() {
     local target_root="${1}"
     local profile="${2}"
     local stage_type="${3}"
+
+    local parsed_profile repo repo_profile
+    parsed_profile="$(parse_profile "${profile}")" || return 1
+    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
+    validate_relative_path "${repo_profile}" "profile path" || return 1
+
     log_info "Uploading Gentoo ${stage_type} from ${target_root}"
 
     import_signing_key
 
-    local repo repo_profile
-    IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
     local profile_name="${repo_profile//\//-}"
     local stage_filename="${stage_type}-${profile_name}.tar.zst"
     local sig_filename="${stage_filename}.sig"
@@ -479,12 +500,18 @@ publish_resume_stage() {
     local profile="${2}"
     local resume_id="${3}"
     local stage_type="${4}"
+
+    validate_path_segment "${resume_id}" "resume ID" || return 1
+
+    local parsed_profile repo repo_profile
+    parsed_profile="$(parse_profile "${profile}")" || return 1
+    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
+    validate_relative_path "${repo_profile}" "profile path" || return 1
+
     log_info "Uploading ${stage_type} resume filesystem image for ${profile}"
 
     import_signing_key
 
-    local repo repo_profile
-    IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
     local stage_prefix="${stage_type}-${repo_profile//\//-}"
     local image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst"
     local sig_filename="${image_filename}.sig"
@@ -552,12 +579,16 @@ clear_resume_stage() {
     local resume_id="${2}"
     shift 2
 
+    validate_path_segment "${resume_id}" "resume ID" || return 1
+
+    local parsed_profile repo repo_profile
+    parsed_profile="$(parse_profile "${profile}")" || return 1
+    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
+    validate_relative_path "${repo_profile}" "profile path" || return 1
+
     if (( $# == 0 )); then
         return 0
     fi
-
-    local repo repo_profile
-    IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
 
     local -a target_files=()
     local stage_type stage_prefix image_filename
@@ -582,10 +613,13 @@ _active_binpkg_mounts=()
 mount_binary_packages() {
     local target_root="${1}"
     local profile="${2}"
-    log_info "Mounting binary packages for ${target_root}"
 
-    local repo repo_profile
-    IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
+    local parsed_profile repo repo_profile
+    parsed_profile="$(parse_profile "${profile}")" || return 1
+    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
+    validate_relative_path "${repo_profile}" "profile path" || return 1
+
+    log_info "Mounting binary packages for ${target_root}"
 
     local binpkgs_dir="${target_root}/var/cache/binpkgs"
     local host_binpkgs_base="${BUILD_DIR}/binpkgs"
@@ -726,8 +760,10 @@ upload_mounted_binary_packages() {
     local profile="${2}"
     local upperdir="${3:-${BUILD_DIR}/binpkgs/upper}"
 
-    local repo repo_profile
-    IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
+    local parsed_profile repo repo_profile
+    parsed_profile="$(parse_profile "${profile}")" || return 1
+    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
+    validate_relative_path "${repo_profile}" "profile path" || return 1
 
     local binpkgs_dir="${target_root}/var/cache/binpkgs"
     local remote=":s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}"
