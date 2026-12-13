@@ -281,8 +281,9 @@ chroot_run "${INSTALL_MOUNT_DIR}" '
     systemd-machine-id-setup
     systemctl preset-all
     bootctl --no-variables install
-    ansible-pull --url="'"${ANSIBLE_PULL_URL}"'"
     '
+
+run_verified_ansible "${INSTALL_MOUNT_DIR}"
 
 chroot_run \
     --env "USERNAME=${USERNAME}" \

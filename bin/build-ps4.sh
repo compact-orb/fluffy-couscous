@@ -98,10 +98,14 @@ chroot_run "${TARGET_ROOT}" '
         '"${install_packages[*]}"'
     emerge --depclean
     systemctl preset-all
-    ansible-pull --url="'"${ANSIBLE_PULL_URL}"'"
-    passwd --delete "root"
     '
 IFS=$'\n\t'
+
+run_verified_ansible "${TARGET_ROOT}"
+
+chroot_run "${TARGET_ROOT}" '
+    passwd --delete "root"
+    '
 
 generate_target_fstab "${TARGET_ROOT}" "${ROOT_UUID}" ""
 

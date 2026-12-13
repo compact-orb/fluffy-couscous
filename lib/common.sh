@@ -68,6 +68,7 @@ readonly LOCAL_REPOS_DIR="${BUILD_DIR}/repos"
 readonly PORTAGE_GPG_DIR="/var/lib/portage/gnupg-sign"
 readonly PORTAGE_SECUREBOOT_DIR="/var/lib/portage/secureboot"
 readonly GENTOO_RELEASE_KEY_FILE="${WORK_DIR}/keys/gentoo-release.asc"
+readonly REPO_PUBLIC_KEY_FILE="${WORK_DIR}/keys/repo.asc"
 readonly SIGNING_PUBLIC_KEY_FILE="${WORK_DIR}/keys/signing.asc"
 readonly SECUREBOOT_CERT_FILE="${WORK_DIR}/keys/secureboot.pem"
 
@@ -879,6 +880,7 @@ managed_cleanup_all() {
     managed_cryptsetup_close_all
     managed_losetup_detach_all
     cleanup_ephemeral_gnupghome
+    cleanup_ansible_temp_dirs
     exit "${exit_code}"
 }
 trap managed_cleanup_all "EXIT"
@@ -1608,6 +1610,101 @@ chroot_run() {
 
     kill_chroot_processes "${target_root}"
     unmount_chroot_filesystems
+
+    return "${exit_code}"
+}
+
+# === Verified Ansible Provisioning ===
+
+_active_ansible_mounts=()
+_active_ansible_tmp_dirs=()
+
+cleanup_ansible_temp_dirs() {
+    local d
+    for d in "${_active_ansible_tmp_dirs[@]}"; do
+        if [[ -n "${d}" ]]; then
+            force_remove "${d}"
+        fi
+    done
+    _active_ansible_tmp_dirs=()
+}
+
+run_verified_ansible() {
+    local target_root="${1:-}"
+    local repo_url="${2:-${ANSIBLE_PULL_URL:-}}"
+    local key_file="${3:-${REPO_PUBLIC_KEY_FILE}}"
+
+    target_root="${target_root%/}"
+    if [[ -z "${target_root}" || ! -d "${target_root}" ]]; then
+        log_error \
+            "run_verified_ansible requires an existing target_root directory"
+        return 1
+    fi
+
+    if [[ -z "${repo_url}" ]]; then
+        log_error "run_verified_ansible requires an Ansible repository URL"
+        return 1
+    fi
+
+    if [[ -z "${key_file}" || ! -f "${key_file}" ]]; then
+        log_error "Verification key file not found: ${key_file:-<empty>}"
+        return 1
+    fi
+
+    local host_repo_dir
+    host_repo_dir="$(mktemp --directory --tmpdir "fluffy-ansible-repo.XXXXXX")"
+    _active_ansible_tmp_dirs+=("${host_repo_dir}")
+
+    log_info "Cloning Ansible repository ${repo_url} for verification"
+    if ! git clone --depth 1 --quiet "${repo_url}" "${host_repo_dir}"; then
+        log_error "Failed to clone Ansible repository: ${repo_url}"
+        cleanup_ansible_temp_dirs
+        return 1
+    fi
+
+    log_info \
+        "Verifying Ansible repository commit signature ($(basename "${key_file}"))"
+    if ! verify_git_commit "${host_repo_dir}" "HEAD" "${key_file}"; then
+        log_error "Refusing to execute unverified Ansible repository"
+        cleanup_ansible_temp_dirs
+        return 1
+    fi
+
+    local target_var_tmp="${target_root}/var/tmp"
+    create_directory "${target_var_tmp}"
+
+    local chroot_mount_dir chroot_pull_dir
+    chroot_mount_dir="$(mktemp --directory --tmpdir="${target_var_tmp}" \
+        "fluffy-ansible-src.XXXXXX")"
+    chroot_pull_dir="$(mktemp --directory --tmpdir="${target_var_tmp}" \
+        "fluffy-ansible-pull.XXXXXX")"
+    _active_ansible_tmp_dirs+=("${chroot_mount_dir}" "${chroot_pull_dir}")
+
+    local chroot_mount_rel="/var/tmp/$(basename "${chroot_mount_dir}")"
+    local chroot_pull_rel="/var/tmp/$(basename "${chroot_pull_dir}")"
+
+    local exit_code=0
+    local unmount_rc=0
+    if managed_mount "_active_ansible_mounts" --bind --options "ro" \
+        "${host_repo_dir}" "${chroot_mount_dir}"; then
+        chroot_run "${target_root}" \
+            "ansible-pull --directory='${chroot_pull_rel}' --purge --url='file://${chroot_mount_rel}'" \
+            || exit_code="${?}"
+        managed_unmount_all "_active_ansible_mounts" || unmount_rc="${?}"
+        if (( unmount_rc != 0 && exit_code == 0 )); then
+            exit_code="${unmount_rc}"
+        fi
+    else
+        exit_code="${?}"
+    fi
+
+    if (( unmount_rc == 0 )); then
+        force_remove "${chroot_mount_dir}"
+    fi
+    force_remove "${chroot_pull_dir}"
+    force_remove "${target_root}/root/.ansible"
+    force_remove "${host_repo_dir}"
+    _active_ansible_tmp_dirs=()
 
     return "${exit_code}"
 }
