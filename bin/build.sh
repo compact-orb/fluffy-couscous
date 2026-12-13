@@ -39,10 +39,15 @@ cli_define_flag "JOBS" "-j|--jobs" \
     "Enable parallel emerge jobs using nproc (defaults to 1)" 0
 
 cli_parse "${@}"
+validate_package_atoms "${PACKAGES}" "--packages"
+validate_package_atoms "${PRE_PACKAGES}" "--pre-packages"
+validate_package_atoms "${USEPKG_EXCLUDE}" "--usepkg-exclude"
 if [[ -z "${PACKAGES//[[:space:]]/}" ]]; then
     PACKAGES="$(resolve_profile_packages "${PROFILE}")"
+    validate_package_atoms "${PACKAGES}" "profile packages"
     if [[ -z "${PRE_PACKAGES//[[:space:]]/}" ]]; then
         PRE_PACKAGES="$(resolve_pre_packages)"
+        validate_package_atoms "${PRE_PACKAGES}" "pre-packages"
     fi
 elif (( CLEAN_BINPKGS == 1 )); then
     log_error "--clean cannot be used with --packages."
@@ -58,6 +63,23 @@ init_stage_build "${JOBS}" "${TIMEOUT}" "${START_TIME}" \
 
 # === Build Packages ===
 
+pre_packages_tokens=()
+IFS=$' \t' read -r -a pre_packages_tokens <<< "${PRE_PACKAGES}"
+quoted_pre_packages=""
+if (( ${#pre_packages_tokens[@]} > 0 )); then
+    printf -v quoted_pre_packages '%q ' "${pre_packages_tokens[@]}"
+fi
+
+packages_tokens=()
+IFS=$' \t' read -r -a packages_tokens <<< "${PACKAGES}"
+quoted_packages=""
+if (( ${#packages_tokens[@]} > 0 )); then
+    printf -v quoted_packages '%q ' "${packages_tokens[@]}"
+fi
+
+quoted_usepkg_exclude=""
+printf -v quoted_usepkg_exclude '%q' "${USEPKG_EXCLUDE}"
+
 # Emerge requested packages, rebuild reverse dependencies from source
 # (--usepkg=n) to fix broken links, then clean unused dependencies.
 # With --clean, remove old binary packages and refresh the binhost index.
@@ -70,19 +92,17 @@ CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
     fi
     MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
     emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
-        --usepkg-exclude="'"${USEPKG_EXCLUDE}"'" \
+        --usepkg-exclude='"${quoted_usepkg_exclude}"' \
         app-portage/gentoolkit
-    # Strip whitespace so empty or comment-only inputs skip emerge.
-    if [[ -n "'"${PRE_PACKAGES//[[:space:]]/}"'" ]]; then
+    # Skip emerge when no pre-packages were provided.
+    if (( '"${#pre_packages_tokens[@]}"' > 0 )); then
         MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
         emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
-            --usepkg-exclude="'"${USEPKG_EXCLUDE}"'" \
-            '"${PRE_PACKAGES}"'
+            --usepkg-exclude='"${quoted_usepkg_exclude}"' '"${quoted_pre_packages}"'
     fi
     MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
     emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
-        --usepkg-exclude="'"${USEPKG_EXCLUDE}"'" \
-        '"${PACKAGES}"'
+        --usepkg-exclude='"${quoted_usepkg_exclude}"' '"${quoted_packages}"'
     MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
         revdep-rebuild.sh -- \
         --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' --usepkg=n

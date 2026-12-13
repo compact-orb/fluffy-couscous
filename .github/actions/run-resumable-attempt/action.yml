@@ -209,6 +209,33 @@ runs:
           sed 's/#.*//; s/\r//' <<< "${1}" | tr '\n' ' '
         }
 
+        validate_package_atoms() {
+          local value="${1-}"
+          local label="${2:-package atoms}"
+          local LC_ALL=C
+
+          if [[ "${value}" == *$'\n'* || "${value}" == *$'\r'* ]]; then
+            echo "ERROR: Invalid ${label}: newlines are not permitted" >&2
+            return 1
+          fi
+
+          local -a tokens=()
+          IFS=$' \t' read -r -a tokens <<< "${value}"
+          if (( ${#tokens[@]} == 0 )); then
+            return 0
+          fi
+
+          local set_re='^@[A-Za-z0-9][A-Za-z0-9._+-]*$'
+          local atom_re='^(<=|>=|<|>|=|~)?[A-Za-z0-9_][A-Za-z0-9+_.-]*/[A-Za-z0-9_][A-Za-z0-9+_.-]*(:[A-Za-z0-9_][A-Za-z0-9+_.-]*(/[A-Za-z0-9_][A-Za-z0-9+_.-]*)?)?(::[A-Za-z0-9_][A-Za-z0-9_-]*)?$'
+          local token
+          for token in "${tokens[@]}"; do
+            if [[ ! "${token}" =~ ${set_re} && ! "${token}" =~ ${atom_re} ]]; then
+              echo "ERROR: Invalid ${label} token: ${token}" >&2
+              return 1
+            fi
+          done
+        }
+
         args=(
           --profile="${TARGET_PROFILE}"
           --resume-id="${{ github.run_id }}"
@@ -244,6 +271,10 @@ runs:
           build)
             pkgs="$(normalize_atoms "${INPUT_PACKAGES}")"
             pre_pkgs="$(normalize_atoms "${INPUT_PRE_PACKAGES}")"
+            exclude_pkgs="$(normalize_atoms "${BUILD_USEPKG_EXCLUDE}")"
+            validate_package_atoms "${pkgs}" "packages"
+            validate_package_atoms "${pre_pkgs}" "pre_packages"
+            validate_package_atoms "${exclude_pkgs}" "usepkg_exclude"
             if [[ -n "${pkgs//[[:space:]]/}" ]]; then
               args+=(--packages="${pkgs}")
             fi
@@ -251,7 +282,7 @@ runs:
               args+=(--pre-packages="${pre_pkgs}")
             fi
             args+=(
-              --usepkg-exclude="$(normalize_atoms "${BUILD_USEPKG_EXCLUDE}")"
+              --usepkg-exclude="${exclude_pkgs}"
             )
             if [[ "${CLEAN_BINPKGS}" == "true" ]]; then
               args+=(--clean)
@@ -259,9 +290,13 @@ runs:
             script="bin/build.sh"
             ;;
           update)
+            pkgs="$(normalize_atoms "${INPUT_PACKAGES}")"
+            exclude_pkgs="$(normalize_atoms "${BUILD_USEPKG_EXCLUDE}")"
+            validate_package_atoms "${pkgs}" "packages"
+            validate_package_atoms "${exclude_pkgs}" "usepkg_exclude"
             args+=(
-              --packages="$(normalize_atoms "${INPUT_PACKAGES}")"
-              --usepkg-exclude="$(normalize_atoms "${BUILD_USEPKG_EXCLUDE}")"
+              --packages="${pkgs}"
+              --usepkg-exclude="${exclude_pkgs}"
             )
             if [[ "${SKIP_SYSTEM}" == "true" ]]; then
               args+=(--skip-system)

@@ -577,6 +577,37 @@ validate_relative_path() {
     done
 }
 
+# Validates whitespace-separated Gentoo package atoms or sets (such as
+# app-misc/hello, >=dev-libs/foo-1.2:0/1, cat/pkg::repo, or @world).
+# Allows empty/whitespace-only inputs; rejects newlines, shell metacharacters,
+# option flags, and malformed tokens.
+validate_package_atoms() {
+    local value="${1-}"
+    local label="${2:-package atoms}"
+    local LC_ALL=C
+
+    if [[ "${value}" == *$'\n'* || "${value}" == *$'\r'* ]]; then
+        log_error "Invalid ${label}: newlines are not permitted"
+        return 1
+    fi
+
+    local -a tokens=()
+    IFS=$' \t' read -r -a tokens <<< "${value}"
+    if (( ${#tokens[@]} == 0 )); then
+        return 0
+    fi
+
+    local set_re='^@[A-Za-z0-9][A-Za-z0-9._+-]*$'
+    local atom_re='^(<=|>=|<|>|=|~)?[A-Za-z0-9_][A-Za-z0-9+_.-]*/[A-Za-z0-9_][A-Za-z0-9+_.-]*(:[A-Za-z0-9_][A-Za-z0-9+_.-]*(/[A-Za-z0-9_][A-Za-z0-9+_.-]*)?)?(::[A-Za-z0-9_][A-Za-z0-9_-]*)?$'
+    local token
+    for token in "${tokens[@]}"; do
+        if [[ ! "${token}" =~ ${set_re} && ! "${token}" =~ ${atom_re} ]]; then
+            log_error "Invalid ${label} token: ${token}"
+            return 1
+        fi
+    done
+}
+
 # Splits "repo:profile/path" into "repo profile/path", defaulting to "gentoo"
 # when no repository prefix is specified.
 parse_profile() {

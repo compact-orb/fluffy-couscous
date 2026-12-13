@@ -37,6 +37,8 @@ cli_define_flag "JOBS" "-j|--jobs" \
     "Enable parallel emerge jobs using nproc (defaults to 1)" 0
 
 cli_parse "${@}"
+validate_package_atoms "${PACKAGES}" "--packages"
+validate_package_atoms "${USEPKG_EXCLUDE}" "--usepkg-exclude"
 readonly PROFILE PACKAGES USEPKG_EXCLUDE SKIP_SYSTEM SKIP_BINHOST_FIX \
     TIMEOUT START_TIME RESUME_ID RESUME JOBS
 
@@ -46,6 +48,16 @@ init_stage_build "${JOBS}" "${TIMEOUT}" "${START_TIME}" \
     "${PROFILE}" "${RESUME}" "${RESUME_ID}"
 
 # === System Update ===
+
+packages_tokens=()
+IFS=$' \t' read -r -a packages_tokens <<< "${PACKAGES}"
+quoted_packages=""
+if (( ${#packages_tokens[@]} > 0 )); then
+    printf -v quoted_packages '%q ' "${packages_tokens[@]}"
+fi
+
+quoted_usepkg_exclude=""
+printf -v quoted_usepkg_exclude '%q' "${USEPKG_EXCLUDE}"
 
 # Optionally emerge oneshot packages first, then update @system unless
 # --skip-system is set. Run @preserved-rebuild for library soname changes
@@ -57,18 +69,17 @@ CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
         [[ ! -f /var/cache/binpkgs/Packages ]]; then
         emaint --fix binhost
     fi
-    # Strip whitespace so empty or comment-only inputs skip emerge.
-    if [[ -n "'"${PACKAGES//[[:space:]]/}"'" ]]; then
+    # Skip emerge when no packages were provided.
+    if (( '"${#packages_tokens[@]}"' > 0 )); then
         MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
         emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
             --oneshot \
-            --usepkg-exclude="'"${USEPKG_EXCLUDE}"'" \
-            '"${PACKAGES}"'
+            --usepkg-exclude='"${quoted_usepkg_exclude}"' '"${quoted_packages}"'
     fi
     if (( '"${SKIP_SYSTEM}"' == 0 )); then
         MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
         emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
-            --usepkg-exclude="'"${USEPKG_EXCLUDE}"'" \
+            --usepkg-exclude='"${quoted_usepkg_exclude}"' \
             --deep --newuse --update @system
     fi
     emerge --depclean
