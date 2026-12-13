@@ -116,11 +116,12 @@ upload_portage_failure_logs() {
         local portage_dir="${root}/var/tmp/portage"
         if [[ -d "${portage_dir}" ]]; then
             # Depth 3 matches <category>/<package>-<ver>/temp where Portage
-            # stores build.log and environment dumps for failed merges.
+            # stores build.log alongside environment dumps. Only allowlist
+            # build.log so environment/environment.bz2 dumps are never archived.
             while IFS= read -r -d '' temp_dir; do
-                log_files+=("${temp_dir}")
                 local build_log="${temp_dir}/build.log"
-                if [[ -f "${build_log}" ]]; then
+                if [[ -f "${build_log}" && ! -L "${build_log}" ]]; then
+                    log_files+=("${build_log}")
                     local rel_pkg="${temp_dir#"${portage_dir}/"}"
                     rel_pkg="${rel_pkg%/temp}"
                     log_warn "=== Failed package build.log (${rel_pkg}) ==="
@@ -178,9 +179,6 @@ upload_portage_failure_logs() {
             log_info "Uploading failure logs to S3..."
             s3_rclone copy "${archive}" \
                 ":s3:${S3_BUCKET_NAME}/logs" || true
-        fi
-        if command -v storageto >/dev/null 2>&1; then
-            upload_to_storageto "${archive}" || true
         fi
     fi
 
@@ -1137,7 +1135,9 @@ printf \"%s\n\" \"\${rc}\" > /var/tmp/.fluffy-chroot.exit
 exit \"\${rc}\""
         chmod 0755 "${cmd_file}"
 
-        unshare --fork --pid setsid unshare --ipc --mount --uts /bin/bash -c "
+        env "${CHROOT_SANITIZED_ENV_ARGS[@]}" \
+            unshare --fork --pid setsid unshare --ipc --mount --uts \
+            /bin/bash -c "
             set -e
             mount --make-rprivate /
             mount --rbind '${real_target_root}' '${real_target_root}'
