@@ -189,6 +189,7 @@ if [[ "${resume_phase}" != "stage3" && \
                 clear_resume_stage "${PROFILE}" "${RESUME_ID}" "seed-update"
             fi
             unmount_repos
+            unmount_signing_keys
             upload_portage_failure_logs "${seed_exit}"
             force_remove "${SEED_DIR}"
             exit "${seed_exit}"
@@ -245,6 +246,7 @@ if [[ "${resume_phase}" != "stage3" && \
                 "stage1" "seed-ready" "seed-update"
         fi
         unmount_repos
+        unmount_signing_keys
         upload_portage_failure_logs "${stage1_exit}"
         force_remove "${SEED_DIR}"
         exit "${stage1_exit}"
@@ -252,6 +254,7 @@ if [[ "${resume_phase}" != "stage3" && \
 
     # --- Stage 1 Completion & Clean Handoff ---
     unmount_repos
+    unmount_signing_keys
     force_remove "${STAGE_DIR}"
     mv "${SEED_STAGE_BIND_DIR}" "${STAGE_DIR}"
     force_remove "${SEED_DIR}"

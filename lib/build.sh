@@ -191,6 +191,8 @@ register_failure_hook upload_portage_failure_logs
 
 # === Signing & Security ===
 
+_active_signing_key_mounts=()
+
 import_signing_key() {
     if [[ -v _signing_key_fingerprint ]]; then
         return
@@ -200,6 +202,8 @@ import_signing_key() {
         log_error "SIGNING_KEY is not set or empty"
         return 1
     fi
+
+    ensure_ephemeral_gnupghome
 
     log_info "Importing PGP signing key"
 
@@ -229,6 +233,11 @@ install_portage_gpg_key() {
     local portage_gnupg_signing_dir="${target_root}${PORTAGE_GPG_DIR}"
     create_directory "${portage_gnupg_signing_dir}"
     chmod 0700 "${portage_gnupg_signing_dir}"
+    if [[ "$(</proc/mounts)" != *" ${portage_gnupg_signing_dir} "* ]]; then
+        managed_mount "_active_signing_key_mounts" \
+            --options "mode=0700,size=16m" --types "tmpfs" \
+            "tmpfs" "${portage_gnupg_signing_dir}"
+    fi
 
     gpg --batch --export-secret-keys "${_signing_key_fingerprint}" | \
         gpg --batch --homedir "${portage_gnupg_signing_dir}" --import
@@ -268,6 +277,11 @@ install_secureboot_keys() {
     local secureboot_dir="${target_root}${PORTAGE_SECUREBOOT_DIR}"
     create_directory "${secureboot_dir}"
     chmod 0700 "${secureboot_dir}"
+    if [[ "$(</proc/mounts)" != *" ${secureboot_dir} "* ]]; then
+        managed_mount "_active_signing_key_mounts" \
+            --options "mode=0700,size=16m" --types "tmpfs" \
+            "tmpfs" "${secureboot_dir}"
+    fi
 
     create_file "${secureboot_dir}/db.key" "${SECUREBOOT_KEY}"
     chmod 0600 "${secureboot_dir}/db.key"
@@ -285,6 +299,21 @@ install_secureboot_keys() {
             "MODULES_SIGN_CERT=\"${PORTAGE_SECUREBOOT_DIR}/db.pem\"" \
             >> "${target_root}/etc/portage/make.conf"
     fi
+}
+
+unmount_signing_keys() {
+    if (( ${#_active_signing_key_mounts[@]} == 0 )); then
+        return 0
+    fi
+
+    log_info "Unmounting signing key directories"
+    local m
+    for m in "${_active_signing_key_mounts[@]}"; do
+        if [[ "${m}" == *"${PORTAGE_GPG_DIR}" && -d "${m}" ]]; then
+            gpgconf --homedir "${m}" --kill all 2> /dev/null || true
+        fi
+    done
+    managed_unmount_all "_active_signing_key_mounts"
 }
 
 # === Stage Downloading and Extraction ===
@@ -493,12 +522,14 @@ publish_resume_stage() {
     local image_file="${archive_dir}/${image_filename}"
     local sig_file="${archive_dir}/${sig_filename}"
 
-    # Strip private signing and Secure Boot keys before snapshotting /btrfs.img.
+    # Unmount tmpfs key directories and remove mountpoints before
+    # snapshotting /btrfs.img.
+    unmount_signing_keys
     force_remove "${target_root}${PORTAGE_GPG_DIR}"
     force_remove "${target_root}${PORTAGE_SECUREBOOT_DIR}"
 
-    fstrim /mnt/btrfs 2> /dev/null || true
     btrfs filesystem sync /mnt/btrfs 2> /dev/null || true
+    fstrim /mnt/btrfs 2> /dev/null || true
     sync
     mount --options "remount,ro" /mnt/btrfs 2> /dev/null || true
 
@@ -1272,6 +1303,7 @@ handle_build_failure() {
     upload_mounted_binary_packages "${stage_dir}" "${profile}"
     unmount_binary_packages
     unmount_repos
+    unmount_signing_keys
     remove_portage_configuration "${stage_dir}"
     upload_portage_failure_logs "${exit_code}"
     force_remove "${stage_dir}"
@@ -1288,6 +1320,7 @@ finish_stage_build() {
     remove_portage_configuration "${stage_dir}"
     upload_mounted_binary_packages "${stage_dir}" "${profile}"
     unmount_binary_packages
+    unmount_signing_keys
 
     if [[ -n "${publish_stage}" ]]; then
         publish_stage_archive "${stage_dir}" "${profile}" "${publish_stage}"
