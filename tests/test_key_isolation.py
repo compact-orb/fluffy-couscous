@@ -200,31 +200,34 @@ publish_resume_stage "{self.fake_target}" \
         self.assertFalse(Path(gpg_dir).exists())
         self.assertFalse(Path(sb_dir).exists())
 
-    def test_bundled_and_signing_keys_share_ephemeral_gnupghome(self) -> None:
+    def test_signing_and_verify_use_isolated_ephemeral_gnupghomes(self) -> None:
         sample_file = self.tmp / "payload.bin"
         sample_file.write_text("payload-content\n", encoding="utf-8")
         sig_file = self.tmp / "payload.bin.sig"
+        pub_key_file = self.tmp / "signing-pub.asc"
 
-        # Order 1: import_bundled_keys then import_signing_key
         script = f"""
 set -euo pipefail
 source "{REPO_ROOT}/lib/common.sh"
 source "{REPO_ROOT}/lib/build.sh"
 
-import_bundled_keys
-first_home="${{GNUPGHOME}}"
 import_signing_key
-second_home="${{GNUPGHOME}}"
-[[ "${{first_home}}" == "${{second_home}}" ]]
-printf '%s\\n' "${{first_home}}" > "{self.gnupg_path_file}"
+signing_home="${{GNUPGHOME}}"
+printf '%s\\n' "${{signing_home}}" > "{self.gnupg_path_file}"
 
+gpg --armor --batch --export --output "{pub_key_file}"
 sign_file "{sample_file}" "{sig_file}"
-verify_file "{sig_file}" "{sample_file}"
 
-# Bundled signing.asc public key is still in the shared keyring.
-bundled_fpr="$(gpg --show-keys --with-colons \
-    "{REPO_ROOT}/keys/signing.asc" | awk -F: '/^fpr/ {{print $10; exit}}')"
-gpg --list-keys --with-colons "${{bundled_fpr}}" | grep --quiet "^fpr:"
+# verify_file uses its own isolated keyring and succeeds with matching pubkey.
+verify_file "{sig_file}" "{sample_file}" "{pub_key_file}"
+
+# verify_file rejects the signature when verified against a different key file.
+if verify_file "{sig_file}" "{sample_file}" "{REPO_ROOT}/keys/signing.asc"; then
+    exit 1
+fi
+
+# Signing GNUPGHOME was not overwritten by verify_file.
+[[ "${{GNUPGHOME}}" == "${{signing_home}}" ]]
 """
         result = subprocess.run(
             ["bash", "-c", script],
@@ -239,38 +242,6 @@ gpg --list-keys --with-colons "${{bundled_fpr}}" | grep --quiet "^fpr:"
             self.gnupg_path_file.read_text(encoding="utf-8").strip()
         )
         self.assertFalse(ephemeral_dir.exists())
-
-        # Order 2: import_signing_key then import_bundled_keys
-        script_rev = f"""
-set -euo pipefail
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
-import_signing_key
-first_home="${{GNUPGHOME}}"
-import_bundled_keys
-second_home="${{GNUPGHOME}}"
-[[ "${{first_home}}" == "${{second_home}}" ]]
-printf '%s\\n' "${{first_home}}" > "{self.gnupg_path_file}"
-
-verify_file "{sig_file}" "{sample_file}"
-bundled_fpr="$(gpg --show-keys --with-colons \
-    "{REPO_ROOT}/keys/signing.asc" | awk -F: '/^fpr/ {{print $10; exit}}')"
-gpg --list-keys --with-colons "${{bundled_fpr}}" | grep --quiet "^fpr:"
-"""
-        result_rev = subprocess.run(
-            ["bash", "-c", script_rev],
-            capture_output=True,
-            check=False,
-            env=self._base_env(),
-            text=True,
-        )
-        self.assertEqual(result_rev.returncode, 0, msg=result_rev.stderr)
-        self.assertFalse((self.fake_home / ".gnupg").exists())
-        ephemeral_dir_rev = Path(
-            self.gnupg_path_file.read_text(encoding="utf-8").strip()
-        )
-        self.assertFalse(ephemeral_dir_rev.exists())
 
     def test_bootstrap_and_lifecycle_unmount_signing_keys(self) -> None:
         bootstrap = (REPO_ROOT / "bin" / "bootstrap.sh").read_text(

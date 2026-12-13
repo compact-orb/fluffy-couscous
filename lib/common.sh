@@ -66,6 +66,7 @@ readonly BUILD_DIR="${WORK_DIR}/build"
 readonly LOCAL_REPOS_DIR="${BUILD_DIR}/repos"
 readonly PORTAGE_GPG_DIR="/var/lib/portage/gnupg-sign"
 readonly PORTAGE_SECUREBOOT_DIR="/var/lib/portage/secureboot"
+readonly GENTOO_RELEASE_KEY_FILE="${WORK_DIR}/keys/gentoo-release.asc"
 readonly SIGNING_PUBLIC_KEY_FILE="${WORK_DIR}/keys/signing.asc"
 readonly SECUREBOOT_CERT_FILE="${WORK_DIR}/keys/secureboot.pem"
 
@@ -343,10 +344,142 @@ create_symbolic_link() {
 }
 
 verify_file() {
-    local sig_file="${1}"
-    local file="${2}"
-    log_info "Verifying signature for ${file}"
-    gpg --verify "${sig_file}" "${file}"
+    local sig_file="${1:-}"
+    local file="${2:-}"
+    local key_file="${3:-}"
+
+    if [[ -z "${sig_file}" || -z "${file}" || -z "${key_file}" ]]; then
+        log_error "verify_file requires <sig_file> <file> <key_file>"
+        return 1
+    fi
+
+    if [[ ! -f "${key_file}" ]]; then
+        log_error "Verification key file not found: ${key_file}"
+        return 1
+    fi
+
+    log_info "Verifying signature for ${file} using $(basename "${key_file}")"
+
+    local tmp_gnupg=""
+    create_isolated_gnupghome "${key_file}" tmp_gnupg || return 1
+
+    local expected_fprs=""
+    expected_fprs="$(_extract_primary_fingerprints "${tmp_gnupg}" \
+        "${key_file}")" || true
+    if [[ -z "${expected_fprs}" ]]; then
+        cleanup_isolated_gnupghome "${tmp_gnupg}"
+        log_error "No primary PGP fingerprints found in ${key_file}"
+        return 1
+    fi
+
+    local status_output=""
+    local gpg_rc=0
+    status_output="$(gpg --batch --homedir "${tmp_gnupg}" --status-fd 1 \
+        --verify -- "${sig_file}" "${file}")" || gpg_rc="${?}"
+
+    cleanup_isolated_gnupghome "${tmp_gnupg}"
+
+    if (( gpg_rc != 0 )); then
+        log_error "GPG signature verification failed for ${file}"
+        return 1
+    fi
+
+    if ! _check_validsig_fingerprint "${status_output}" "${expected_fprs}"; then
+        log_error "Signature for ${file} did not match any key in ${key_file}"
+        return 1
+    fi
+}
+
+verify_clearsigned_text() {
+    local key_file="${1:-}"
+
+    if [[ -z "${key_file}" || ! -f "${key_file}" ]]; then
+        log_error "Verification key file not found: ${key_file:-<empty>}"
+        return 1
+    fi
+
+    local tmp_gnupg=""
+    create_isolated_gnupghome "${key_file}" tmp_gnupg || return 1
+
+    local expected_fprs=""
+    expected_fprs="$(_extract_primary_fingerprints "${tmp_gnupg}" \
+        "${key_file}")" || true
+    if [[ -z "${expected_fprs}" ]]; then
+        cleanup_isolated_gnupghome "${tmp_gnupg}"
+        log_error "No primary PGP fingerprints found in ${key_file}"
+        return 1
+    fi
+
+    local status_file=""
+    status_file="$(mktemp --tmpdir "fluffy-gpg-status.XXXXXX")"
+    chmod 0600 "${status_file}"
+
+    local decrypted=""
+    local gpg_rc=0
+    decrypted="$(gpg --batch --decrypt --homedir "${tmp_gnupg}" --quiet \
+        --status-fd 3 3>"${status_file}")" || gpg_rc="${?}"
+
+    local status_output=""
+    if [[ -f "${status_file}" ]]; then
+        status_output="$(<"${status_file}")"
+    fi
+    force_remove "${status_file}"
+    cleanup_isolated_gnupghome "${tmp_gnupg}"
+
+    if (( gpg_rc != 0 )); then
+        log_error "GPG clearsigned verification failed using ${key_file}"
+        return 1
+    fi
+
+    if ! _check_validsig_fingerprint "${status_output}" "${expected_fprs}"; then
+        log_error \
+            "Clearsigned payload did not match any key in ${key_file}"
+        return 1
+    fi
+
+    printf '%s\n' "${decrypted}"
+}
+
+verify_git_commit() {
+    local repo_dir="${1:-}"
+    local commit="${2:-HEAD}"
+    local key_file="${3:-}"
+
+    if [[ -z "${repo_dir}" || -z "${key_file}" || ! -f "${key_file}" ]]; then
+        log_error \
+            "verify_git_commit requires <repo_dir> <commit> <existing_key_file>"
+        return 1
+    fi
+
+    local tmp_gnupg=""
+    create_isolated_gnupghome "${key_file}" tmp_gnupg || return 1
+
+    local expected_fprs=""
+    expected_fprs="$(_extract_primary_fingerprints "${tmp_gnupg}" \
+        "${key_file}")" || true
+    if [[ -z "${expected_fprs}" ]]; then
+        cleanup_isolated_gnupghome "${tmp_gnupg}"
+        log_error "No primary PGP fingerprints found in ${key_file}"
+        return 1
+    fi
+
+    local raw_status=""
+    local git_rc=0
+    raw_status="$(GNUPGHOME="${tmp_gnupg}" git -C "${repo_dir}" \
+        verify-commit --raw "${commit}" 2>&1)" || git_rc="${?}"
+
+    cleanup_isolated_gnupghome "${tmp_gnupg}"
+
+    if (( git_rc != 0 )); then
+        log_error "Git commit verification failed for ${repo_dir} (${commit})"
+        return 1
+    fi
+
+    if ! _check_validsig_fingerprint "${raw_status}" "${expected_fprs}"; then
+        log_error \
+            "Git commit ${commit} in ${repo_dir} did not match ${key_file}"
+        return 1
+    fi
 }
 
 # === Archive Helpers ===
@@ -796,8 +929,6 @@ download_ebuild_repositories() {
 
     log_info "Downloading ebuild repositories"
 
-    import_bundled_keys
-
     load_ebuild_repositories
 
     create_directory "${LOCAL_REPOS_DIR}"
@@ -844,20 +975,28 @@ download_ebuild_repositories() {
     fi
 
     for repo_entry in "${_repo_entries[@]}"; do
-        local repo_name repo_url verify_mode
-        IFS=" " read -r repo_name repo_url verify_mode _ <<< "${repo_entry}"
+        local repo_name repo_url verify_spec
+        IFS=" " read -r repo_name repo_url verify_spec _ <<< "${repo_entry}"
 
         local repo_dir="${LOCAL_REPOS_DIR}/${repo_name}"
 
         # Enforce GPG commit signature verification on ebuild repositories
-        # using bundled keys (keys/*.asc) unless explicitly exempted (e.g.
-        # for contributor overlays like guru).
-        if [[ "${verify_mode:-}" == "no-verify" ]]; then
+        # using a per-repository isolated keyring unless explicitly exempted
+        # (e.g. for contributor overlays like guru).
+        if [[ "${verify_spec:-}" == "no-verify" ]]; then
             log_warn "Commit signature verification skipped for ${repo_name}"
+        elif [[ -z "${verify_spec:-}" ]]; then
+            log_error \
+                "Repository ${repo_name} must specify a key file or 'no-verify'"
+            return 1
         else
-            log_info "Verifying latest commit signature for ${repo_name}" \
-                "in ${repo_dir}"
-            git -C "${repo_dir}" verify-commit HEAD || return 1
+            validate_path_segment "${verify_spec}" \
+                "repository key file" || return 1
+            local repo_key_file="${WORK_DIR}/keys/${verify_spec}"
+            log_info \
+                "Verifying commit signature for ${repo_name} (${verify_spec})"
+            verify_git_commit "${repo_dir}" "HEAD" "${repo_key_file}" \
+                || return 1
         fi
     done
 
@@ -935,6 +1074,7 @@ unmount_repos() {
 # === GPG and Security ===
 
 _ephemeral_gnupghome=""
+_active_isolated_gnupghomes=()
 
 ensure_ephemeral_gnupghome() {
     if [[ -n "${_ephemeral_gnupghome}" && -d "${_ephemeral_gnupghome}" ]]; then
@@ -953,6 +1093,99 @@ ensure_ephemeral_gnupghome() {
     export GNUPGHOME="${_ephemeral_gnupghome}"
 }
 
+create_isolated_gnupghome() {
+    local _iso_key_file="${1:-}"
+    local -n _iso_out_var="${2}"
+
+    if [[ -z "${_iso_key_file}" || ! -f "${_iso_key_file}" ]]; then
+        log_error "Key file not found: ${_iso_key_file:-<empty>}"
+        return 1
+    fi
+
+    local _iso_dir=""
+    if [[ -d "/run" && -w "/run" ]]; then
+        _iso_dir="$(mktemp --directory --tmpdir="/run" \
+            "fluffy-gpg-verify.XXXXXX")"
+    else
+        _iso_dir="$(mktemp --directory --tmpdir \
+            "fluffy-gpg-verify.XXXXXX")"
+    fi
+    chmod 0700 "${_iso_dir}"
+    _active_isolated_gnupghomes+=("${_iso_dir}")
+
+    if ! gpg --batch --homedir "${_iso_dir}" --import --quiet \
+        -- "${_iso_key_file}"; then
+        cleanup_isolated_gnupghome "${_iso_dir}"
+        log_error "Failed to import PGP key file ${_iso_key_file}"
+        return 1
+    fi
+
+    _iso_out_var="${_iso_dir}"
+}
+
+cleanup_isolated_gnupghome() {
+    local target_dir="${1:-}"
+    if [[ -z "${target_dir}" ]]; then
+        return 0
+    fi
+
+    gpgconf --homedir "${target_dir}" --kill all 2> /dev/null || true
+    force_remove "${target_dir}"
+
+    local -a remaining=()
+    local d
+    for d in "${_active_isolated_gnupghomes[@]}"; do
+        if [[ "${d}" != "${target_dir}" ]]; then
+            remaining+=("${d}")
+        fi
+    done
+    _active_isolated_gnupghomes=("${remaining[@]}")
+}
+
+_extract_primary_fingerprints() {
+    local gnupg_dir="${1}"
+    local key_file="${2}"
+
+    gpg --batch --homedir "${gnupg_dir}" --show-keys --with-colons \
+        -- "${key_file}" | \
+        awk -F: '
+            $1 == "pub" { want_fpr = 1; next }
+            $1 == "sub" { want_fpr = 0; next }
+            want_fpr && $1 == "fpr" { print $10; want_fpr = 0 }
+        '
+}
+
+_check_validsig_fingerprint() {
+    local status_output="${1}"
+    local expected_fprs="${2}"
+
+    if [[ -z "${expected_fprs}" ]]; then
+        return 1
+    fi
+
+    awk -v expected="${expected_fprs}" '
+        BEGIN {
+            n = split(expected, arr, "\n")
+            for (i = 1; i <= n; i++) {
+                if (arr[i] != "") {
+                    allowed[arr[i]] = 1
+                }
+            }
+            matched = 0
+        }
+        $1 == "[GNUPG:]" && $2 == "VALIDSIG" {
+            fpr = ($12 != "" ? $12 : $3)
+            if (fpr in allowed) {
+                matched = 1
+                exit 0
+            }
+        }
+        END {
+            exit (matched ? 0 : 1)
+        }
+    ' <<< "${status_output}"
+}
+
 cleanup_ephemeral_gnupghome() {
     if [[ -n "${_ephemeral_gnupghome:-}" ]]; then
         gpgconf --homedir "${_ephemeral_gnupghome}" --kill all \
@@ -960,28 +1193,15 @@ cleanup_ephemeral_gnupghome() {
         force_remove "${_ephemeral_gnupghome}"
         _ephemeral_gnupghome=""
     fi
-}
 
-import_bundled_keys() {
-    if [[ -v _BUNDLED_KEYS_IMPORTED ]]; then
-        return
-    fi
-
-    ensure_ephemeral_gnupghome
-
-    local key_file
-    for key_file in "${WORK_DIR}"/keys/*.asc; do
-        if [[ -f "${key_file}" ]]; then
-            log_info "Importing bundled key $(basename "${key_file}")"
-            gpg --quiet --import "${key_file}"
-
-            gpg --with-colons --show-keys "${key_file}" | \
-                awk -F: '/^fpr/ {print $10 ":6:"}' | \
-                gpg --batch --import-ownertrust --quiet
+    local d
+    for d in "${_active_isolated_gnupghomes[@]}"; do
+        if [[ -n "${d}" ]]; then
+            gpgconf --homedir "${d}" --kill all 2> /dev/null || true
+            force_remove "${d}"
         fi
     done
-
-    readonly _BUNDLED_KEYS_IMPORTED=1
+    _active_isolated_gnupghomes=()
 }
 
 # === S3 & Stage Archives ===
@@ -1050,8 +1270,6 @@ fetch_project_stage() {
 
     log_info "Downloading and extracting Gentoo ${stage_type} to ${target_root}"
 
-    import_bundled_keys
-
     create_directory "${target_root}"
 
     local profile_name="${repo_profile//\//-}"
@@ -1068,7 +1286,7 @@ fetch_project_stage() {
     s3_rclone_copy_files ":s3:${S3_BUCKET_NAME}" "${download_dir}" \
         "${stage_filename}" "${sig_filename}"
 
-    verify_file "${sig_file}" "${stage_file}"
+    verify_file "${sig_file}" "${stage_file}" "${SIGNING_PUBLIC_KEY_FILE}"
 
     log_info "Extracting stage archive ${stage_file} to ${target_root}"
     tar_extract "${stage_file}" "${target_root}"

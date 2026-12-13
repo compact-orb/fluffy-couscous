@@ -92,10 +92,9 @@ set -euo pipefail
 IFS=$'\\n\\t'
 source "{REPO_ROOT}/lib/common.sh"
 
-import_bundled_keys() {{ :; }}
 verify_file() {{
-    printf 'verify:%s:%s\\n' "$(basename "$1")" "$(basename "$2")" \
-        >> "{self.order_log}"
+    printf 'verify:%s:%s:%s\\n' "$(basename "$1")" "$(basename "$2")" \
+        "$(basename "$3")" >> "{self.order_log}"
 }}
 tar_extract() {{
     printf 'extract:%s\\n' "$(basename "$1")" >> "{self.order_log}"
@@ -129,7 +128,7 @@ fetch_project_stage "{target_root}" \
             [
                 "rclone",
                 "verify:stage3-amd64-x86-64-v3-gnome.tar.zst.sig:"
-                "stage3-amd64-x86-64-v3-gnome.tar.zst",
+                "stage3-amd64-x86-64-v3-gnome.tar.zst:signing.asc",
                 "extract:stage3-amd64-x86-64-v3-gnome.tar.zst",
             ],
         )
@@ -303,7 +302,6 @@ has_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "999" "stage3"
         self._write_mock_executable(
             "curl", "printf '20260101/stage3-amd64-systemd.tar.xz 123\\n'"
         )
-        self._write_mock_executable("gpg", "cat")
         self._write_mock_executable(
             "aria2c",
             f"""
@@ -318,9 +316,11 @@ IFS=$'\\n\\t'
 source "{REPO_ROOT}/lib/common.sh"
 source "{REPO_ROOT}/lib/build.sh"
 
-import_bundled_keys() {{ :; }}
+verify_clearsigned_text() {{
+    cat
+}}
 verify_file() {{
-    printf 'verify\\n' >> "{self.order_log}"
+    printf 'verify:%s\\n' "$(basename "$3")" >> "{self.order_log}"
 }}
 tar_extract() {{
     printf 'extract\\n' >> "{self.order_log}"
@@ -338,7 +338,9 @@ fetch_seed_stage "{out_dir}" "amd64" "stage3-amd64-systemd"
         self.assertIn("--max-concurrent-downloads=4", calls[0])
 
         order = self.order_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(order, ["aria2c", "verify", "extract"])
+        self.assertEqual(
+            order, ["aria2c", "verify:gentoo-release.asc", "extract"]
+        )
 
     def test_upload_to_storageto_batches_files_with_one_token_dir(
         self,
