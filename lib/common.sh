@@ -1379,6 +1379,8 @@ configure_portage() {
 
     configure_ebuild_repositories "${target_root}"
 
+    create_directory "${target_root}/var/cache/distfiles"
+
     if [[ -z "${target_root}" ]]; then
         if command -v getuto > /dev/null 2>&1; then
             getuto
@@ -1471,6 +1473,8 @@ mount_chroot_filesystems() {
         cp --dereference --force "/etc/resolv.conf" \
             "${target_root}/etc/resolv.conf"
     fi
+
+    create_directory "${target_root}/var/cache/distfiles"
 
     local target_proc_dir="${target_root}/proc"
     create_directory "${target_proc_dir}"
