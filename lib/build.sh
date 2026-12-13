@@ -339,7 +339,7 @@ has_resume_stage() {
     local repo repo_profile
     IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
     local stage_prefix="${stage_type}-${repo_profile//\//-}"
-    local image_filename="${stage_prefix}-resume-${resume_id}.img.zst"
+    local image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst"
 
     local output
     output="$(s3_rclone lsf \
@@ -347,10 +347,26 @@ has_resume_stage() {
     [[ "${output//$'\r'/}" == "${image_filename}" ]]
 }
 
+package_sparse_image() {
+    local source_image="${1}"
+    local output_archive="${2}"
+
+    local source_dir source_name
+    source_dir="$(dirname "${source_image}")"
+    source_name="$(basename "${source_image}")"
+
+    tar --create \
+        --directory="${source_dir}" \
+        --file="${output_archive}" \
+        --sparse \
+        --use-compress-program="zstd --fast=1 --threads=0" \
+        "${source_name}"
+}
+
 list_resume_objects() {
     local resume_id="${1}"
 
-    s3_rclone lsf --files-only --include "*-resume-${resume_id}.img.zst" \
+    s3_rclone lsf --files-only --include "*-resume-${resume_id}.img.tar.zst" \
         ":s3:${S3_BUCKET_NAME}/resumes/" 2> /dev/null | \
         tr --delete '\r' || true
 }
@@ -374,7 +390,7 @@ resolve_resume_stage() {
 
     local stage_type expected
     for stage_type in "${@}"; do
-        expected="${stage_type}-${profile_slug}-resume-${resume_id}.img.zst"
+        expected="${stage_type}-${profile_slug}-resume-${resume_id}.img.tar.zst"
         if [[ -v existing["${expected}"] ]]; then
             printf '%s\n' "${stage_type}"
             return 0
@@ -401,7 +417,7 @@ list_resumable_profiles() {
     for profile in "${@}"; do
         IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
         profile_slug="${repo_profile//\//-}"
-        expected="${stage_type}-${profile_slug}-resume-${resume_id}.img.zst"
+        expected="${stage_type}-${profile_slug}-resume-${resume_id}.img.tar.zst"
         if [[ -v existing["${expected}"] ]]; then
             printf '%s\n' "${profile}"
         fi
@@ -470,7 +486,7 @@ publish_resume_stage() {
     local repo repo_profile
     IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
     local stage_prefix="${stage_type}-${repo_profile//\//-}"
-    local image_filename="${stage_prefix}-resume-${resume_id}.img.zst"
+    local image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst"
     local sig_filename="${image_filename}.sig"
     local archive_dir
     archive_dir="$(mktemp --directory)"
@@ -487,7 +503,7 @@ publish_resume_stage() {
     mount --options "remount,ro" /mnt/btrfs 2> /dev/null || true
 
     log_info "Creating resume filesystem image ${image_file}"
-    if ! zstd --force --sparse --threads=0 /btrfs.img -o "${image_file}" \
+    if ! package_sparse_image /btrfs.img "${image_file}" \
         || ! sign_file "${image_file}" "${sig_file}"; then
         force_remove "${image_file}"
         force_remove "${sig_file}"
@@ -549,7 +565,7 @@ clear_resume_stage() {
         log_info \
             "Removing ${stage_type} snapshot for ${profile} (${resume_id})"
         stage_prefix="${stage_type}-${repo_profile//\//-}"
-        image_filename="${stage_prefix}-resume-${resume_id}.img.zst"
+        image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst"
         target_files+=("${image_filename}" "${image_filename}.sig")
     done
 
