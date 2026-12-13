@@ -44,6 +44,8 @@ jobs:
             pigz
 
       - name: Run build-gce.sh
+        env:
+          TARGET_PROFILE: ${{ inputs.profile }}
         run: |
           # Workaround for stripping carriage return characters from GitHub
           # Actions environment variables set via the web interface.
@@ -51,8 +53,23 @@ jobs:
             declare -n ref="${var}"
             ref="${ref//$'\r'/}"
           done
+          TARGET_PROFILE="${TARGET_PROFILE//$'\r'/}"
+
+          source lib/common.sh
+          valid_profile=0
+          while IFS= read -r known_profile; do
+            if [[ "${TARGET_PROFILE}" == "${known_profile}" ]]; then
+              valid_profile=1
+              break
+            fi
+          done < <(list_profiles)
+          if (( ! valid_profile )); then
+            log_error "Unknown profile: ${TARGET_PROFILE}"
+            exit 1
+          fi
+
           # Workaround for missing `/run/user/0`.
           sudo mkdir --mode="0700" --parents "/run/user/0"
 
           sudo --preserve-env=${SUDO_PRESERVE_ENV} \
-            bin/build-gce.sh --profile="${{ inputs.profile }}"
+            bin/build-gce.sh --profile="${TARGET_PROFILE}"
