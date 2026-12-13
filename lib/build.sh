@@ -953,6 +953,7 @@ prepare_criu_chroot_filesystem() {
     create_directory "${target_root}/dev/shm"
     chmod 1777 "${target_root}/dev/shm"
     create_directory "${target_root}/var/cache/binpkgs"
+    create_directory "${target_root}/var/cache/distfiles"
     create_directory "${target_root}/var/tmp"
     create_directory "${target_root}/.oldroot"
 
