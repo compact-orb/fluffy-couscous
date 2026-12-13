@@ -139,9 +139,9 @@ runs:
         s3_rclone_copy_files ":s3:${S3_BUCKET_NAME}/resumes" /tmp/resume \
           "${image_filename}" "${sig_filename}"
 
-        import_bundled_keys
         verify_file "/tmp/resume/${sig_filename}" \
-          "/tmp/resume/${image_filename}"
+          "/tmp/resume/${image_filename}" \
+          "${SIGNING_PUBLIC_KEY_FILE}"
 
         sudo tar --directory="/" --extract \
           --file="/tmp/resume/${image_filename}" --sparse \

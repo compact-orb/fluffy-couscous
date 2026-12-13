@@ -69,13 +69,6 @@ printf '20260101T164830Z/stage3-amd64-systemd-20260101T164830Z.tar.xz 12345\\n'
 """,
         )
         self._write_mock_executable(
-            "gpg",
-            f"""
-printf '%s\\n' "$*" >> "{self.gpg_log}"
-cat
-""",
-        )
-        self._write_mock_executable(
             "aria2c",
             f"""
 printf '%s\\n' "$*" >> "{self.aria2c_log}"
@@ -89,7 +82,10 @@ required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
 source "{REPO_ROOT}/lib/build.sh"
 
-import_bundled_keys() {{ :; }}
+verify_clearsigned_text() {{
+    printf '%s\\n' "$1" >> "{self.gpg_log}"
+    cat
+}}
 verify_file() {{ :; }}
 tar_extract() {{ :; }}
 remove_file() {{ :; }}
@@ -173,7 +169,6 @@ required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
 source "{REPO_ROOT}/lib/build.sh"
 
-import_bundled_keys() {{ :; }}
 fetch_seed_stage "{out_dir}" "amd64" "stage3-amd64-systemd"
 """
         res = self._run_bash(script)
@@ -197,7 +192,6 @@ fetch_seed_stage "{out_dir}" "amd64" "stage3-amd64-systemd"
             "20260101/stage3.tar.xz?foo=bar",
             "20260101/stage3.tar.xz#frag",
         ]
-        self._write_mock_executable("gpg", "cat")
         self._write_mock_executable(
             "aria2c", f'printf "called\\n" >> "{self.aria2c_log}"'
         )
@@ -216,7 +210,7 @@ required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
 source "{REPO_ROOT}/lib/build.sh"
 
-import_bundled_keys() {{ :; }}
+verify_clearsigned_text() {{ cat; }}
 fetch_seed_stage "{out_dir}" "amd64" "stage3-amd64-systemd"
 """
                 res = self._run_bash(script)

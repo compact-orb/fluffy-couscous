@@ -5,12 +5,14 @@
 # Gentoo distfiles mirror used by bootstrap.sh to fetch the initial seed stage3.
 GENTOO_MIRROR_URL="https://distfiles.gentoo.org"
 
-# Newline-separated list of "<repo_name> <git_url> [no-verify]" entries.
-# Every repository's HEAD commit must be signed by a PGP key present in
-# keys/*.asc (verified via `git verify-commit HEAD`), unless explicitly marked
-# with "no-verify" (e.g. for contributor overlays like guru).
-REPOS="gentoo https://github.com/compact-orb/gentoo-mirror.git
-automatic-journey https://github.com/compact-orb/automatic-journey.git
+# Newline-separated list of "<repo_name> <git_url> <key_file|no-verify>"
+# entries. Every repository's HEAD commit must be signed by a PGP key present
+# in keys/<key_file> (verified via `git verify-commit HEAD` in an isolated
+# keyring), unless explicitly marked with "no-verify" (e.g. for contributor
+# overlays like guru).
+REPOS="
+gentoo https://github.com/compact-orb/gentoo-mirror.git gentoo-release.asc
+automatic-journey https://github.com/compact-orb/automatic-journey.git repo.asc
 guru https://github.com/compact-orb/guru.git no-verify
 steam-overlay https://github.com/compact-orb/steam-overlay.git no-verify
 gentoo-zh https://github.com/compact-orb/gentoo-zh.git no-verify"

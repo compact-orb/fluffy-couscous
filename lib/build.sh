@@ -116,11 +116,12 @@ upload_portage_failure_logs() {
         local portage_dir="${root}/var/tmp/portage"
         if [[ -d "${portage_dir}" ]]; then
             # Depth 3 matches <category>/<package>-<ver>/temp where Portage
-            # stores build.log and environment dumps for failed merges.
+            # stores build.log alongside environment dumps. Only allowlist
+            # build.log so environment/environment.bz2 dumps are never archived.
             while IFS= read -r -d '' temp_dir; do
-                log_files+=("${temp_dir}")
                 local build_log="${temp_dir}/build.log"
-                if [[ -f "${build_log}" ]]; then
+                if [[ -f "${build_log}" && ! -L "${build_log}" ]]; then
+                    log_files+=("${build_log}")
                     local rel_pkg="${temp_dir#"${portage_dir}/"}"
                     rel_pkg="${rel_pkg%/temp}"
                     log_warn "=== Failed package build.log (${rel_pkg}) ==="
@@ -178,9 +179,6 @@ upload_portage_failure_logs() {
             log_info "Uploading failure logs to S3..."
             s3_rclone copy "${archive}" \
                 ":s3:${S3_BUCKET_NAME}/logs" || true
-        fi
-        if command -v storageto >/dev/null 2>&1; then
-            upload_to_storageto "${archive}" || true
         fi
     fi
 
@@ -335,25 +333,23 @@ fetch_seed_stage() {
 
     log_info "Downloading and extracting latest ${name} to ${output_dir}"
 
-    import_bundled_keys
-
     create_directory "${output_dir}"
 
     local autobuild_url="${mirror_url}/releases/${architecture}"
     autobuild_url+="/autobuilds/latest-${name}.txt"
 
     local manifest
-    manifest="$(curl --silent --show-error --fail \
-        --proto "=https" --proto-redir "=https" --tlsv1.2 \
-        "${autobuild_url}")" || {
+    manifest="$(curl --fail --proto "=https" --proto-redir "=https" \
+        --show-error --silent --tlsv1.2 "${autobuild_url}")" || {
         log_error "Failed to fetch seed manifest from ${autobuild_url}"
         return 1
     }
 
     local decrypted_manifest
     decrypted_manifest="$(printf '%s\n' "${manifest}" |
-        gpg --decrypt --quiet)" || {
-        log_error "Failed to verify seed manifest signature from ${autobuild_url}"
+        verify_clearsigned_text "${GENTOO_RELEASE_KEY_FILE}")" || {
+        log_error \
+            "Failed to verify seed manifest signature from ${autobuild_url}"
         return 1
     }
 
@@ -382,7 +378,8 @@ fetch_seed_stage() {
         --max-connection-per-server="4" --max-tries="3" --quiet \
         "${latest_autobuild_path}" "${latest_autobuild_path}.asc"
 
-    verify_file "${seed_tarball}.asc" "${seed_tarball}"
+    verify_file "${seed_tarball}.asc" "${seed_tarball}" \
+        "${GENTOO_RELEASE_KEY_FILE}"
 
     remove_file "${seed_tarball}.asc"
 
