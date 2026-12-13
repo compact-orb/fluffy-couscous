@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -268,6 +269,42 @@ class TestWaitSafePoint(unittest.TestCase):
             sleep_fn=lambda _: None,
         )
         self.assertEqual(rc, 0)
+
+    def test_waits_for_ebuild_fetch_and_distfiles_fds(self) -> None:
+        p460 = make_fake_proc(
+            self.proc_root,
+            460,
+            root_target=str(self.chroot_dir),
+            exe_target="/bin/bash",
+            cmdline=b"/bin/bash\x00/usr/lib/portage/ebuild.sh\x00fetch\x00",
+        )
+        sleeps: List[float] = []
+
+        def fake_sleep(interval: float) -> None:
+            sleeps.append(interval)
+            step = len(sleeps)
+            if step == 1:
+                shutil.rmtree(p460)
+                make_fake_proc(
+                    self.proc_root,
+                    461,
+                    root_target=str(self.chroot_dir),
+                    exe_target="/usr/bin/python3",
+                    fds={"4": "/var/cache/distfiles/foo-1.0.tar.xz"},
+                )
+            elif step == 2:
+                shutil.rmtree(self.proc_root / "461")
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            max_attempts=10,
+            poll_interval=0.5,
+            kill_fn=lambda pid, sig: None,
+            sleep_fn=fake_sleep,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(sleeps, [0.5, 0.5])
 
 
 class TestKillChrootProcesses(unittest.TestCase):
@@ -560,6 +597,74 @@ wait_for_criu_safe_point "{self.chroot_dir}"
         )
         self.assertFalse(stale_sock.exists())
         self.assertFalse(stale_portage_sock.exists())
+
+    def test_bash_upload_portage_failure_logs_includes_emerge_fetch_log(
+        self,
+    ) -> None:
+        log_dir = self.chroot_dir / "var" / "log"
+        log_dir.mkdir(parents=True)
+        fetch_log = log_dir / "emerge-fetch.log"
+        fetch_lines = [f"fetch line {i}" for i in range(1, 61)]
+        fetch_log.write_text("\n".join(fetch_lines) + "\n", encoding="utf-8")
+
+        tar_args_log = self.tmp / "tar-args.txt"
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+STAGE_DIR="{self.chroot_dir}"
+tar() {{
+    printf '%s\\n' "${{@}}" > "{tar_args_log}"
+    return 0
+}}
+
+upload_portage_failure_logs 1
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(
+            "=== Last 50 lines of Portage emerge-fetch.log ===",
+            res.stderr,
+        )
+        self.assertNotIn("fetch line 10\n", res.stderr)
+        self.assertIn("fetch line 11\n", res.stderr)
+        self.assertIn("fetch line 60\n", res.stderr)
+        recorded = tar_args_log.read_text(encoding="utf-8").splitlines()
+        expected_rel = str(fetch_log).lstrip("/")
+        self.assertIn(expected_rel, recorded)
+
+
+class TestStageMakeConf(unittest.TestCase):
+    def test_stage_make_conf_enables_parallel_fetch(self) -> None:
+        stage_configs = (
+            REPO_ROOT / "portage" / "stage1" / "make.conf",
+            REPO_ROOT / "portage" / "stage3" / "make.conf",
+        )
+        for config_path in stage_configs:
+            content = config_path.read_text(encoding="utf-8")
+            match = re.search(
+                r'^FEATURES="([^"]*)"$', content, flags=re.MULTILINE
+            )
+            self.assertIsNotNone(match, f"Missing FEATURES in {config_path}")
+            assert match is not None
+            flags = match.group(1).split()
+            self.assertNotIn(
+                "-parallel-fetch",
+                flags,
+                f"Unexpected -parallel-fetch in {config_path}",
+            )
+            self.assertEqual(
+                flags,
+                sorted(flags),
+                f"FEATURES not sorted alphabetically in {config_path}",
+            )
 
 
 if __name__ == "__main__":

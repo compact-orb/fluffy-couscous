@@ -134,6 +134,11 @@ upload_portage_failure_logs() {
             log_warn "=== Last 50 lines of Portage emerge.log ==="
             tail --lines=50 "${root}/var/log/emerge.log" >&2 || true
         fi
+        if [[ -f "${root}/var/log/emerge-fetch.log" ]]; then
+            log_files+=("${root}/var/log/emerge-fetch.log")
+            log_warn "=== Last 50 lines of Portage emerge-fetch.log ==="
+            tail --lines=50 "${root}/var/log/emerge-fetch.log" >&2 || true
+        fi
         if [[ -f "${root}/var/tmp/.fluffy-chroot.exit" ]]; then
             local chroot_rc
             chroot_rc="$(<"${root}/var/tmp/.fluffy-chroot.exit")"
