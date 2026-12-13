@@ -67,6 +67,7 @@ jobs:
       INPUT_PACKAGES: ${{ fromJson(inputs.config).packages }}
       BUILD_USEPKG_EXCLUDE: ${{ fromJson(inputs.config).usepkg_exclude }}
       CLEAN_BINPKGS: ${{ fromJson(inputs.config).clean_binpkgs }}
+      FIX_BINHOST: ${{ fromJson(inputs.config).fix_binhost }}
       SKIP_SYSTEM: ${{ fromJson(inputs.config).skip_system }}
     steps:
       - name: Record Job Start Time
@@ -225,6 +226,9 @@ jobs:
           )
           if [[ "${ENABLE_JOBS}" == "true" ]]; then
             args+=(--jobs)
+          fi
+          if [[ "${FIX_BINHOST}" != "true" ]]; then
+            args+=(--skip-binhost-fix)
           fi
           if (( ATTEMPT_NUM > 1 )); then
             args+=(--resume)

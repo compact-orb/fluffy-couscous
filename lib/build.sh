@@ -549,20 +549,134 @@ unmount_binary_packages() {
     force_remove "${BUILD_DIR}/binpkgs"
 }
 
+# Inspects the OverlayFS upperdir for whiteout character devices (0,0), opaque
+# directories (trusted.overlay.opaque / user.overlay.opaque), and regular files
+# so upload_mounted_binary_packages can choose between skipping, delta copying,
+# or falling back to a full merged sync.
+_inspect_binpkg_upperdir() {
+    local upperdir="${1}"
+    python3 - "${upperdir}" <<'EOF'
+import os
+import stat
+import sys
+
+upperdir = os.path.normpath(sys.argv[1])
+if not os.path.isdir(upperdir):
+    print("empty")
+    sys.exit(0)
+
+has_packages = False
+has_other_files = False
+opaque_attrs = ("trusted.overlay.opaque", "user.overlay.opaque")
+
+
+def is_opaque(path):
+    for attr in opaque_attrs:
+        try:
+            if os.getxattr(path, attr, follow_symlinks=False) == b"y":
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def is_whiteout(st):
+    return (
+        stat.S_ISCHR(st.st_mode)
+        and os.major(st.st_rdev) == 0
+        and os.minor(st.st_rdev) == 0
+    )
+
+
+for dirpath, dirnames, filenames in os.walk(upperdir, followlinks=False):
+    if is_opaque(dirpath):
+        print("sync")
+        sys.exit(0)
+    for name in dirnames:
+        entry = os.path.join(dirpath, name)
+        try:
+            st = os.lstat(entry)
+        except FileNotFoundError:
+            continue
+        if is_whiteout(st):
+            print("sync")
+            sys.exit(0)
+        if stat.S_ISLNK(st.st_mode):
+            has_other_files = True
+    for name in filenames:
+        entry = os.path.join(dirpath, name)
+        try:
+            st = os.lstat(entry)
+        except FileNotFoundError:
+            continue
+        if is_whiteout(st):
+            print("sync")
+            sys.exit(0)
+        if dirpath == upperdir and name == "Packages":
+            has_packages = True
+        else:
+            has_other_files = True
+
+if has_other_files and has_packages:
+    print("copy_both")
+elif has_other_files:
+    print("copy_files_only")
+elif has_packages:
+    print("copy_packages_only")
+else:
+    print("empty")
+EOF
+}
+
 upload_mounted_binary_packages() {
     local target_root="${1}"
     local profile="${2}"
-    log_info "Uploading mounted binary packages from ${target_root}"
+    local upperdir="${3:-${BUILD_DIR}/binpkgs/upper}"
 
     local repo repo_profile
     IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
 
     local binpkgs_dir="${target_root}/var/cache/binpkgs"
+    local remote=":s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}"
 
-    # Sync the merged OverlayFS mount so newly built packages are uploaded and
-    # any packages removed or replaced in the upper layer are pruned on S3.
-    s3_rclone sync "${binpkgs_dir}" \
-        ":s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}"
+    local upload_mode
+    upload_mode="$(_inspect_binpkg_upperdir "${upperdir}")"
+
+    case "${upload_mode}" in
+        empty)
+            log_info "No binary package changes in ${upperdir};" \
+                "skipping upload"
+            return 0
+            ;;
+        sync)
+            log_info "Whiteouts or opaque directories detected in" \
+                "${upperdir}; syncing ${binpkgs_dir}"
+            # Sync the merged OverlayFS mount so newly built packages are
+            # uploaded and any packages removed or replaced in the upper layer
+            # are pruned on S3.
+            s3_rclone sync "${binpkgs_dir}" "${remote}"
+            ;;
+        copy_both)
+            log_info "Uploading changed binary packages from ${upperdir}"
+            # Upload binary package archives before the Packages index so an
+            # interrupted upload does not publish broken index entries.
+            s3_rclone copy --exclude "/Packages" --no-traverse \
+                "${upperdir}" "${remote}"
+            s3_rclone copy --no-traverse "${upperdir}/Packages" "${remote}"
+            ;;
+        copy_files_only)
+            log_info "Uploading changed binary packages from ${upperdir}"
+            s3_rclone copy --no-traverse "${upperdir}" "${remote}"
+            ;;
+        copy_packages_only)
+            log_info "Uploading updated Packages index from ${upperdir}"
+            s3_rclone copy --no-traverse "${upperdir}/Packages" "${remote}"
+            ;;
+        *)
+            log_error "Unexpected binpkg upload mode: ${upload_mode}"
+            return 1
+            ;;
+    esac
 }
 
 # === CRIU Chroot & Resumption Execution ===

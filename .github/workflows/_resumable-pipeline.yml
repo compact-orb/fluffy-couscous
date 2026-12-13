@@ -69,6 +69,11 @@ on:
         required: false
         type: boolean
         default: false
+      fix_binhost:
+        description: Run initial emaint --fix binhost to repair Packages index
+        required: false
+        type: boolean
+        default: false
       skip_system:
         description: Skip @system update (update)
         required: false
