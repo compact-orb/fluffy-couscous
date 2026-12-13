@@ -26,6 +26,8 @@ cli_define_option "PROFILE" "-p|--profile" \
     "Profile in repository:profile format" 1
 cli_define_flag "WORKAROUND" "-w|--workaround" \
     "Apply bootstrap workaround instead of full rebuild"
+cli_define_flag "SKIP_BINHOST_FIX" "--skip-binhost-fix" \
+    "Skip initial emaint --fix binhost" 0
 cli_define_option "TIMEOUT" "-t|--timeout" \
     "Timeout duration for emerge (e.g. 330m)" 0 ""
 cli_define_option "START_TIME" "--start-time" \
@@ -48,7 +50,7 @@ if [[ -z "${SEED_STAGE}" ]]; then
         esac
     fi
 fi
-readonly SEED_ARCH SEED_NAME SEED_STAGE PROFILE WORKAROUND \
+readonly SEED_ARCH SEED_NAME SEED_STAGE PROFILE WORKAROUND SKIP_BINHOST_FIX \
     TIMEOUT START_TIME RESUME_ID RESUME JOBS
 init_timeout_deadline "${TIMEOUT}" "${START_TIME}"
 
@@ -297,7 +299,10 @@ mount_binary_packages "${STAGE_DIR}" "${PROFILE}"
 stage3_exit=0
 CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
     chroot_run "${STAGE_DIR}" '
-    emaint --fix binhost
+    if (( '"${SKIP_BINHOST_FIX}"' == 0 )) || \
+        [[ ! -f /var/cache/binpkgs/Packages ]]; then
+        emaint --fix binhost
+    fi
     MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
     emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
         --emptytree @system

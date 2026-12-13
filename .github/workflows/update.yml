@@ -19,6 +19,11 @@ on:
         required: false
         type: boolean
         default: false
+      fix_binhost:
+        description: "Run initial emaint --fix binhost to repair Packages index"
+        required: false
+        type: boolean
+        default: false
       jobs:
         description: "Enable parallel emerge jobs using nproc"
         required: false
@@ -45,6 +50,7 @@ jobs:
       packages: ${{ inputs.packages }}
       usepkg_exclude: ${{ inputs.usepkg_exclude }}
       skip_system: ${{ inputs.skip_system }}
+      fix_binhost: ${{ inputs.fix_binhost }}
       jobs: ${{ inputs.jobs }}
       timeout: ${{ inputs.timeout }}
     secrets: inherit

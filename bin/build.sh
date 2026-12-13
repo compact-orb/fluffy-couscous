@@ -64,7 +64,8 @@ init_stage_build "${JOBS}" "${TIMEOUT}" "${START_TIME}" \
 build_exit=0
 CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
     chroot_run "${STAGE_DIR}" '
-    if (( '"${SKIP_BINHOST_FIX}"' == 0 )); then
+    if (( '"${SKIP_BINHOST_FIX}"' == 0 )) || \
+        [[ ! -f /var/cache/binpkgs/Packages ]]; then
         emaint --fix binhost
     fi
     MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
