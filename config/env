@@ -3,7 +3,7 @@
 # ==============================================================================
 
 # Gentoo distfiles mirror used by bootstrap.sh to fetch the initial seed stage3.
-GENTOO_MIRROR_URL="http://gentoo.mirrors.ovh.net/gentoo-distfiles"
+GENTOO_MIRROR_URL="https://distfiles.gentoo.org"
 
 # Newline-separated list of "<repo_name> <git_url> [no-verify]" entries.
 # Every repository's HEAD commit must be signed by a PGP key present in
