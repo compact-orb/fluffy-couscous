@@ -29,6 +29,8 @@ class TestPublishResumeStage(unittest.TestCase):
         self.call_log = self.tmp / "calls.log"
         self.tar_log = self.tmp / "tar.log"
 
+        self.files_from_log = self.tmp / "files-from.log"
+
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -47,6 +49,7 @@ source "{REPO_ROOT}/lib/build.sh"
 
 CALL_LOG="{self.call_log}"
 TAR_LOG="{self.tar_log}"
+FILES_FROM_LOG="{self.files_from_log}"
 FAIL_ON_CALL="{fail_on_call}"
 RCLONE_CALLS=0
 
@@ -70,7 +73,16 @@ sign_file() {{
 }}
 s3_rclone() {{
     RCLONE_CALLS=$(( RCLONE_CALLS + 1 ))
+    local IFS=' '
     printf '%s\\n' "$*" >> "${{CALL_LOG}}"
+    local prev=""
+    local arg
+    for arg in "$@"; do
+        if [[ "${{prev}}" == "--files-from-raw" ]]; then
+            cat "${{arg}}" >> "${{FILES_FROM_LOG}}"
+        fi
+        prev="${{arg}}"
+    done
     if (( FAIL_ON_CALL > 0 && RCLONE_CALLS == FAIL_ON_CALL )); then
         return 1
     fi
@@ -101,7 +113,7 @@ s3_rclone() {{
             text=True,
         )
 
-    def test_writes_stage_type_after_both_uploads_succeed(self) -> None:
+    def test_writes_stage_type_after_batched_upload_succeeds(self) -> None:
         result = self._run_publish_resume_stage(
             stage_type="stage3-init",
             resume_stage_file=str(self.resume_stage_file),
@@ -114,9 +126,18 @@ s3_rclone() {{
             "stage3-init",
         )
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(calls), 2)
-        self.assertIn(".img.tar.zst ", calls[0])
-        self.assertIn(".img.tar.zst.sig ", calls[1])
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--files-from-raw", calls[0])
+        self.assertIn("--no-traverse", calls[0])
+        uploaded = self.files_from_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            uploaded,
+            [
+                "stage3-init-default-linux-amd64-23.0-resume-98765.img.tar.zst",
+                "stage3-init-default-linux-amd64-23.0-resume-98765"
+                ".img.tar.zst.sig",
+            ],
+        )
         tar_args = self.tar_log.read_text(encoding="utf-8").splitlines()
         self.assertIn("--create", tar_args)
         self.assertIn("--directory=/", tar_args)
@@ -126,7 +147,7 @@ s3_rclone() {{
         )
         self.assertEqual(tar_args[-1], "btrfs.img")
 
-    def test_does_not_write_file_when_image_upload_fails(self) -> None:
+    def test_does_not_write_file_when_batched_upload_fails(self) -> None:
         result = self._run_publish_resume_stage(
             stage_type="stage3",
             resume_stage_file=str(self.resume_stage_file),
@@ -137,18 +158,6 @@ s3_rclone() {{
         self.assertFalse(self.resume_stage_file.exists())
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(calls), 1)
-
-    def test_does_not_write_file_when_signature_upload_fails(self) -> None:
-        result = self._run_publish_resume_stage(
-            stage_type="stage1",
-            resume_stage_file=str(self.resume_stage_file),
-            fail_on_call=2,
-            use_or_list=True,
-        )
-        self.assertEqual(result.returncode, 42)
-        self.assertFalse(self.resume_stage_file.exists())
-        calls = self.call_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(calls), 2)
 
     def test_succeeds_when_resume_stage_file_is_unset(self) -> None:
         result = self._run_publish_resume_stage(

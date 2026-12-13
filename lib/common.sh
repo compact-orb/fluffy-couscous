@@ -21,6 +21,7 @@ required_commands+=(
     "mkdir"
     "mktemp"
     "mount"
+    "mv"
     "openssl"
     "python3"
     "rclone"
@@ -29,6 +30,7 @@ required_commands+=(
     "rm"
     "rmdir"
     "sleep"
+    "stat"
     "tar"
     "udevadm"
     "umount"
@@ -911,6 +913,43 @@ s3_rclone() {
         "${@}"
 }
 
+s3_rclone_copy_files() {
+    local src="${1}"
+    local dst="${2}"
+    shift 2
+
+    if (( $# == 0 )); then
+        return 0
+    fi
+
+    local files_list
+    files_list="$(mktemp)"
+    printf '%s\n' "${@}" > "${files_list}"
+
+    local exit_code=0
+    s3_rclone copy --files-from-raw "${files_list}" --no-traverse \
+        "${src}" "${dst}" || exit_code="${?}"
+    force_remove "${files_list}"
+    return "${exit_code}"
+}
+
+s3_rclone_delete_files() {
+    local remote_dir="${1}"
+    shift
+
+    if (( $# == 0 )); then
+        return 0
+    fi
+
+    local -a include_args=()
+    local file
+    for file in "${@}"; do
+        include_args+=(--include "${file}")
+    done
+
+    s3_rclone delete "${include_args[@]}" "${remote_dir}"
+}
+
 fetch_project_stage() {
     local target_root="${1}"
     local profile="${2}"
@@ -932,13 +971,10 @@ fetch_project_stage() {
     download_dir="$(mktemp --directory --tmpdir="${tmp_dir}")"
     local stage_file="${download_dir}/${stage_filename}"
     local sig_file="${download_dir}/${sig_filename}"
-    log_info "Downloading stage archive ${stage_file}"
-    s3_rclone copy ":s3:${S3_BUCKET_NAME}/${stage_filename}" \
-        "${download_dir}"
-
-    log_info "Downloading stage archive signature ${sig_file}"
-    s3_rclone copy ":s3:${S3_BUCKET_NAME}/${sig_filename}" \
-        "${download_dir}"
+    log_info \
+        "Downloading stage archive ${stage_file} and signature ${sig_file}"
+    s3_rclone_copy_files ":s3:${S3_BUCKET_NAME}" "${download_dir}" \
+        "${stage_filename}" "${sig_filename}"
 
     verify_file "${sig_file}" "${stage_file}"
 
@@ -1386,27 +1422,138 @@ install_secureboot_cert() {
         -out "${dest_cert}"
 }
 
+_persist_ebuild_repository() {
+    local repo_name="${1}"
+    local source_repos_dir="${2}"
+    local target_repos_dir="${3}"
+    local transfer_mode="${4}"
+    local source_repo_dir="${source_repos_dir}/${repo_name}"
+    local target_repo_dir="${target_repos_dir}/${repo_name}"
+
+    case "${transfer_mode}" in
+        move)
+            log_info "Moving ${repo_name} repository to target"
+            mv --no-target-directory "${source_repo_dir}" "${target_repo_dir}"
+            chown --recursive 250:250 "${target_repo_dir}"
+            ;;
+        copy-reflink)
+            log_info "Copying ${repo_name} repository to target"
+            create_directory "${target_repo_dir}"
+            cp --archive --reflink=auto "${source_repo_dir}/." \
+                "${target_repo_dir}"
+            chown --recursive 250:250 "${target_repo_dir}"
+            ;;
+        copy-tar)
+            log_info "Streaming ${repo_name} repository to target"
+            create_directory "${target_repo_dir}"
+            tar --create \
+                --directory="${source_repo_dir}" \
+                --file=- \
+                --group=250 \
+                --numeric-owner \
+                --owner=250 \
+                . | \
+            tar --directory="${target_repo_dir}" \
+                --extract \
+                --file=- \
+                --numeric-owner \
+                --preserve-permissions
+            ;;
+        *)
+            log_error "Unknown repository transfer mode '${transfer_mode}'"
+            return 1
+            ;;
+    esac
+}
+
 persist_ebuild_repositories() {
     local target_root="${1}"
-    local repo_entry repo_name
+    local mode="${2:-copy}"
+    local source_repos_dir="${3:-${LOCAL_REPOS_DIR}}"
 
+    local max_jobs="${REPO_PERSIST_JOBS:-5}"
+    if ! [[ "${max_jobs}" =~ ^[1-9][0-9]*$ ]]; then
+        log_error "Invalid REPO_PERSIST_JOBS '${max_jobs}' (must be >= 1)"
+        return 1
+    fi
+
+    if [[ "${mode}" != "copy" && "${mode}" != "move" ]]; then
+        log_error "Invalid persist mode '${mode}' (must be 'copy' or 'move')"
+        return 1
+    fi
+
+    if (( ${#_repo_entries[@]} == 0 )); then
+        load_ebuild_repositories
+    fi
+
+    local target_repos_dir="${target_root}/var/db/repos"
+    create_directory "${target_repos_dir}"
+    chown 250:250 "${target_repos_dir}"
+
+    local transfer_mode
+    if [[ "${mode}" == "move" ]]; then
+        transfer_mode="move"
+    else
+        local source_dev target_dev
+        source_dev="$(stat --dereference --format="%d" "${source_repos_dir}")"
+        target_dev="$(stat --dereference --format="%d" "${target_repos_dir}")"
+        if [[ "${source_dev}" == "${target_dev}" ]]; then
+            transfer_mode="copy-reflink"
+        else
+            transfer_mode="copy-tar"
+        fi
+    fi
+
+    local -a worker_pids=()
+    local -a worker_repos=()
+    local next_wait_idx=0
+    local persist_failed=0
+
+    local repo_entry repo_name failed_repo
     for repo_entry in "${_repo_entries[@]}"; do
         repo_name="${repo_entry%% *}"
-        log_info "Copying ${repo_name} repository to target"
-        cp --archive "${LOCAL_REPOS_DIR}/${repo_name}/." \
-            "${target_root}/var/db/repos/${repo_name}"
+
+        while (( ${#worker_pids[@]} - next_wait_idx >= max_jobs )); do
+            if ! wait "${worker_pids[next_wait_idx]}"; then
+                failed_repo="${worker_repos[next_wait_idx]}"
+                log_error "Failed to persist repository ${failed_repo}"
+                persist_failed=1
+            fi
+            (( ++next_wait_idx ))
+        done
+
+        (
+            _persist_ebuild_repository "${repo_name}" "${source_repos_dir}" \
+                "${target_repos_dir}" "${transfer_mode}"
+        ) &
+        worker_pids+=("${!}")
+        worker_repos+=("${repo_name}")
     done
 
-    chown --recursive 250:250 "${target_root}/var/db/repos"
+    while (( next_wait_idx < ${#worker_pids[@]} )); do
+        if ! wait "${worker_pids[next_wait_idx]}"; then
+            failed_repo="${worker_repos[next_wait_idx]}"
+            log_error "Failed to persist repository ${failed_repo}"
+            persist_failed=1
+        fi
+        (( ++next_wait_idx ))
+    done
+
+    if (( persist_failed != 0 )); then
+        return 1
+    fi
 }
 
 finalize_target_portage() {
     local target_root="${1}"
     local profile="${2}"
+    local persist_mode="${3:-copy}"
+    local source_repos_dir="${4:-${LOCAL_REPOS_DIR}}"
 
     remove_portage_configuration "${target_root}"
     configure_portage_profile "${target_root}" "${profile}"
     unmount_repos
-    persist_ebuild_repositories "${target_root}"
+    persist_ebuild_repositories "${target_root}" "${persist_mode}" \
+        "${source_repos_dir}"
     create_empty_file "${target_root}/etc/portage/make.conf"
 }

@@ -202,13 +202,15 @@ _active_install_mounts=()
 mount_target_subvolumes "_active_install_mounts" "${ROOT_TARGET_DEV}" \
     "${BOOT_PARTITION}" "${INSTALL_MOUNT_DIR}" "${SWAP_SIZE_GIB}"
 
-# Bind-mount temporary directory on target disk to local repo cache so
-# downloads use target disk space instead of the live RAM disk overlay.
-create_directory "${INSTALL_MOUNT_DIR}/var/tmp/repos"
+# Bind-mount a staging directory on the target @ subvolume to the local repo
+# cache so downloads use target disk space and can be moved atomically into
+# /var/db/repos without copying file data.
+readonly REPO_STAGING_DIR="${INSTALL_MOUNT_DIR}/var/db/.repos-tmp"
+create_directory "${REPO_STAGING_DIR}"
 create_directory "${LOCAL_REPOS_DIR}"
 _active_repo_cache_mounts=()
 managed_mount "_active_repo_cache_mounts" --bind \
-    "${INSTALL_MOUNT_DIR}/var/tmp/repos" "${LOCAL_REPOS_DIR}"
+    "${REPO_STAGING_DIR}" "${LOCAL_REPOS_DIR}"
 
 # === Install and Configure Gentoo ===
 
@@ -265,10 +267,11 @@ generate_target_fstab "${INSTALL_MOUNT_DIR}" "${ROOT_UUID}" "${BOOT_UUID}" \
 
 install_secureboot_cert "${INSTALL_MOUNT_DIR}"
 
-finalize_target_portage "${INSTALL_MOUNT_DIR}" "${PROFILE}"
+finalize_target_portage "${INSTALL_MOUNT_DIR}" "${PROFILE}" "move" \
+    "${REPO_STAGING_DIR}"
 
 managed_unmount_all "_active_repo_cache_mounts"
-force_remove "${INSTALL_MOUNT_DIR}/var/tmp/repos"
+remove_directory "${REPO_STAGING_DIR}"
 
 # Initialize machine-id, install systemd-boot to ESP (without writing NVRAM
 # variables from inside chroot), run Ansible pull for post-install setup,

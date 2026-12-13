@@ -95,17 +95,9 @@ if (( RESUME == 1 )); then
         log_error "Resume requested but no resume ID provided"
         exit 1
     fi
-    if has_resume_stage "${PROFILE}" "${RESUME_ID}" "stage3"; then
-        resume_phase="stage3"
-    elif has_resume_stage "${PROFILE}" "${RESUME_ID}" "stage3-init"; then
-        resume_phase="stage3-init"
-    elif has_resume_stage "${PROFILE}" "${RESUME_ID}" "stage1"; then
-        resume_phase="stage1"
-    elif has_resume_stage "${PROFILE}" "${RESUME_ID}" "seed-ready"; then
-        resume_phase="seed-ready"
-    elif has_resume_stage "${PROFILE}" "${RESUME_ID}" "seed-update"; then
-        resume_phase="seed-update"
-    else
+    if ! resume_phase="$(resolve_resume_stage "${PROFILE}" \
+        "${RESUME_ID}" "stage3" "stage3-init" "stage1" \
+        "seed-ready" "seed-update")"; then
         log_error "No resume snapshot found for ${PROFILE} (${RESUME_ID})"
         exit 1
     fi

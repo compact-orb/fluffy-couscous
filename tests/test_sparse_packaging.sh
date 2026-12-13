@@ -23,6 +23,7 @@ EXPECTED_REMOTE=":s3:${S3_BUCKET_NAME}/resumes"
 
 TAR_LOG="${TMP_DIR}/tar.log"
 RCLONE_LOG="${TMP_DIR}/rclone.log"
+FILES_FROM_LOG="${TMP_DIR}/files-from.log"
 
 import_signing_key() { :; }
 fstrim() { :; }
@@ -45,6 +46,13 @@ tar() {
 s3_rclone() {
     local IFS=' '
     printf '%s\n' "$*" >> "${RCLONE_LOG}"
+    local prev="" arg
+    for arg in "${@}"; do
+        if [[ "${prev}" == "--files-from-raw" ]]; then
+            cat "${arg}" >> "${FILES_FROM_LOG}"
+        fi
+        prev="${arg}"
+    done
     if [[ "${1}" == "lsf" ]]; then
         printf '%s\n' "${EXPECTED_NAME}"
     fi
@@ -77,6 +85,7 @@ assert_log_has() {
 TARGET_ROOT="${TMP_DIR}/stage"
 mkdir --parents "${TARGET_ROOT}"
 : > "${RCLONE_LOG}"
+: > "${FILES_FROM_LOG}"
 TMPDIR="${TMP_DIR}" publish_resume_stage "${TARGET_ROOT}" "${PROFILE}" \
     "${RESUME_ID}" "${STAGE_TYPE}"
 
@@ -89,16 +98,16 @@ assert_log_has "${TAR_LOG}" \
 assert_eq "$(tail --lines=1 "${TAR_LOG}")" "btrfs.img" \
     "tar must archive btrfs.img"
 
-upload_img="$(sed --quiet '1p' "${RCLONE_LOG}")"
-upload_sig="$(sed --quiet '2p' "${RCLONE_LOG}")"
-if [[ "${upload_img}" != *"/${EXPECTED_NAME} ${EXPECTED_REMOTE}" ]]; then
-    printf 'FAIL: unexpected image upload: %s\n' "${upload_img}" >&2
+upload_call="$(sed --quiet '1p' "${RCLONE_LOG}")"
+if [[ "${upload_call}" != *"--files-from-raw"* \
+    || "${upload_call}" != *"${EXPECTED_REMOTE}" ]]; then
+    printf 'FAIL: unexpected batched upload: %s\n' "${upload_call}" >&2
     exit 1
 fi
-if [[ "${upload_sig}" != *"/${EXPECTED_NAME}.sig ${EXPECTED_REMOTE}" ]]; then
-    printf 'FAIL: unexpected sig upload: %s\n' "${upload_sig}" >&2
-    exit 1
-fi
+assert_eq "$(sed --quiet '1p' "${FILES_FROM_LOG}")" "${EXPECTED_NAME}" \
+    "batched upload must include .img.tar.zst"
+assert_eq "$(sed --quiet '2p' "${FILES_FROM_LOG}")" "${EXPECTED_NAME}.sig" \
+    "batched upload must include .img.tar.zst.sig"
 
 # 2. has_resume_stage queries the exact same .img.tar.zst object
 : > "${RCLONE_LOG}"
@@ -110,12 +119,13 @@ assert_eq "$(sed --quiet '1p' "${RCLONE_LOG}")" \
 # 3. clear_resume_stage deletes the exact same .img.tar.zst and .sig objects
 : > "${RCLONE_LOG}"
 clear_resume_stage "${PROFILE}" "${RESUME_ID}" "${STAGE_TYPE}"
-assert_eq "$(sed --quiet '1p' "${RCLONE_LOG}")" \
-    "delete ${EXPECTED_REMOTE}/${EXPECTED_NAME}" \
-    "clear_resume_stage must delete .img.tar.zst"
-assert_eq "$(sed --quiet '2p' "${RCLONE_LOG}")" \
-    "delete ${EXPECTED_REMOTE}/${EXPECTED_NAME}.sig" \
-    "clear_resume_stage must delete .img.tar.zst.sig"
+delete_call="$(sed --quiet '1p' "${RCLONE_LOG}")"
+if [[ "${delete_call}" != *"delete"* \
+    || "${delete_call}" != *"--include ${EXPECTED_NAME} "* \
+    || "${delete_call}" != *"--include ${EXPECTED_NAME}.sig "* ]]; then
+    printf 'FAIL: unexpected batched delete: %s\n' "${delete_call}" >&2
+    exit 1
+fi
 
 # 4. package_sparse_image handles PS4 linux.img path cleanly
 PS4_RAW_DIR="${TMP_DIR}/ps4/raw"

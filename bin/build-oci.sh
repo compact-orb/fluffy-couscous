@@ -213,8 +213,7 @@ log_info "Packaged ${image_file} (${archive_size}) in ${package_elapsed}s"
 image_sig_file="${image_file}.sig"
 sign_file "${image_file}" "${image_sig_file}"
 
-upload_to_storageto "${image_file}"
-upload_to_storageto "${image_sig_file}"
+upload_to_storageto "${image_file}" "${image_sig_file}"
 
 force_remove "${image_file}"
 force_remove "${image_sig_file}"

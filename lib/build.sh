@@ -315,9 +315,9 @@ fetch_seed_stage() {
     local seed_tarball="${download_dir}/$(basename "${seed_path}")"
 
     log_info "Downloading to ${seed_tarball} and ${seed_tarball}.asc"
-    aria2c --file-allocation="none" --force-sequential \
+    aria2c --dir="${download_dir}" --file-allocation="none" \
         --max-concurrent-downloads="4" --max-connection-per-server="4" \
-        --max-tries="3" --dir="${download_dir}" --quiet \
+        --max-tries="3" --quiet \
         "${latest_autobuild_path}" "${latest_autobuild_path}.asc"
 
     verify_file "${seed_tarball}.asc" "${seed_tarball}"
@@ -363,6 +363,67 @@ package_sparse_image() {
         "${source_name}"
 }
 
+list_resume_objects() {
+    local resume_id="${1}"
+
+    s3_rclone lsf --files-only --include "*-resume-${resume_id}.img.tar.zst" \
+        ":s3:${S3_BUCKET_NAME}/resumes/" 2> /dev/null | \
+        tr --delete '\r' || true
+}
+
+resolve_resume_stage() {
+    local profile="${1}"
+    local resume_id="${2}"
+    shift 2
+
+    local repo repo_profile
+    IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
+    local profile_slug="${repo_profile//\//-}"
+
+    local -A existing=()
+    local filename
+    while IFS= read -r filename; do
+        if [[ -n "${filename}" ]]; then
+            existing["${filename}"]=1
+        fi
+    done < <(list_resume_objects "${resume_id}")
+
+    local stage_type expected
+    for stage_type in "${@}"; do
+        expected="${stage_type}-${profile_slug}-resume-${resume_id}.img.tar.zst"
+        if [[ -v existing["${expected}"] ]]; then
+            printf '%s\n' "${stage_type}"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+list_resumable_profiles() {
+    local resume_id="${1}"
+    local stage_type="${2:-stage3}"
+    shift 2 2> /dev/null || shift 1
+
+    local -A existing=()
+    local filename
+    while IFS= read -r filename; do
+        if [[ -n "${filename}" ]]; then
+            existing["${filename}"]=1
+        fi
+    done < <(list_resume_objects "${resume_id}")
+
+    local profile repo repo_profile profile_slug expected
+    for profile in "${@}"; do
+        IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
+        profile_slug="${repo_profile//\//-}"
+        expected="${stage_type}-${profile_slug}-resume-${resume_id}.img.tar.zst"
+        if [[ -v existing["${expected}"] ]]; then
+            printf '%s\n' "${profile}"
+        fi
+    done
+}
+
 # === Stage Uploading ===
 
 publish_stage_archive() {
@@ -404,13 +465,9 @@ publish_stage_archive() {
         "."
     sign_file "${stage_file}" "${sig_file}"
 
-    log_info "Uploading stage archive ${stage_file}"
-    s3_rclone copy "${stage_file}" \
-        ":s3:${S3_BUCKET_NAME}"
-
-    log_info "Uploading stage archive signature ${sig_file}"
-    s3_rclone copy "${sig_file}" \
-        ":s3:${S3_BUCKET_NAME}"
+    log_info "Uploading stage archive ${stage_file} and signature ${sig_file}"
+    s3_rclone_copy_files "${archive_dir}" ":s3:${S3_BUCKET_NAME}" \
+        "${stage_filename}" "${sig_filename}"
 
     force_remove "${stage_file}"
     force_remove "${sig_file}"
@@ -454,18 +511,11 @@ publish_resume_stage() {
         return 1
     fi
 
-    log_info "Uploading resume filesystem image ${image_file}"
-    if ! s3_rclone copy "${image_file}" \
-        ":s3:${S3_BUCKET_NAME}/resumes"; then
-        force_remove "${image_file}"
-        force_remove "${sig_file}"
-        force_remove "${archive_dir}"
-        return 1
-    fi
-
-    log_info "Uploading resume image signature ${sig_file}"
-    if ! s3_rclone copy "${sig_file}" \
-        ":s3:${S3_BUCKET_NAME}/resumes"; then
+    log_info \
+        "Uploading resume image ${image_file} and signature ${sig_file}"
+    if ! s3_rclone_copy_files "${archive_dir}" \
+        ":s3:${S3_BUCKET_NAME}/resumes" \
+        "${image_filename}" "${sig_filename}"; then
         force_remove "${image_file}"
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
@@ -502,22 +552,25 @@ clear_resume_stage() {
     local resume_id="${2}"
     shift 2
 
+    if (( $# == 0 )); then
+        return 0
+    fi
+
     local repo repo_profile
     IFS=" " read -r repo repo_profile < <(parse_profile "${profile}")
 
+    local -a target_files=()
     local stage_type stage_prefix image_filename
     for stage_type in "${@}"; do
-        log_info "Removing ${stage_type} snapshot for ${profile}" \
-            "(${resume_id})"
+        log_info \
+            "Removing ${stage_type} snapshot for ${profile} (${resume_id})"
         stage_prefix="${stage_type}-${repo_profile//\//-}"
         image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst"
-
-        s3_rclone delete ":s3:${S3_BUCKET_NAME}/resumes/${image_filename}" \
-            > /dev/null 2>&1 || true
-        s3_rclone delete \
-            ":s3:${S3_BUCKET_NAME}/resumes/${image_filename}.sig" \
-            > /dev/null 2>&1 || true
+        target_files+=("${image_filename}" "${image_filename}.sig")
     done
+
+    s3_rclone_delete_files ":s3:${S3_BUCKET_NAME}/resumes/" \
+        "${target_files[@]}" > /dev/null 2>&1 || true
 }
 
 # === Binary Package Caching Mount ===
