@@ -158,8 +158,10 @@ unmount_binary_packages
 
 # === Systemd, Bootloader, and Provisioning ===
 
-export IMAGE_USER IMAGE_SSH_PUBLIC_KEY
-chroot_run "${TARGET_ROOT}" '
+chroot_run \
+    --env "IMAGE_SSH_PUBLIC_KEY=${IMAGE_SSH_PUBLIC_KEY}" \
+    --env "IMAGE_USER=${IMAGE_USER}" \
+    "${TARGET_ROOT}" '
     systemctl preset-all
     bootctl --no-variables install
     ansible-pull --url="'"${ANSIBLE_PULL_URL}"'"

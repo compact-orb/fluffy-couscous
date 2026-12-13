@@ -277,17 +277,21 @@ remove_directory "${REPO_STAGING_DIR}"
 # variables from inside chroot), run Ansible pull for post-install setup,
 # lock root account, and create unprivileged admin user in wheel group.
 
-export USERNAME PASSWORD
 chroot_run "${INSTALL_MOUNT_DIR}" '
     systemd-machine-id-setup
     systemctl preset-all
     bootctl --no-variables install
     ansible-pull --url="'"${ANSIBLE_PULL_URL}"'"
-    passwd --lock "root"
-    useradd --create-home --user-group --groups wheel \
-        --shell /bin/bash "${USERNAME}"
-    printf "%s\n" "${PASSWORD}" | passwd --stdin "${USERNAME}"
     '
+
+chroot_run \
+    --env "USERNAME=${USERNAME}" \
+    "${INSTALL_MOUNT_DIR}" '
+    passwd --lock "root" < /dev/null
+    useradd --create-home --groups wheel --shell /bin/bash \
+        --user-group "${USERNAME}" < /dev/null
+    passwd --stdin "${USERNAME}"
+    ' < <(printf '%s\n' "${PASSWORD}")
 unset USERNAME PASSWORD
 
 # === Clean Up ===

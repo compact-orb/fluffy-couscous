@@ -12,6 +12,7 @@ required_commands+=(
     "cp"
     "cryptsetup"
     "dirname"
+    "env"
     "find"
     "git"
     "gpg"
@@ -1301,7 +1302,49 @@ kill_chroot_processes() {
     return "${exit_code}"
 }
 
+readonly _CHROOT_DEFAULT_PATH=\
+"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+_validate_chroot_env_entry() {
+    local entry="${1}"
+    if [[ ! "${entry}" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+        log_error "Invalid chroot --env argument: ${entry}"
+        return 1
+    fi
+}
+
 chroot_run() {
+    local -a extra_env=()
+    while (( $# > 0 )); do
+        case "${1}" in
+            --env)
+                if (( $# < 2 )); then
+                    log_error "chroot_run: --env requires a KEY=VALUE argument"
+                    return 1
+                fi
+                _validate_chroot_env_entry "${2}" || return 1
+                extra_env+=("${2}")
+                shift 2
+                ;;
+            --)
+                shift
+                break
+                ;;
+            --*)
+                log_error "chroot_run: unknown option: ${1}"
+                return 1
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
+    if (( $# < 2 )); then
+        log_error "chroot_run: requires target_root and command arguments"
+        return 1
+    fi
+
     local target_root="${1}"
     log_info "Running command in chroot for ${target_root}"
 
@@ -1310,8 +1353,14 @@ chroot_run() {
     if [[ ( -v CHROOT_TIMEOUT && -n "${CHROOT_TIMEOUT}" ) || \
         -d "${target_root}/.criu" ]]; then
         if declare -F chroot_run_criu > /dev/null; then
+            local -a criu_cmd=(chroot_run_criu)
+            local entry
+            for entry in "${extra_env[@]}"; do
+                criu_cmd+=(--env "${entry}")
+            done
+            criu_cmd+=("${target_root}" "${*}")
             local exit_code="0"
-            chroot_run_criu "${target_root}" "${*}" || exit_code="${?}"
+            "${criu_cmd[@]}" || exit_code="${?}"
             return "${exit_code}"
         else
             log_error "CRIU checkpoint/timeout requires lib/build.sh" \
@@ -1322,8 +1371,21 @@ chroot_run() {
 
     mount_chroot_filesystems "${target_root}"
 
+    local -a chroot_env=(
+        "HOME=/root"
+        "PATH=${_CHROOT_DEFAULT_PATH}"
+        "TERM=${TERM:-dumb}"
+    )
+    if (( ${#extra_env[@]} > 0 )); then
+        chroot_env+=("${extra_env[@]}")
+    fi
+
+    local chroot_bin
+    chroot_bin="$(type -P chroot)" || chroot_bin="chroot"
+
     local exit_code="0"
-    chroot "${target_root}" /bin/bash --login -e \
+    env --ignore-environment "${chroot_env[@]}" \
+        "${chroot_bin}" "${target_root}" /bin/bash --login -e \
         -c "${*}" || exit_code="${?}"
 
     kill_chroot_processes "${target_root}"
