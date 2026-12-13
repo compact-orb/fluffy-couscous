@@ -14,6 +14,7 @@ GPG_DAEMONS = frozenset({"gpg-agent", "scdaemon", "dirmngr"})
 UNSAFE_BINARIES = frozenset({"gpg", "gpgsm", "wget", "curl", "aria2c"})
 SHELL_BINARIES = frozenset({"bash", "sh"})
 UNSAFE_EBUILD_PHASES = (
+    "fetch",
     "pretend",
     "setup",
     "qmerge",
@@ -24,6 +25,7 @@ UNSAFE_EBUILD_PHASES = (
 )
 BASE_UNSAFE_FD_SUBSTRINGS = (
     "/var/cache/binpkgs",
+    "/var/cache/distfiles",
     "/build/binpkgs/",
 )
 
