@@ -687,6 +687,7 @@ managed_cleanup_all() {
     done
     managed_cryptsetup_close_all
     managed_losetup_detach_all
+    cleanup_ephemeral_gnupghome
     exit "${exit_code}"
 }
 trap managed_cleanup_all "EXIT"
@@ -876,10 +877,40 @@ unmount_repos() {
 
 # === GPG and Security ===
 
+_ephemeral_gnupghome=""
+
+ensure_ephemeral_gnupghome() {
+    if [[ -n "${_ephemeral_gnupghome}" && -d "${_ephemeral_gnupghome}" ]]; then
+        export GNUPGHOME="${_ephemeral_gnupghome}"
+        return 0
+    fi
+
+    if [[ -d "/run" && -w "/run" ]]; then
+        _ephemeral_gnupghome="$(mktemp --directory --tmpdir="/run" \
+            "fluffy-gnupg.XXXXXX")"
+    else
+        _ephemeral_gnupghome="$(mktemp --directory --tmpdir \
+            "fluffy-gnupg.XXXXXX")"
+    fi
+    chmod 0700 "${_ephemeral_gnupghome}"
+    export GNUPGHOME="${_ephemeral_gnupghome}"
+}
+
+cleanup_ephemeral_gnupghome() {
+    if [[ -n "${_ephemeral_gnupghome:-}" ]]; then
+        gpgconf --homedir "${_ephemeral_gnupghome}" --kill all \
+            2> /dev/null || true
+        force_remove "${_ephemeral_gnupghome}"
+        _ephemeral_gnupghome=""
+    fi
+}
+
 import_bundled_keys() {
     if [[ -v _BUNDLED_KEYS_IMPORTED ]]; then
         return
     fi
+
+    ensure_ephemeral_gnupghome
 
     local key_file
     for key_file in "${WORK_DIR}"/keys/*.asc; do
