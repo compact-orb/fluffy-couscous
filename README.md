@@ -27,7 +27,7 @@ Catalyst:
   Infrastructure (OCI) custom QCOW2 disk image (`.qcow2`) with UEFI direct
   `systemd-boot`.
 - **PlayStation 4 Image (`bin/build-ps4.sh`)**: Builds a compressed Btrfs raw
-  disk image (`linux.img.zst`) for PlayStation 4 / PS4 Pro with
+  disk image (`linux.img.tar.zst`) for PlayStation 4 / PS4 Pro with
   `thebe-initramfs`.
 - **System Installer (`bin/install.sh`)**: Installs Gentoo onto target storage
   using binary packages, with automatic GPT partitioning (DPS), LUKS2
@@ -238,8 +238,8 @@ disabled.
 
 ## PlayStation 4 / PS4 Pro
 
-`bin/build-ps4.sh` builds a 10 GiB unpartitioned Btrfs disk image compressed as
-`linux.img.zst`, intended for the
+`bin/build-ps4.sh` builds a 10 GiB unpartitioned Btrfs disk image packaged as
+`linux.img.tar.zst`, intended for the
 [`rmuxnet/linux`](https://gitlab.com/rmuxnet/linux) kernel and
 [`thebe-initramfs`](https://gitlab.com/gaycorp/thebe-initramfs). For payload
 setup and boot file paths, see the
@@ -249,10 +249,11 @@ setup and boot file paths, see the
 
 1. Copy `bzImage` and the latest `thebe-initramfs` (`initramfs.cpio.gz`) to the
    PS4 boot directory.
-2. Decompress the disk image on your PC:
+2. Extract the sparse disk image on your PC:
 
    ```bash
-   zstd --decompress "linux.img.zst"
+   tar --extract --file="linux.img.tar.zst" --sparse \
+     --use-compress-program="zstd"
    ```
 
 3. Copy the 10 GiB `linux.img` to the PS4 (bypassing `install-linux-int.sh`):

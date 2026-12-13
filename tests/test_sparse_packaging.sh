@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+set -euo pipefail
+IFS=$'\n\t'
+
+REPO_ROOT="$(realpath "$(dirname "${BASH_SOURCE[0]}")/..")"
+TMP_DIR="$(mktemp --directory)"
+cleanup() {
+    if [[ -d "${TMP_DIR}" ]]; then
+        rm --force --recursive "${TMP_DIR}" 2> /dev/null || true
+    fi
+}
+trap cleanup EXIT
+
+required_commands=()
+source "${REPO_ROOT}/lib/common.sh"
+source "${REPO_ROOT}/lib/build.sh"
+
+PROFILE="automatic-journey:amd64/x86-64-v3/gnome"
+RESUME_ID="424242"
+STAGE_TYPE="stage3"
+EXPECTED_NAME="stage3-amd64-x86-64-v3-gnome-resume-${RESUME_ID}.img.tar.zst"
+EXPECTED_REMOTE=":s3:${S3_BUCKET_NAME}/resumes"
+
+TAR_LOG="${TMP_DIR}/tar.log"
+RCLONE_LOG="${TMP_DIR}/rclone.log"
+
+import_signing_key() { :; }
+fstrim() { :; }
+btrfs() { :; }
+sync() { :; }
+mount() { :; }
+sign_file() {
+    printf 'fake-sig' > "${2}"
+}
+tar() {
+    local arg out=""
+    printf '%s\n' "${@}" > "${TAR_LOG}"
+    for arg in "${@}"; do
+        case "${arg}" in
+            --file=*) out="${arg#--file=}" ;;
+        esac
+    done
+    printf 'fake-tar' > "${out}"
+}
+s3_rclone() {
+    local IFS=' '
+    printf '%s\n' "$*" >> "${RCLONE_LOG}"
+    if [[ "${1}" == "lsf" ]]; then
+        printf '%s\n' "${EXPECTED_NAME}"
+    fi
+}
+
+assert_eq() {
+    local actual="${1}"
+    local expected="${2}"
+    local msg="${3}"
+    if [[ "${actual}" != "${expected}" ]]; then
+        printf 'FAIL: %s\n  expected: %s\n  actual:   %s\n' \
+            "${msg}" "${expected}" "${actual}" >&2
+        exit 1
+    fi
+}
+
+assert_log_has() {
+    local file="${1}"
+    local needle="${2}"
+    local msg="${3}"
+    if ! grep --fixed-strings --line-regexp --quiet -- \
+        "${needle}" "${file}"; then
+        printf 'FAIL: %s (missing: %s)\n' "${msg}" "${needle}" >&2
+        cat "${file}" >&2
+        exit 1
+    fi
+}
+
+# 1. publish_resume_stage uses sparse tar + fast zstd and .img.tar.zst name
+TARGET_ROOT="${TMP_DIR}/stage"
+mkdir --parents "${TARGET_ROOT}"
+: > "${RCLONE_LOG}"
+TMPDIR="${TMP_DIR}" publish_resume_stage "${TARGET_ROOT}" "${PROFILE}" \
+    "${RESUME_ID}" "${STAGE_TYPE}"
+
+assert_log_has "${TAR_LOG}" "--create" "tar must use --create"
+assert_log_has "${TAR_LOG}" "--directory=/" "tar must use --directory=/"
+assert_log_has "${TAR_LOG}" "--sparse" "tar must use --sparse"
+assert_log_has "${TAR_LOG}" \
+    "--use-compress-program=zstd --fast=1 --threads=0" \
+    "tar must use fast multi-threaded zstd"
+assert_eq "$(tail --lines=1 "${TAR_LOG}")" "btrfs.img" \
+    "tar must archive btrfs.img"
+
+upload_img="$(sed --quiet '1p' "${RCLONE_LOG}")"
+upload_sig="$(sed --quiet '2p' "${RCLONE_LOG}")"
+if [[ "${upload_img}" != *"/${EXPECTED_NAME} ${EXPECTED_REMOTE}" ]]; then
+    printf 'FAIL: unexpected image upload: %s\n' "${upload_img}" >&2
+    exit 1
+fi
+if [[ "${upload_sig}" != *"/${EXPECTED_NAME}.sig ${EXPECTED_REMOTE}" ]]; then
+    printf 'FAIL: unexpected sig upload: %s\n' "${upload_sig}" >&2
+    exit 1
+fi
+
+# 2. has_resume_stage queries the exact same .img.tar.zst object
+: > "${RCLONE_LOG}"
+has_resume_stage "${PROFILE}" "${RESUME_ID}" "${STAGE_TYPE}"
+assert_eq "$(sed --quiet '1p' "${RCLONE_LOG}")" \
+    "lsf ${EXPECTED_REMOTE}/${EXPECTED_NAME}" \
+    "has_resume_stage must query .img.tar.zst"
+
+# 3. clear_resume_stage deletes the exact same .img.tar.zst and .sig objects
+: > "${RCLONE_LOG}"
+clear_resume_stage "${PROFILE}" "${RESUME_ID}" "${STAGE_TYPE}"
+assert_eq "$(sed --quiet '1p' "${RCLONE_LOG}")" \
+    "delete ${EXPECTED_REMOTE}/${EXPECTED_NAME}" \
+    "clear_resume_stage must delete .img.tar.zst"
+assert_eq "$(sed --quiet '2p' "${RCLONE_LOG}")" \
+    "delete ${EXPECTED_REMOTE}/${EXPECTED_NAME}.sig" \
+    "clear_resume_stage must delete .img.tar.zst.sig"
+
+# 4. package_sparse_image handles PS4 linux.img path cleanly
+PS4_RAW_DIR="${TMP_DIR}/ps4/raw"
+mkdir --parents "${PS4_RAW_DIR}"
+package_sparse_image "${PS4_RAW_DIR}/linux.img" \
+    "${TMP_DIR}/ps4/linux.img.tar.zst"
+assert_log_has "${TAR_LOG}" "--directory=${PS4_RAW_DIR}" \
+    "package_sparse_image must set --directory to image parent"
+assert_log_has "${TAR_LOG}" "--file=${TMP_DIR}/ps4/linux.img.tar.zst" \
+    "package_sparse_image must set --file to output archive"
+assert_log_has "${TAR_LOG}" "--sparse" \
+    "package_sparse_image must pass --sparse"
+assert_log_has "${TAR_LOG}" \
+    "--use-compress-program=zstd --fast=1 --threads=0" \
+    "package_sparse_image must pass fast zstd"
+assert_eq "$(tail --lines=1 "${TAR_LOG}")" "linux.img" \
+    "package_sparse_image must archive basename linux.img"
+
+printf 'ALL SPARSE PACKAGING TESTS PASSED\n'

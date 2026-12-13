@@ -45,7 +45,7 @@ readonly PS4_DIR="${BUILD_DIR}/ps4"
 readonly RAW_DIR="${PS4_DIR}/raw"
 readonly RAW_IMAGE="${RAW_DIR}/linux.img"
 readonly TARGET_ROOT="${BUILD_DIR}/target"
-readonly OUTPUT_FILE="${RAW_IMAGE}.zst"
+readonly OUTPUT_FILE="${PS4_DIR}/linux.img.tar.zst"
 readonly OUTPUT_SIG_FILE="${OUTPUT_FILE}.sig"
 
 # === Create Raw Btrfs Disk Image ===
@@ -179,7 +179,7 @@ log_info "Raw disk image allocated size before packaging: ${raw_allocated_size}"
 
 log_info "Compressing raw disk image into ${OUTPUT_FILE}"
 package_start="$(date +%s)"
-zstd -9 --long --threads=0 "${RAW_IMAGE}"
+package_sparse_image "${RAW_IMAGE}" "${OUTPUT_FILE}"
 package_elapsed="$(( $(date +%s) - package_start ))"
 archive_size="$(du --human-readable "${OUTPUT_FILE}" | awk '{print $1}')"
 log_info "Packaged ${OUTPUT_FILE} (${archive_size}) in ${package_elapsed}s"

@@ -27,6 +27,7 @@ class TestPublishResumeStage(unittest.TestCase):
         self.target_root.mkdir()
         self.resume_stage_file = self.tmp / "runner-temp" / "resume-stage"
         self.call_log = self.tmp / "calls.log"
+        self.tar_log = self.tmp / "tar.log"
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -45,6 +46,7 @@ source "{REPO_ROOT}/lib/common.sh"
 source "{REPO_ROOT}/lib/build.sh"
 
 CALL_LOG="{self.call_log}"
+TAR_LOG="{self.tar_log}"
 FAIL_ON_CALL="{fail_on_call}"
 RCLONE_CALLS=0
 
@@ -53,15 +55,13 @@ fstrim() {{ :; }}
 btrfs() {{ :; }}
 sync() {{ :; }}
 mount() {{ :; }}
-zstd() {{
+tar() {{
+    printf '%s\\n' "$@" >> "${{TAR_LOG}}"
     local out=""
-    while (( $# > 0 )); do
-        if [[ "$1" == "-o" ]]; then
-            out="$2"
-            shift 2
-        else
-            shift
-        fi
+    for arg in "$@"; do
+        case "${{arg}}" in
+            --file=*) out="${{arg#--file=}}" ;;
+        esac
     done
     printf 'fake-image' > "${{out}}"
 }}
@@ -115,8 +115,16 @@ s3_rclone() {{
         )
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(calls), 2)
-        self.assertIn(".img.zst ", calls[0])
-        self.assertIn(".img.zst.sig ", calls[1])
+        self.assertIn(".img.tar.zst ", calls[0])
+        self.assertIn(".img.tar.zst.sig ", calls[1])
+        tar_args = self.tar_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("--create", tar_args)
+        self.assertIn("--directory=/", tar_args)
+        self.assertIn("--sparse", tar_args)
+        self.assertIn(
+            "--use-compress-program=zstd --fast=1 --threads=0", tar_args
+        )
+        self.assertEqual(tar_args[-1], "btrfs.img")
 
     def test_does_not_write_file_when_image_upload_fails(self) -> None:
         result = self._run_publish_resume_stage(
@@ -233,6 +241,50 @@ class TestResumableWorkflowStructure(unittest.TestCase):
             re.findall(r"^\s+shell:\s*bash$", text, flags=re.MULTILINE)
         )
         self.assertEqual(run_steps, shell_steps)
+
+    def test_composite_action_restores_sparse_tar_resume_image(self) -> None:
+        text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        self.assertIn(".img.tar.zst", text)
+        self.assertNotIn(".img.zst", text)
+        self.assertIn('sudo tar --directory="/" --extract', text)
+        self.assertIn("--sparse", text)
+        self.assertIn('--use-compress-program="zstd"', text)
+        self.assertNotIn("zstd --decompress", text)
+
+
+class TestSparseImagePackaging(unittest.TestCase):
+    def test_publish_resume_stage_uses_sparse_tar_not_raw_zstd(self) -> None:
+        text = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        match = re.search(
+            r"^publish_resume_stage\(\) \{.*?^\}",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        body = match.group(0)
+        self.assertIn('package_sparse_image /btrfs.img "${image_file}"', body)
+        self.assertNotRegex(body, r"\bzstd\b")
+        self.assertNotIn(".img.zst", text)
+
+    def test_build_ps4_uses_sparse_tar_not_raw_zstd(self) -> None:
+        text = (REPO_ROOT / "bin" / "build-ps4.sh").read_text(encoding="utf-8")
+        self.assertIn('OUTPUT_FILE="${PS4_DIR}/linux.img.tar.zst"', text)
+        self.assertIn(
+            'package_sparse_image "${RAW_IMAGE}" "${OUTPUT_FILE}"', text
+        )
+        self.assertNotRegex(text, re.compile(r"^\s*zstd\b", re.MULTILINE))
+        self.assertNotIn("${RAW_IMAGE}.zst", text)
+
+    def test_readme_matches_ps4_artifact_and_sparse_tar_extraction(
+        self,
+    ) -> None:
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("linux.img.tar.zst", readme)
+        self.assertNotIn("linux.img.zst", readme)
+        self.assertIn(
+            'tar --extract --file="linux.img.tar.zst" --sparse', readme
+        )
+        self.assertIn('--use-compress-program="zstd"', readme)
 
 
 if __name__ == "__main__":

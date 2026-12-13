@@ -132,7 +132,7 @@ runs:
 
         repo_profile="${TARGET_PROFILE#*:}"
         stage_prefix="${RESUME_STAGE}-${repo_profile//\//-}"
-        image_filename="${stage_prefix}-resume-${{ github.run_id }}.img.zst"
+        image_filename="${stage_prefix}-resume-${{ github.run_id }}.img.tar.zst"
         sig_filename="${image_filename}.sig"
 
         mkdir --parents /tmp/resume
@@ -144,8 +144,9 @@ runs:
         verify_file "/tmp/resume/${sig_filename}" \
           "/tmp/resume/${image_filename}"
 
-        sudo zstd --decompress --force --sparse \
-          "/tmp/resume/${image_filename}" -o /btrfs.img
+        sudo tar --directory="/" --extract \
+          --file="/tmp/resume/${image_filename}" --sparse \
+          --use-compress-program="zstd"
         rm --force --recursive /tmp/resume
 
         sudo mkdir --parents /mnt/btrfs
