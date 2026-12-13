@@ -200,8 +200,10 @@ chmod 0600 "${INSTALLER_TARGET_DIR}/.env"
 # (placed on the ESP image) and ephemeral files/caches.
 log_info "Creating SquashFS image"
 create_directory "${ISO_DIR}/LiveOS"
-mksquashfs "${STAGE_DIR}" "${ISO_DIR}/LiveOS/squashfs.img" \
-    -Xcompression-level "19" -b "1M" -comp "zstd" -noappend \
+squashfs_img="${ISO_DIR}/LiveOS/squashfs.img"
+squashfs_start="$(date +%s)"
+mksquashfs "${STAGE_DIR}" "${squashfs_img}" \
+    -Xcompression-level "9" -b "1M" -comp "zstd" -noappend \
     -wildcards \
     -e "boot/*" \
     -e "etc/dracut.conf.d" \
@@ -212,6 +214,11 @@ mksquashfs "${STAGE_DIR}" "${ISO_DIR}/LiveOS/squashfs.img" \
     -e "var/lib/systemd/catalog/database" \
     -e "var/log/*" \
     -e "var/tmp/*"
+squashfs_elapsed="$(( $(date +%s) - squashfs_start ))"
+squashfs_size="$(du --human-readable "${squashfs_img}" | awk '{print $1}')"
+log_info \
+    "Created ${squashfs_img} (${squashfs_size}) in ${squashfs_elapsed}s"
+unset squashfs_img squashfs_start squashfs_elapsed squashfs_size
 
 # === Build ISO Image ===
 
