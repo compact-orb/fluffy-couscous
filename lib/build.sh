@@ -430,17 +430,36 @@ publish_resume_stage() {
     mount --options "remount,ro" /mnt/btrfs 2> /dev/null || true
 
     log_info "Creating resume filesystem image ${image_file}"
-    zstd --sparse --force --threads=0 /btrfs.img -o "${image_file}"
-
-    sign_file "${image_file}" "${sig_file}"
+    if ! zstd --force --sparse --threads=0 /btrfs.img -o "${image_file}" \
+        || ! sign_file "${image_file}" "${sig_file}"; then
+        force_remove "${image_file}"
+        force_remove "${sig_file}"
+        force_remove "${archive_dir}"
+        return 1
+    fi
 
     log_info "Uploading resume filesystem image ${image_file}"
-    s3_rclone copy "${image_file}" \
-        ":s3:${S3_BUCKET_NAME}/resumes"
+    if ! s3_rclone copy "${image_file}" \
+        ":s3:${S3_BUCKET_NAME}/resumes"; then
+        force_remove "${image_file}"
+        force_remove "${sig_file}"
+        force_remove "${archive_dir}"
+        return 1
+    fi
 
     log_info "Uploading resume image signature ${sig_file}"
-    s3_rclone copy "${sig_file}" \
-        ":s3:${S3_BUCKET_NAME}/resumes"
+    if ! s3_rclone copy "${sig_file}" \
+        ":s3:${S3_BUCKET_NAME}/resumes"; then
+        force_remove "${image_file}"
+        force_remove "${sig_file}"
+        force_remove "${archive_dir}"
+        return 1
+    fi
+
+    if [[ -n "${RESUME_STAGE_FILE:-}" ]]; then
+        mkdir --parents "$(dirname "${RESUME_STAGE_FILE}")"
+        printf '%s\n' "${stage_type}" > "${RESUME_STAGE_FILE}"
+    fi
 
     force_remove "${image_file}"
     force_remove "${sig_file}"

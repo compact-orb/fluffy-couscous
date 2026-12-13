@@ -225,10 +225,11 @@ for script in bootstrap.sh build.sh update.sh; do
     fi
 done
 
-# 9. Workflow passes --skip-binhost-fix by default
+# 9. Composite action passes --skip-binhost-fix by default
 if ! grep --quiet 'args+=(--skip-binhost-fix)' \
-    "${REPO_ROOT}/.github/workflows/_resumable-attempt.yml"; then
-    printf 'FAIL: _resumable-attempt.yml missing --skip-binhost-fix\n' >&2
+    "${REPO_ROOT}/.github/actions/run-resumable-attempt/action.yml"; then
+    printf 'FAIL: %s missing --skip-binhost-fix\n' \
+        'run-resumable-attempt/action.yml' >&2
     exit 1
 fi
 
