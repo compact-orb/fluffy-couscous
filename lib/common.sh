@@ -901,13 +901,13 @@ import_bundled_keys() {
 s3_rclone() {
     local secret_key="${S3_SECRET_ACCESS_KEY:-${S3_RO_SECRET_ACCESS_KEY}}"
 
-    rclone \
-        --s3-access-key-id "${S3_ACCESS_KEY_ID}" \
-        --s3-endpoint "${S3_ENDPOINT}" \
-        --s3-no-check-bucket \
-        --s3-provider "Other" \
-        --s3-region "${S3_REGION}" \
-        --s3-secret-access-key "${secret_key}" \
+    RCLONE_S3_ACCESS_KEY_ID="${S3_ACCESS_KEY_ID}" \
+        RCLONE_S3_ENDPOINT="${S3_ENDPOINT}" \
+        RCLONE_S3_NO_CHECK_BUCKET="true" \
+        RCLONE_S3_PROVIDER="Other" \
+        RCLONE_S3_REGION="${S3_REGION}" \
+        RCLONE_S3_SECRET_ACCESS_KEY="${secret_key}" \
+        rclone \
         --transfers "16" \
         --verbose \
         "${@}"
