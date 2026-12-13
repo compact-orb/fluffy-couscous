@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Unit tests verifying s3_rclone passes credentials via environment."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CANARY_SECRET = "CANARY_S3_SECRET_KEY_MARKER"
+CANARY_RO_SECRET = "CANARY_S3_RO_SECRET_KEY_MARKER"
+
+
+class TestS3RcloneCredentials(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="s3-rclone-test-"))
+        self.mock_bin = self.tmp / "bin"
+        self.mock_bin.mkdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_mock_rclone(self, body: str) -> Path:
+        path = self.mock_bin / "rclone"
+        path.write_text(
+            f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+        return path
+
+    def _base_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        env["TMPDIR"] = str(self.tmp)
+        env["PATH"] = f"{self.mock_bin}:{env.get('PATH', '')}"
+        env.pop("S3_SECRET_ACCESS_KEY", None)
+        env.pop("S3_RO_SECRET_ACCESS_KEY", None)
+        for key in list(env):
+            if key.startswith("RCLONE_S3_"):
+                env.pop(key, None)
+        return env
+
+    def test_secret_absent_from_proc_cmdline_and_present_in_env(self) -> None:
+        pid_file = self.tmp / "rclone.pid"
+        env_file = self.tmp / "rclone.env"
+        args_file = self.tmp / "rclone.args"
+        release_file = self.tmp / "release"
+
+        self._write_mock_rclone(
+            f"""
+printf '%s\\n' "$$" > "{pid_file}"
+printf '%s\\n' "$@" > "{args_file}"
+printf 'RCLONE_S3_ACCESS_KEY_ID=%s\\n' "${{RCLONE_S3_ACCESS_KEY_ID:-}}" \\
+    > "{env_file}"
+printf 'RCLONE_S3_ENDPOINT=%s\\n' "${{RCLONE_S3_ENDPOINT:-}}" >> "{env_file}"
+printf 'RCLONE_S3_NO_CHECK_BUCKET=%s\\n' "${{RCLONE_S3_NO_CHECK_BUCKET:-}}" \\
+    >> "{env_file}"
+printf 'RCLONE_S3_PROVIDER=%s\\n' "${{RCLONE_S3_PROVIDER:-}}" >> "{env_file}"
+printf 'RCLONE_S3_REGION=%s\\n' "${{RCLONE_S3_REGION:-}}" >> "{env_file}"
+printf 'RCLONE_S3_SECRET_ACCESS_KEY=%s\\n' \\
+    "${{RCLONE_S3_SECRET_ACCESS_KEY:-}}" >> "{env_file}"
+while [[ ! -f "{release_file}" ]]; do
+    sleep 0.05
+done
+"""
+        )
+
+        env = self._base_env()
+        env["S3_SECRET_ACCESS_KEY"] = CANARY_SECRET
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+s3_rclone version
+"""
+        proc = subprocess.Popen(
+            ["bash", "-c", script],
+            env=env,
+            stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 5.0
+            while not pid_file.exists() or not pid_file.read_text().strip():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.05)
+
+            stub_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            cmdline_bytes = Path(f"/proc/{stub_pid}/cmdline").read_bytes()
+            cmdline = cmdline_bytes.replace(b"\x00", b" ").decode(
+                "utf-8", errors="replace"
+            )
+            self.assertNotIn(CANARY_SECRET, cmdline)
+            self.assertNotIn("--s3-secret-access-key", cmdline)
+        finally:
+            release_file.write_text("go\n", encoding="utf-8")
+            _, stderr = proc.communicate(timeout=5)
+
+        self.assertEqual(proc.returncode, 0, msg=stderr)
+
+        args = args_file.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(args, ["--transfers", "16", "--verbose", "version"])
+
+        captured = dict(
+            line.split("=", 1)
+            for line in env_file.read_text(encoding="utf-8").splitlines()
+        )
+        self.assertEqual(captured["RCLONE_S3_SECRET_ACCESS_KEY"], CANARY_SECRET)
+        self.assertEqual(captured["RCLONE_S3_NO_CHECK_BUCKET"], "true")
+        self.assertEqual(captured["RCLONE_S3_PROVIDER"], "Other")
+        self.assertTrue(captured["RCLONE_S3_ACCESS_KEY_ID"])
+        self.assertTrue(captured["RCLONE_S3_ENDPOINT"])
+        self.assertTrue(captured["RCLONE_S3_REGION"])
+
+    def test_falls_back_to_ro_secret_and_scopes_env_inline(self) -> None:
+        env_file = self.tmp / "rclone.env"
+        self._write_mock_rclone(
+            f"""
+printf '%s\\n' "${{RCLONE_S3_SECRET_ACCESS_KEY:-}}" > "{env_file}"
+"""
+        )
+
+        env = self._base_env()
+        env["S3_RO_SECRET_ACCESS_KEY"] = CANARY_RO_SECRET
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+s3_rclone version
+if [[ -v RCLONE_S3_SECRET_ACCESS_KEY ]]; then
+    printf 'LEAKED\\n'
+    exit 1
+fi
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr + res.stdout)
+        self.assertEqual(
+            env_file.read_text(encoding="utf-8").strip(), CANARY_RO_SECRET
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

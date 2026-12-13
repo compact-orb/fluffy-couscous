@@ -294,8 +294,15 @@ fetch_seed_stage() {
     local architecture="${2}"
     local name="${3}"
 
+    if [[ ! "${GENTOO_MIRROR_URL:-}" =~ ^https://[^[:space:]/]+[^[:space:]]*$ ]]; then
+        log_error "GENTOO_MIRROR_URL must use https:// (got: ${GENTOO_MIRROR_URL:-<empty>})"
+        return 1
+    fi
+
     validate_path_segment "${architecture}" "seed architecture" || return 1
     validate_path_segment "${name}" "seed name" || return 1
+
+    local mirror_url="${GENTOO_MIRROR_URL%/}"
 
     log_info "Downloading and extracting latest ${name} to ${output_dir}"
 
@@ -303,24 +310,47 @@ fetch_seed_stage() {
 
     create_directory "${output_dir}"
 
-    local autobuild_url="${GENTOO_MIRROR_URL}/releases/${architecture}"
+    local autobuild_url="${mirror_url}/releases/${architecture}"
     autobuild_url+="/autobuilds/latest-${name}.txt"
-    local seed_path
-    seed_path=$(curl --silent "${autobuild_url}" |
-        gpg --decrypt --quiet | awk '!/^#/ && NF {print $1; exit}')
 
-    local latest_autobuild_path="${GENTOO_MIRROR_URL}/releases/${architecture}"
+    local manifest
+    manifest="$(curl --silent --show-error --fail \
+        --proto "=https" --proto-redir "=https" --tlsv1.2 \
+        "${autobuild_url}")" || {
+        log_error "Failed to fetch seed manifest from ${autobuild_url}"
+        return 1
+    }
+
+    local decrypted_manifest
+    decrypted_manifest="$(printf '%s\n' "${manifest}" |
+        gpg --decrypt --quiet)" || {
+        log_error "Failed to verify seed manifest signature from ${autobuild_url}"
+        return 1
+    }
+
+    local seed_path
+    seed_path="$(printf '%s\n' "${decrypted_manifest}" |
+        awk '!/^#/ && NF {print $1; exit}')"
+
+    if [[ -z "${seed_path}" ]] ||
+        [[ ! "${seed_path}" =~ ^[A-Za-z0-9._+-]+(/[A-Za-z0-9._+-]+)*$ ]] ||
+        [[ "/${seed_path}/" == *"/../"* || "/${seed_path}/" == *"/./"* ]]; then
+        log_error "Invalid seed path in manifest: ${seed_path:-<empty>}"
+        return 1
+    fi
+
+    local latest_autobuild_path="${mirror_url}/releases/${architecture}"
     latest_autobuild_path+="/autobuilds/${seed_path}"
 
     local download_dir
     download_dir="$(mktemp --directory)"
 
-    local seed_tarball="${download_dir}/$(basename "${seed_path}")"
+    local seed_tarball="${download_dir}/$(basename -- "${seed_path}")"
 
     log_info "Downloading to ${seed_tarball} and ${seed_tarball}.asc"
-    aria2c --dir="${download_dir}" --file-allocation="none" \
-        --max-concurrent-downloads="4" --max-connection-per-server="4" \
-        --max-tries="3" --quiet \
+    aria2c --check-certificate=true --dir="${download_dir}" \
+        --file-allocation="none" --max-concurrent-downloads="4" \
+        --max-connection-per-server="4" --max-tries="3" --quiet \
         "${latest_autobuild_path}" "${latest_autobuild_path}.asc"
 
     verify_file "${seed_tarball}.asc" "${seed_tarball}"
