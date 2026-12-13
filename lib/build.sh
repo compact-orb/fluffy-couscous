@@ -1102,7 +1102,9 @@ chroot_run_criu() {
     criu_tunables="$(get_criu_glibc_tunables)"
     local tunables_export=""
     if [[ -n "${criu_tunables}" ]]; then
-        tunables_export="export GLIBC_TUNABLES=\"${criu_tunables}\""
+        local quoted_tunables=""
+        printf -v quoted_tunables '%q' "${criu_tunables}"
+        tunables_export="export GLIBC_TUNABLES=${quoted_tunables}"
     fi
 
     local -a ext_dump_args=()
@@ -1183,19 +1185,24 @@ exit \"\${rc}\""
 
         env --ignore-environment "${criu_env[@]}" \
             "${unshare_bin}" --fork --pid setsid \
-            unshare --ipc --mount --uts /bin/bash -c "
+            unshare --ipc --mount --uts /bin/bash -c '
             set -e
+            target_root="${1}"
+            criu_tunables="${2}"
             mount --make-rprivate /
-            mount --rbind '${real_target_root}' '${real_target_root}'
-            cd '${real_target_root}'
+            mount --rbind "${target_root}" "${target_root}"
+            cd "${target_root}"
             pivot_root . .oldroot
             mount --types proc proc /proc
             mount --options newinstance,ptmxmode=0666,mode=0620 \
                 --types devpts devpts /dev/pts
             umount --lazy /.oldroot
-            ${tunables_export}
+            if [[ -n "${criu_tunables}" ]]; then
+                export GLIBC_TUNABLES="${criu_tunables}"
+            fi
             exec /bin/bash /var/tmp/.fluffy-chroot-cmd.sh
-        " < /dev/null > /dev/null 2>&1 &
+        ' _ "${real_target_root}" "${criu_tunables}" \
+            < /dev/null > /dev/null 2>&1 &
         unshare_pid="${!}"
 
         local attempt
