@@ -215,8 +215,10 @@ if [[ "${resume_phase}" != "stage3" && \
 
     if [[ "${resume_phase}" != "stage1" ]]; then
         # --- Toolchain Bootstrapping into /tmp/stage ---
-        copy_file "${WORK_DIR}/bin/build.py" "${SEED_DIR}/tmp/build.py"
-        create_directory "${SEED_STAGE_BIND_DIR}/etc/portage"
+        chroot_install_file "${SEED_DIR}" "${WORK_DIR}/bin/build.py" \
+            "${SEED_DIR}/tmp/build.py" "0755"
+        chroot_create_directory "${SEED_DIR}" \
+            "${SEED_STAGE_BIND_DIR}/etc/portage"
 
         chroot_run "${SEED_DIR}" '
             USE="build" emerge --nodeps --oneshot --root="/tmp/stage" \

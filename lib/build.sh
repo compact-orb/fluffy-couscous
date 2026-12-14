@@ -299,20 +299,24 @@ install_portage_gpg_key() {
     local target_root="${1}"
     log_info "Applying Portage signing key for ${target_root}"
 
+    local portage_gnupg_signing_dir="${target_root}${PORTAGE_GPG_DIR}"
+    local make_conf="${target_root}/etc/portage/make.conf"
+    validate_chroot_path "${target_root}" "${portage_gnupg_signing_dir}" \
+        || return 1
+    if [[ -e "${make_conf}" || -L "${make_conf}" ]]; then
+        validate_chroot_path "${target_root}" "${make_conf}" || return 1
+    fi
+
     import_signing_key
 
-    local portage_gnupg_signing_dir="${target_root}${PORTAGE_GPG_DIR}"
-    if [[ -L "${portage_gnupg_signing_dir}" ]]; then
-        log_error \
-            "Refusing symlink for signing dir: ${portage_gnupg_signing_dir}"
-        return 1
-    fi
-    create_directory "${portage_gnupg_signing_dir}"
-    chmod 0700 "${portage_gnupg_signing_dir}"
+    chroot_create_directory "${target_root}" "${portage_gnupg_signing_dir}" \
+        || return 1
+    chroot_chmod "${target_root}" 0700 "${portage_gnupg_signing_dir}" \
+        || return 1
     if [[ "$(</proc/mounts)" != *" ${portage_gnupg_signing_dir} "* ]]; then
-        managed_mount "_active_signing_key_mounts" \
+        chroot_managed_mount "${target_root}" "_active_signing_key_mounts" \
             --options "mode=0700,size=16m" --types "tmpfs" \
-            "tmpfs" "${portage_gnupg_signing_dir}"
+            "tmpfs" "${portage_gnupg_signing_dir}" || return 1
     fi
 
     local tmp_gnupg=""
@@ -332,37 +336,42 @@ install_portage_gpg_key() {
             continue
         fi
         dst_file="${portage_gnupg_signing_dir}/${keyring_file}"
-        if [[ -L "${dst_file}" ]]; then
+        if ! chroot_install_file "${target_root}" \
+            "${tmp_gnupg}/${keyring_file}" "${dst_file}" "0600"; then
             cleanup_isolated_gnupghome "${tmp_gnupg}"
-            log_error "Refusing symlink in signing dir: ${dst_file}"
             return 1
         fi
-        rm --force -- "${dst_file}"
-        cp -- "${tmp_gnupg}/${keyring_file}" "${dst_file}"
-        chmod 0600 -- "${dst_file}"
     done
 
     if [[ -d "${tmp_gnupg}/private-keys-v1.d" ]]; then
         local dst_priv_dir="${portage_gnupg_signing_dir}/private-keys-v1.d"
-        if [[ -L "${dst_priv_dir}" ]]; then
+        if ! chroot_remove "${target_root}" "${dst_priv_dir}" || \
+            ! chroot_create_directory "${target_root}" "${dst_priv_dir}" || \
+            ! chroot_chmod "${target_root}" 0700 "${dst_priv_dir}"; then
             cleanup_isolated_gnupghome "${tmp_gnupg}"
-            log_error "Refusing symlink in signing dir: ${dst_priv_dir}"
             return 1
         fi
-        rm --force --recursive -- "${dst_priv_dir}"
-        cp --recursive -- "${tmp_gnupg}/private-keys-v1.d" "${dst_priv_dir}"
-        chmod 0700 -- "${dst_priv_dir}"
-        find "${dst_priv_dir}" -type f -exec chmod 0600 {} +
+        local priv_file
+        while IFS= read -r -d '' priv_file; do
+            if ! chroot_install_file "${target_root}" "${priv_file}" \
+                "${dst_priv_dir}/$(basename "${priv_file}")" "0600"; then
+                cleanup_isolated_gnupghome "${tmp_gnupg}"
+                return 1
+            fi
+        done < <(find "${tmp_gnupg}/private-keys-v1.d" -mindepth 1 -maxdepth 1 \
+            -type f -print0)
     fi
 
     cleanup_isolated_gnupghome "${tmp_gnupg}"
 
-    if [[ -f "${target_root}/etc/portage/make.conf" ]] && \
-        ! grep --quiet "BINPKG_GPG_SIGNING_KEY" \
-            "${target_root}/etc/portage/make.conf"; then
-        printf "%s\n" \
-            "BINPKG_GPG_SIGNING_KEY=\"${_signing_key_fingerprint}\"" \
-            >> "${target_root}/etc/portage/make.conf"
+    if [[ -e "${make_conf}" || -L "${make_conf}" ]]; then
+        validate_chroot_path "${target_root}" "${make_conf}" || return 1
+        if [[ -f "${make_conf}" ]] && \
+            ! grep --quiet "BINPKG_GPG_SIGNING_KEY" "${make_conf}"; then
+            chroot_append_file "${target_root}" "${make_conf}" \
+                "BINPKG_GPG_SIGNING_KEY=\"${_signing_key_fingerprint}\"" \
+                || return 1
+        fi
     fi
 }
 
@@ -388,29 +397,39 @@ install_secureboot_keys() {
     log_info "Applying Secure Boot keys for ${target_root}"
 
     local secureboot_dir="${target_root}${PORTAGE_SECUREBOOT_DIR}"
-    create_directory "${secureboot_dir}"
-    chmod 0700 "${secureboot_dir}"
-    if [[ "$(</proc/mounts)" != *" ${secureboot_dir} "* ]]; then
-        managed_mount "_active_signing_key_mounts" \
-            --options "mode=0700,size=16m" --types "tmpfs" \
-            "tmpfs" "${secureboot_dir}"
+    local make_conf="${target_root}/etc/portage/make.conf"
+    validate_chroot_path "${target_root}" "${secureboot_dir}" || return 1
+    if [[ -e "${make_conf}" || -L "${make_conf}" ]]; then
+        validate_chroot_path "${target_root}" "${make_conf}" || return 1
     fi
 
-    create_file "${secureboot_dir}/db.key" "${SECUREBOOT_KEY}"
-    chmod 0600 "${secureboot_dir}/db.key"
+    chroot_create_directory "${target_root}" "${secureboot_dir}" || return 1
+    chroot_chmod "${target_root}" 0700 "${secureboot_dir}" || return 1
+    if [[ "$(</proc/mounts)" != *" ${secureboot_dir} "* ]]; then
+        chroot_managed_mount "${target_root}" "_active_signing_key_mounts" \
+            --options "mode=0700,size=16m" --types "tmpfs" \
+            "tmpfs" "${secureboot_dir}" || return 1
+    fi
 
-    copy_file "${SECUREBOOT_CERT_FILE}" "${secureboot_dir}/db.pem"
-    chmod 0644 "${secureboot_dir}/db.pem"
+    chroot_create_file "${target_root}" "${secureboot_dir}/db.key" \
+        "${SECUREBOOT_KEY}" "0600" || return 1
 
-    if [[ -f "${target_root}/etc/portage/make.conf" ]] && \
-        ! grep --quiet "SECUREBOOT_SIGN_KEY" \
-            "${target_root}/etc/portage/make.conf"; then
-        printf "%s\n" \
-            "SECUREBOOT_SIGN_KEY=\"${PORTAGE_SECUREBOOT_DIR}/db.key\"" \
-            "SECUREBOOT_SIGN_CERT=\"${PORTAGE_SECUREBOOT_DIR}/db.pem\"" \
-            "MODULES_SIGN_KEY=\"${PORTAGE_SECUREBOOT_DIR}/db.key\"" \
-            "MODULES_SIGN_CERT=\"${PORTAGE_SECUREBOOT_DIR}/db.pem\"" \
-            >> "${target_root}/etc/portage/make.conf"
+    chroot_install_file "${target_root}" "${SECUREBOOT_CERT_FILE}" \
+        "${secureboot_dir}/db.pem" "0644" || return 1
+
+    if [[ -e "${make_conf}" || -L "${make_conf}" ]]; then
+        validate_chroot_path "${target_root}" "${make_conf}" || return 1
+        if [[ -f "${make_conf}" ]] && \
+            ! grep --quiet "SECUREBOOT_SIGN_KEY" "${make_conf}"; then
+            local sb_conf
+            sb_conf="$(printf "%s\n%s\n%s\n%s" \
+                "SECUREBOOT_SIGN_KEY=\"${PORTAGE_SECUREBOOT_DIR}/db.key\"" \
+                "SECUREBOOT_SIGN_CERT=\"${PORTAGE_SECUREBOOT_DIR}/db.pem\"" \
+                "MODULES_SIGN_KEY=\"${PORTAGE_SECUREBOOT_DIR}/db.key\"" \
+                "MODULES_SIGN_CERT=\"${PORTAGE_SECUREBOOT_DIR}/db.pem\"")"
+            chroot_append_file "${target_root}" "${make_conf}" "${sb_conf}" \
+                || return 1
+        fi
     fi
 }
 
@@ -707,8 +726,10 @@ publish_resume_stage() {
     # Unmount tmpfs key directories and remove mountpoints before
     # snapshotting /btrfs.img.
     unmount_signing_keys
-    force_remove "${target_root}${PORTAGE_GPG_DIR}"
-    force_remove "${target_root}${PORTAGE_SECUREBOOT_DIR}"
+    chroot_remove "${target_root}" "${target_root}${PORTAGE_GPG_DIR}" \
+        || return 1
+    chroot_remove "${target_root}" "${target_root}${PORTAGE_SECUREBOOT_DIR}" \
+        || return 1
 
     btrfs filesystem sync /mnt/btrfs 2> /dev/null || true
     fstrim /mnt/btrfs 2> /dev/null || true
@@ -884,8 +905,8 @@ finish_binary_packages_mount() {
     fi
 
     log_info "Mounting binary packages for ${target_root}"
-    create_directory "${binpkgs_dir}"
-    managed_mount "_active_binpkg_mounts" --options \
+    chroot_create_directory "${target_root}" "${binpkgs_dir}" || return 1
+    chroot_managed_mount "${target_root}" "_active_binpkg_mounts" --options \
         "lowerdir=${lowerdir},upperdir=${upperdir},workdir=${workdir}" \
         --types "overlay" "overlay" "${binpkgs_dir}"
 }
@@ -1294,9 +1315,20 @@ wait_for_criu_safe_point() {
 
     # Clean up any lingering agent sockets so future invocations after restore
     # never encounter stale sockets.
-    rm --force \
-        "${real_target_root}/root/.gnupg/S."* \
-        "${real_target_root}${PORTAGE_GPG_DIR}/S."* 2> /dev/null || true
+    local sock_dir sock
+    for sock_dir in \
+        "${real_target_root}/root/.gnupg" \
+        "${real_target_root}${PORTAGE_GPG_DIR}"; do
+        validate_chroot_path "${real_target_root}" "${sock_dir}" || return 1
+        if [[ -d "${sock_dir}" ]]; then
+            for sock in "${sock_dir}/S."*; do
+                if [[ -e "${sock}" || -L "${sock}" ]]; then
+                    chroot_remove "${real_target_root}" "${sock}" \
+                        2> /dev/null || true
+                fi
+            done
+        fi
+    done
 }
 
 get_criu_glibc_tunables() {
@@ -1431,10 +1463,21 @@ chroot_run_criu() {
             return 1
         fi
         log_info "Restoring CRIU checkpoint for ${real_target_root}"
-        rm --force "${exit_file}"
-        rm --force \
-            "${real_target_root}/root/.gnupg/S."* \
-            "${real_target_root}${PORTAGE_GPG_DIR}/S."* 2> /dev/null || true
+        chroot_remove "${real_target_root}" "${exit_file}" || return 1
+        local sock_dir sock
+        for sock_dir in \
+            "${real_target_root}/root/.gnupg" \
+            "${real_target_root}${PORTAGE_GPG_DIR}"; do
+            validate_chroot_path "${real_target_root}" "${sock_dir}" || return 1
+            if [[ -d "${sock_dir}" ]]; then
+                for sock in "${sock_dir}/S."*; do
+                    if [[ -e "${sock}" || -L "${sock}" ]]; then
+                        chroot_remove "${real_target_root}" "${sock}" \
+                            2> /dev/null || true
+                    fi
+                done
+            fi
+        done
 
         local pidfile="${criu_dir}/restore.pid"
         validate_chroot_path "${criu_dir}" "${pidfile}" || return 1

@@ -373,10 +373,268 @@ validate_chroot_path "{self.target_root}" \
             build_install.index("sed --in-place 's| /boot/| /|g'"),
         )
 
+    def test_configure_portage_overlay_masks_rejects_symlinks(self) -> None:
+        (self.target_root / "etc" / "portage" / "package.mask").mkdir(
+            parents=True
+        )
+        canary_mask = self.host_outside / "canary-mask"
+        canary_mask.write_text("CANARY_UNMODIFIED\n", encoding="utf-8")
+        (
+            self.target_root / "etc" / "portage" / "package.mask" / "overlays"
+        ).symlink_to(canary_mask)
+
+        res = self._run_bash(
+            f'configure_portage_overlay_masks "{self.target_root}"\n'
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(
+            canary_mask.read_text(encoding="utf-8"), "CANARY_UNMODIFIED\n"
+        )
+
+    def test_install_secureboot_keys_rejects_dir_and_make_conf_symlinks(
+        self,
+    ) -> None:
+        # Case A: both key dir and make.conf are symlinks to host paths.
+        host_sb_dir = self.host_outside / "host_sb_dir"
+        host_sb_dir.mkdir()
+        canary_make = self.host_outside / "canary-sb-make.conf"
+        canary_make.write_text("CANARY_UNMODIFIED\n", encoding="utf-8")
+
+        (self.target_root / "var" / "lib" / "portage").mkdir(parents=True)
+        (
+            self.target_root / "var" / "lib" / "portage" / "secureboot"
+        ).symlink_to(host_sb_dir)
+        (self.target_root / "etc" / "portage").mkdir(parents=True)
+        (self.target_root / "etc" / "portage" / "make.conf").symlink_to(
+            canary_make
+        )
+
+        res = self._run_bash(
+            f'managed_mount() {{ :; }}\n'
+            f'install_secureboot_keys "{self.target_root}"\n',
+            source_build=True,
+            extra_env={"SECUREBOOT_KEY": "INERT_DUMMY_KEY_MARKER"},
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(list(host_sb_dir.iterdir()), [])
+        self.assertEqual(
+            canary_make.read_text(encoding="utf-8"), "CANARY_UNMODIFIED\n"
+        )
+
+        # Case B: key dir is legitimate, only make.conf is a symlink ->
+        # must abort before writing db.key to disk.
+        root2 = self.tmp / "target-sb-make-symlink"
+        (root2 / "etc" / "portage").mkdir(parents=True)
+        (root2 / "etc" / "portage" / "make.conf").symlink_to(canary_make)
+
+        res2 = self._run_bash(
+            f'managed_mount() {{ :; }}\n'
+            f'install_secureboot_keys "{root2}"\n',
+            source_build=True,
+            extra_env={"SECUREBOOT_KEY": "INERT_DUMMY_KEY_MARKER"},
+        )
+        self.assertNotEqual(res2.returncode, 0)
+        sb_key = root2 / "var" / "lib" / "portage" / "secureboot" / "db.key"
+        self.assertFalse(sb_key.exists())
+        self.assertEqual(
+            canary_make.read_text(encoding="utf-8"), "CANARY_UNMODIFIED\n"
+        )
+
+    def test_install_portage_gpg_key_rejects_symlinks(self) -> None:
+        # Intermediate symlink at var/lib/portage
+        host_portage_lib = self.host_outside / "host-var-lib-portage"
+        host_portage_lib.mkdir()
+        (self.target_root / "var" / "lib").mkdir(parents=True)
+        (self.target_root / "var" / "lib" / "portage").symlink_to(
+            host_portage_lib
+        )
+
+        res = self._run_bash(
+            f"""
+import_signing_key() {{ _signing_key_fingerprint="DEADBEEF"; }}
+managed_mount() {{ :; }}
+install_portage_gpg_key "{self.target_root}"
+""",
+            source_build=True,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(list(host_portage_lib.iterdir()), [])
+
+        # Symlinked make.conf must abort before importing/mounting keys.
+        root2 = self.tmp / "target-gpg-make-symlink"
+        (root2 / "etc" / "portage").mkdir(parents=True)
+        canary_make = self.host_outside / "canary-gpg-make.conf"
+        canary_make.write_text("CANARY_UNMODIFIED\n", encoding="utf-8")
+        (root2 / "etc" / "portage" / "make.conf").symlink_to(canary_make)
+
+        res2 = self._run_bash(
+            f"""
+import_signing_key() {{ _signing_key_fingerprint="DEADBEEF"; }}
+managed_mount() {{ :; }}
+install_portage_gpg_key "{root2}"
+""",
+            source_build=True,
+        )
+        self.assertNotEqual(res2.returncode, 0)
+        self.assertEqual(
+            canary_make.read_text(encoding="utf-8"), "CANARY_UNMODIFIED\n"
+        )
+        self.assertFalse(
+            (root2 / "var" / "lib" / "portage" / "gnupg-sign").exists()
+        )
+
+    def test_remove_portage_configuration_rejects_intermediate_symlink(
+        self,
+    ) -> None:
+        host_etc = self.host_outside / "host_etc"
+        (host_etc / "portage").mkdir(parents=True)
+        canary_del = host_etc / "portage" / "host_canary_delete.txt"
+        canary_del.write_text("CANARY_KEEP\n", encoding="utf-8")
+        (self.target_root / "etc").symlink_to(host_etc)
+
+        res = self._run_bash(
+            f'remove_portage_configuration "{self.target_root}"\n'
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertTrue(canary_del.is_file())
+        self.assertEqual(
+            canary_del.read_text(encoding="utf-8"), "CANARY_KEEP\n"
+        )
+
+    def test_mount_repos_rejects_symlink_mountpoint(self) -> None:
+        host_repo_dst = self.host_outside / "host-repo-dst"
+        host_repo_dst.mkdir()
+        (self.target_root / "var" / "db" / "repos").mkdir(parents=True)
+        (self.target_root / "var" / "db" / "repos" / "gentoo").symlink_to(
+            host_repo_dst
+        )
+        mount_marker = self.tmp / "mount-called"
+
+        res = self._run_bash(
+            f"""
+load_ebuild_repositories() {{
+    _repo_entries=("gentoo https://example.invalid")
+}}
+managed_mount() {{ touch "{mount_marker}"; }}
+mount_repos "{self.target_root}"
+"""
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(mount_marker.exists())
+
+    def test_finish_binary_packages_mount_rejects_symlink(self) -> None:
+        host_binpkgs = self.host_outside / "host-binpkgs"
+        host_binpkgs.mkdir()
+        (self.target_root / "var" / "cache").mkdir(parents=True)
+        (self.target_root / "var" / "cache" / "binpkgs").symlink_to(
+            host_binpkgs
+        )
+        mount_marker = self.tmp / "binpkg-mount-called"
+
+        res = self._run_bash(
+            f"""
+managed_mount() {{ touch "{mount_marker}"; }}
+finish_binary_packages_mount "{self.target_root}"
+""",
+            source_build=True,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(mount_marker.exists())
+
+    def test_persist_ebuild_repository_rejects_symlinks(self) -> None:
+        src_repos = self.tmp / "src-repos"
+        (src_repos / "gentoo").mkdir(parents=True)
+        (src_repos / "gentoo" / "marker.txt").write_text(
+            "repo-data\n", encoding="utf-8"
+        )
+        host_repo_target = self.host_outside / "host-persist-target"
+        host_repo_target.mkdir()
+        (self.target_root / "var" / "db" / "repos").mkdir(parents=True)
+        (self.target_root / "var" / "db" / "repos" / "gentoo").symlink_to(
+            host_repo_target
+        )
+
+        for mode in ("move", "copy-reflink", "copy-tar"):
+            with self.subTest(mode=mode):
+                res = self._run_bash(
+                    f"""
+chown() {{ :; }}
+_persist_ebuild_repository "gentoo" "{src_repos}" \
+    "{self.target_root}/var/db/repos" "{mode}" "{self.target_root}"
+"""
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(list(host_repo_target.iterdir()), [])
+
+    def test_chroot_remove_unlinks_leaf_symlink_and_blocks_intermediate(
+        self,
+    ) -> None:
+        # Leaf symlink is unlinked without touching its host target.
+        (self.target_root / "etc").mkdir()
+        canary_file = self.host_outside / "canary-remove-target.txt"
+        canary_file.write_text("KEEP_ME\n", encoding="utf-8")
+        leaf_link = self.target_root / "etc" / "hostname"
+        leaf_link.symlink_to(canary_file)
+
+        res_leaf = self._run_bash(
+            f'chroot_remove "{self.target_root}" "{leaf_link}"\n'
+        )
+        self.assertEqual(res_leaf.returncode, 0, msg=res_leaf.stderr)
+        self.assertFalse(leaf_link.exists() or leaf_link.is_symlink())
+        self.assertTrue(canary_file.is_file())
+        self.assertEqual(canary_file.read_text(encoding="utf-8"), "KEEP_ME\n")
+
+        # Missing target is a no-op returning 0.
+        res_missing = self._run_bash(
+            f'chroot_remove "{self.target_root}"'
+            f' "{self.target_root}/etc/nonexistent"\n'
+        )
+        self.assertEqual(res_missing.returncode, 0, msg=res_missing.stderr)
+
+        # Intermediate symlink is rejected without modifying host directory.
+        host_ssh = self.host_outside / "host-ssh"
+        host_ssh.mkdir()
+        canary_key = host_ssh / "ssh_host_ed25519_key"
+        canary_key.write_text("HOST_SSH_KEY\n", encoding="utf-8")
+        (self.target_root / "etc" / "ssh").symlink_to(host_ssh)
+
+        res_inter = self._run_bash(
+            f'chroot_remove "{self.target_root}"'
+            f' "{self.target_root}/etc/ssh/ssh_host_ed25519_key"\n'
+        )
+        self.assertNotEqual(res_inter.returncode, 0)
+        self.assertTrue(canary_key.is_file())
+        self.assertEqual(
+            canary_key.read_text(encoding="utf-8"), "HOST_SSH_KEY\n"
+        )
+
+    def test_chroot_append_and_symlink_helpers(self) -> None:
+        (self.target_root / "etc" / "portage").mkdir(parents=True)
+        make_conf = self.target_root / "etc" / "portage" / "make.conf"
+        make_conf.write_text("# initial\n", encoding="utf-8")
+        make_conf.chmod(0o640)
+
+        res = self._run_bash(
+            f"""
+chroot_append_file "{self.target_root}" "{make_conf}" 'KEY="VAL"'
+chroot_create_symlink "{self.target_root}" "/dev/null" \
+    "{self.target_root}/etc/portage/masked"
+"""
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertEqual(
+            make_conf.read_text(encoding="utf-8"), '# initial\nKEY="VAL"\n'
+        )
+        self.assertEqual(stat.S_IMODE(make_conf.stat().st_mode), 0o640)
+        masked_link = self.target_root / "etc" / "portage" / "masked"
+        self.assertTrue(masked_link.is_symlink())
+        self.assertEqual(os.readlink(masked_link), "/dev/null")
+
     def test_shell_scripts_pass_bash_syntax_check(self) -> None:
         scripts = [
             REPO_ROOT / "lib" / "common.sh",
             REPO_ROOT / "lib" / "build.sh",
+            REPO_ROOT / "bin" / "bootstrap.sh",
             REPO_ROOT / "bin" / "build-install.sh",
             REPO_ROOT / "bin" / "build-gce.sh",
             REPO_ROOT / "bin" / "build-oci.sh",

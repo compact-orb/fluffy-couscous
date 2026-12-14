@@ -334,6 +334,7 @@ fi
             build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
             seed_dir = build_dir / "seed"
             stage_dir = build_dir / "stage"
+            stage_dir.mkdir(parents=True)
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
             events_log = root / "events.log"

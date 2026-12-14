@@ -186,12 +186,13 @@ unset IMAGE_SSH_PUBLIC_KEY
 # Remove machine-specific files so the image can be reused.
 log_info "Removing machine-specific identifiers from image"
 chroot_create_empty_file "${TARGET_ROOT}" "${TARGET_ROOT}/etc/machine-id"
-force_remove "${TARGET_ROOT}/var/lib/dbus/machine-id"
-force_remove "${TARGET_ROOT}/etc/hostname"
-force_remove "${TARGET_ROOT}/root/.ansible"
+chroot_remove "${TARGET_ROOT}" "${TARGET_ROOT}/var/lib/dbus/machine-id"
+chroot_remove "${TARGET_ROOT}" "${TARGET_ROOT}/etc/hostname"
+chroot_remove "${TARGET_ROOT}" "${TARGET_ROOT}/root/.ansible"
+validate_chroot_path "${TARGET_ROOT}" "${TARGET_ROOT}/etc/ssh"
 for path in "${TARGET_ROOT}"/etc/ssh/ssh_host_*; do
     if [[ -e "${path}" || -L "${path}" ]]; then
-        force_remove "${path}"
+        chroot_remove "${TARGET_ROOT}" "${path}"
     fi
 done
 

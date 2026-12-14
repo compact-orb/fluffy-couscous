@@ -172,6 +172,8 @@ class TestBuildScriptsParallelismCLI(unittest.TestCase):
                 "install_secureboot_keys() { :; }\n"
                 "copy_file() { :; }\n"
                 "create_directory() { :; }\n"
+                "chroot_install_file() { :; }\n"
+                "chroot_create_directory() { :; }\n"
                 "unmount_repos() { :; }\n"
                 "unmount_signing_keys() { :; }\n"
                 "force_remove() { :; }\n"
