@@ -372,6 +372,147 @@ source "{REPO_ROOT}/lib/build.sh"
             )
             self.assertIn('--env "IMAGE_USER=${IMAGE_USER}"', content)
 
+    def _run_chroot_criu_with_unshare_stub(
+        self, unshare_body: str
+    ) -> subprocess.CompletedProcess[str]:
+        self._write_mock("unshare", unshare_body)
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+prepare_criu_chroot_filesystem() {{ :; }}
+collect_criu_ext_mount_maps() {{ :; }}
+kill_chroot_processes() {{ :; }}
+is_chroot_process() {{ return 0; }}
+CHROOT_TIMEOUT="10s" chroot_run "{self.target_root}" "true"
+"""
+        return subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            env=self._base_env(),
+            text=True,
+            check=False,
+            timeout=15,
+        )
+
+    def test_chroot_run_criu_rejects_arithmetic_injection_in_exit_file(
+        self,
+    ) -> None:
+        exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
+        canary_file = self.tmp / "pwned-canary"
+        proc = self._run_chroot_criu_with_unshare_stub(
+            f'printf \'HOME[$(touch %s)]\\n\' "{canary_file}" > "{exit_file}"'
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertFalse(
+            canary_file.exists(),
+            msg="Host command executed during exit_code evaluation",
+        )
+        self.assertIn("Invalid chroot exit code", proc.stderr)
+        self.assertNotIn("HOME[", proc.stderr)
+
+    def test_chroot_run_criu_rejects_invalid_and_out_of_range_exit_files(
+        self,
+    ) -> None:
+        exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
+        payload_file = self.tmp / "payload"
+        invalid_payloads = [
+            b"",
+            b"   \n",
+            b"256\n",
+            b"-1\n",
+            b"18446744073709551616\n",
+            b"0 extra\n",
+        ]
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                payload_file.write_bytes(payload)
+                proc = self._run_chroot_criu_with_unshare_stub(
+                    f'cp "{payload_file}" "{exit_file}"'
+                )
+                self.assertEqual(proc.returncode, 1, msg=proc.stderr)
+                self.assertIn("Invalid chroot exit code", proc.stderr)
+
+    def test_chroot_run_criu_rejects_symlink_exit_file(self) -> None:
+        exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
+        host_secret = self.tmp / "host-secret"
+        host_secret.write_text("0\n", encoding="utf-8")
+
+        for target in (str(host_secret), "/dev/zero"):
+            with self.subTest(target=target):
+                proc = self._run_chroot_criu_with_unshare_stub(
+                    f'ln --force --symbolic "{target}" "{exit_file}"\n'
+                    "sleep 0.1 &\n"
+                    "wait"
+                )
+                self.assertEqual(proc.returncode, 1, msg=proc.stderr)
+                self.assertIn("Skipping unsafe chroot file:", proc.stderr)
+
+    def test_chroot_run_criu_accepts_valid_exit_code_edge_cases(self) -> None:
+        exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
+        payload_file = self.tmp / "payload"
+        cases = [
+            (b"0\n", 0),
+            (b"0   \r\n", 0),
+            (b"000\n", 0),
+            (b"008\n", 8),
+            (b"42", 42),
+            (b"124\n", 124),
+            (b"255\n", 255),
+        ]
+        for payload, expected_rc in cases:
+            with self.subTest(payload=payload, expected_rc=expected_rc):
+                payload_file.write_bytes(payload)
+                proc = self._run_chroot_criu_with_unshare_stub(
+                    f'cp "{payload_file}" "{exit_file}"'
+                )
+                self.assertEqual(proc.returncode, expected_rc, msg=proc.stderr)
+
+    def test_upload_portage_failure_logs_validates_exit_file(self) -> None:
+        exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
+        host_secret = self.tmp / "host-secret"
+        host_secret.write_text("CANARY_HOST_FILE_LEAK\n", encoding="utf-8")
+
+        def run_upload() -> subprocess.CompletedProcess[str]:
+            script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+STAGE_DIR="{self.target_root}" upload_portage_failure_logs 1
+"""
+            return subprocess.run(
+                ["bash", "-c", script],
+                capture_output=True,
+                env=self._base_env(),
+                text=True,
+                check=False,
+            )
+
+        # Symlink to host file must not leak contents.
+        exit_file.symlink_to(host_secret)
+        proc = run_upload()
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertNotIn("CANARY_HOST_FILE_LEAK", proc.stderr)
+        self.assertIn("Skipping unsafe chroot file:", proc.stderr)
+
+        # Non-numeric content must not be echoed.
+        exit_file.unlink()
+        exit_file.write_text("HOME[$(id)]\n", encoding="utf-8")
+        proc = run_upload()
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertNotIn("HOME[", proc.stderr)
+        self.assertIn("=== Chroot exit code file: invalid ===", proc.stderr)
+
+        # Valid numeric exit code is logged normally.
+        exit_file.write_text("42\n", encoding="utf-8")
+        proc = run_upload()
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("=== Chroot exit code file: 42 ===", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
