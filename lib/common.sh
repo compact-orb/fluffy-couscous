@@ -493,6 +493,90 @@ verify_git_commit() {
     fi
 }
 
+_create_resume_gnupghome() {
+    local -n _res_out_var="${1}"
+    local _res_dir=""
+    if [[ -d "/run" && -w "/run" ]]; then
+        _res_dir="$(mktemp --directory --tmpdir="/run" \
+            "fluffy-gpg-resume.XXXXXX")"
+    else
+        _res_dir="$(mktemp --directory --tmpdir \
+            "fluffy-gpg-resume.XXXXXX")"
+    fi
+    chmod 0700 "${_res_dir}"
+    _active_isolated_gnupghomes+=("${_res_dir}")
+    _res_out_var="${_res_dir}"
+}
+
+encrypt_resume_file() {
+    local input_file="${1:-}"
+    local output_file="${2:-}"
+
+    if [[ -z "${input_file}" || -z "${output_file}" ]]; then
+        log_error "encrypt_resume_file requires <input_file> <output_file>"
+        return 1
+    fi
+    if [[ -z "${RESUME_ENCRYPTION_KEY:-}" ]]; then
+        log_error "RESUME_ENCRYPTION_KEY is not set or empty"
+        return 1
+    fi
+
+    local tmp_gnupg=""
+    _create_resume_gnupghome tmp_gnupg || return 1
+
+    local gpg_rc=0
+    gpg --batch --cipher-algo AES256 --compress-algo none \
+        --homedir "${tmp_gnupg}" --no-symkey-cache --output "${output_file}" \
+        --passphrase-fd 3 --pinentry-mode loopback --symmetric --yes \
+        -- "${input_file}" 3<<< "${RESUME_ENCRYPTION_KEY}" || gpg_rc="${?}"
+
+    cleanup_isolated_gnupghome "${tmp_gnupg}"
+
+    if (( gpg_rc != 0 )); then
+        force_remove "${output_file}"
+        log_error "Failed to encrypt resume archive ${input_file}"
+        return 1
+    fi
+}
+
+decrypt_resume_file() {
+    local input_file="${1:-}"
+    local output_file="${2:-}"
+
+    if [[ -z "${input_file}" ]]; then
+        log_error "decrypt_resume_file requires <input_file> [output_file]"
+        return 1
+    fi
+    if [[ -z "${RESUME_ENCRYPTION_KEY:-}" ]]; then
+        log_error "RESUME_ENCRYPTION_KEY is not set or empty"
+        return 1
+    fi
+
+    local tmp_gnupg=""
+    _create_resume_gnupghome tmp_gnupg || return 1
+
+    local -a out_args=()
+    if [[ -n "${output_file}" && "${output_file}" != "-" ]]; then
+        out_args=(--output "${output_file}" --yes)
+    fi
+
+    local gpg_rc=0
+    gpg --batch --decrypt --homedir "${tmp_gnupg}" --no-symkey-cache \
+        "${out_args[@]}" --passphrase-fd 3 --pinentry-mode loopback \
+        --quiet -- "${input_file}" 3<<< "${RESUME_ENCRYPTION_KEY}" \
+        || gpg_rc="${?}"
+
+    cleanup_isolated_gnupghome "${tmp_gnupg}"
+
+    if (( gpg_rc != 0 )); then
+        if [[ -n "${output_file}" && "${output_file}" != "-" ]]; then
+            force_remove "${output_file}"
+        fi
+        log_error "Failed to decrypt resume archive ${input_file}"
+        return 1
+    fi
+}
+
 # === Archive Helpers ===
 
 tar_extract() {

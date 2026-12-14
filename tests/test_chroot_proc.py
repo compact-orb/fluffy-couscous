@@ -306,6 +306,90 @@ class TestWaitSafePoint(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(sleeps, [0.5, 0.5])
 
+    def test_fails_closed_when_unsafe_process_remains_past_max_attempts(
+        self,
+    ) -> None:
+        make_fake_proc(
+            self.proc_root,
+            470,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/gpg",
+            fds={"3": "/var/lib/portage/gnupg-sign/private.key"},
+        )
+        sleeps: List[float] = []
+        kills: List[Tuple[int, int]] = []
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            gpg_dir="/var/lib/portage/gnupg-sign",
+            secureboot_dir="/var/lib/portage/secureboot",
+            proc_root=str(self.proc_root),
+            max_attempts=2,
+            poll_interval=0.5,
+            kill_fn=lambda pid, sig: kills.append((pid, sig)),
+            sleep_fn=sleeps.append,
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(sleeps, [0.5, 0.5])
+        self.assertEqual(kills, [])
+
+    def test_gpg_daemon_escalates_to_sigkill_and_succeeds(self) -> None:
+        p_agent = make_fake_proc(
+            self.proc_root,
+            480,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/gpg-agent",
+        )
+        kills: List[Tuple[int, int]] = []
+        sleeps: List[float] = []
+
+        def fake_kill(pid: int, sig: int) -> None:
+            kills.append((pid, sig))
+            if sig == signal.SIGKILL and p_agent.exists():
+                shutil.rmtree(p_agent)
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            agent_attempts=2,
+            agent_kill_attempts=3,
+            agent_poll_interval=0.2,
+            kill_fn=fake_kill,
+            sleep_fn=sleeps.append,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            kills,
+            [(480, signal.SIGTERM), (480, signal.SIGKILL)],
+        )
+        self.assertEqual(sleeps, [0.2, 0.2])
+
+    def test_gpg_daemon_surviving_sigkill_returns_nonzero(self) -> None:
+        make_fake_proc(
+            self.proc_root,
+            490,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/gpg-agent",
+        )
+        kills: List[Tuple[int, int]] = []
+        sleeps: List[float] = []
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            agent_attempts=2,
+            agent_kill_attempts=2,
+            agent_poll_interval=0.2,
+            kill_fn=lambda pid, sig: kills.append((pid, sig)),
+            sleep_fn=sleeps.append,
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(
+            kills,
+            [(490, signal.SIGTERM), (490, signal.SIGKILL)],
+        )
+        self.assertEqual(sleeps, [0.2, 0.2, 0.2, 0.2])
+
 
 class TestKillChrootProcesses(unittest.TestCase):
     def setUp(self) -> None:
@@ -496,6 +580,81 @@ class TestCLIIntegration(unittest.TestCase):
         self.assertEqual(res_kill.returncode, 0, res_kill.stderr)
         self.assertEqual(res_kill.stdout, "")
 
+    def test_cli_wait_safe_point_fails_closed_for_gpg_and_agent(self) -> None:
+        helper = str(REPO_ROOT / "lib" / "chroot_proc.py")
+        proc_case1 = self.tmp / "proc-case1"
+        proc_case1.mkdir()
+        make_fake_proc(
+            proc_case1,
+            900001,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/gpg",
+            fds={"3": "/var/lib/portage/gnupg-sign/private.key"},
+        )
+        res1 = subprocess.run(
+            [
+                sys.executable,
+                helper,
+                "wait-safe-point",
+                "--target-root",
+                str(self.chroot_dir),
+                "--proc-root",
+                str(proc_case1),
+                "--gpg-dir",
+                "/var/lib/portage/gnupg-sign",
+                "--secureboot-dir",
+                "/var/lib/portage/secureboot",
+                "--max-attempts",
+                "2",
+                "--poll-interval",
+                "0",
+                "--agent-attempts",
+                "2",
+                "--agent-poll-interval",
+                "0",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(res1.returncode, 0)
+
+        proc_case2 = self.tmp / "proc-case2"
+        proc_case2.mkdir()
+        make_fake_proc(
+            proc_case2,
+            900002,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/gpg-agent",
+        )
+        res2 = subprocess.run(
+            [
+                sys.executable,
+                helper,
+                "wait-safe-point",
+                "--target-root",
+                str(self.chroot_dir),
+                "--proc-root",
+                str(proc_case2),
+                "--gpg-dir",
+                "/var/lib/portage/gnupg-sign",
+                "--secureboot-dir",
+                "/var/lib/portage/secureboot",
+                "--max-attempts",
+                "2",
+                "--poll-interval",
+                "0",
+                "--agent-attempts",
+                "2",
+                "--agent-poll-interval",
+                "0",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(res2.returncode, 0)
+
     def test_bash_kill_chroot_processes_streams_logs_and_exit_code(
         self,
     ) -> None:
@@ -597,6 +756,115 @@ wait_for_criu_safe_point "{self.chroot_dir}"
         )
         self.assertFalse(stale_sock.exists())
         self.assertFalse(stale_portage_sock.exists())
+
+    def test_bash_wait_for_criu_safe_point_propagates_failure(self) -> None:
+        gnupg_dir = self.chroot_dir / "root" / ".gnupg"
+        gnupg_dir.mkdir(parents=True)
+        stale_sock = gnupg_dir / "S.gpg-agent"
+        stale_sock.write_text("", encoding="utf-8")
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+python3() {{
+    return 1
+}}
+
+rc=0
+wait_for_criu_safe_point "{self.chroot_dir}" || rc="${{?}}"
+printf 'RC=%s\\n' "${{rc}}"
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("RC=1", res.stdout)
+        self.assertIn("Failed to reach CRIU safe point", res.stderr)
+        self.assertTrue(stale_sock.exists())
+
+    def test_bash_chroot_run_criu_aborts_dump_when_safe_point_fails(
+        self,
+    ) -> None:
+        criu_log = self.tmp / "criu.log"
+        kill_log = self.tmp / "kill.log"
+        criu_dir = self.chroot_dir / ".criu"
+        criu_dir.mkdir()
+        (self.chroot_dir / "var" / "tmp").mkdir(parents=True)
+        (self.chroot_dir / "var" / "tmp" / ".fluffy-chroot.log").write_text(
+            "", encoding="utf-8"
+        )
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+prepare_criu_chroot_filesystem() {{ :; }}
+collect_criu_ext_mount_maps() {{
+    local -n _d="$2"
+    local -n _r="$3"
+    _d=()
+    _r=()
+}}
+SLEEP_PID=""
+criu() {{
+    local IFS=' '
+    printf '%s\\n' "$*" >> "{criu_log}"
+    if [[ "$1" == "restore" ]]; then
+        local pidfile="" prev="" arg
+        for arg in "$@"; do
+            if [[ "${{prev}}" == "--pidfile" ]]; then
+                pidfile="${{arg}}"
+            fi
+            prev="${{arg}}"
+        done
+        sleep 30 < /dev/null > /dev/null 2>&1 &
+        SLEEP_PID="$!"
+        printf '%s\\n' "${{SLEEP_PID}}" > "${{pidfile}}"
+        return 0
+    fi
+    return 0
+}}
+wait_for_criu_safe_point() {{
+    return 1
+}}
+kill_chroot_processes() {{
+    printf '%s\\n' "$1" >> "{kill_log}"
+    if [[ -n "${{SLEEP_PID}}" ]]; then
+        kill "${{SLEEP_PID}}" 2> /dev/null || true
+    fi
+    return 0
+}}
+
+CHROOT_TIMEOUT="1s"
+rc=0
+chroot_run_criu "{self.chroot_dir}" "true" || rc="${{?}}"
+printf 'RC=%s\\n' "${{rc}}"
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("RC=1", res.stdout)
+        self.assertIn("Aborting CRIU dump", res.stderr)
+        criu_calls = criu_log.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(any(c.startswith("restore ") for c in criu_calls))
+        self.assertFalse(any(c.startswith("dump ") for c in criu_calls))
+        self.assertEqual(
+            kill_log.read_text(encoding="utf-8").splitlines(),
+            [str(self.chroot_dir.resolve())],
+        )
+        self.assertFalse(criu_dir.exists())
 
     def test_bash_upload_portage_failure_logs_includes_emerge_fetch_log(
         self,

@@ -505,7 +505,9 @@ clear_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "55555" \
 
         expected_files: list[str] = []
         for stage in ("stage1", "seed-ready", "seed-update"):
-            base = f"{stage}-amd64-x86-64-v3-gnome-resume-55555.img.tar.zst"
+            base = (
+                f"{stage}-amd64-x86-64-v3-gnome-resume-55555.img.tar.zst.gpg"
+            )
             expected_files.extend([base, f"{base}.sig"])
         files = self.files_from_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(files, expected_files)
@@ -561,9 +563,9 @@ s3_rclone_delete_files ":s3:${{S3_BUCKET_NAME}}/resumes/"
     ) -> None:
         lsf_entries = "\n".join(
             [
-                "seed-update-amd64-x86-64-v3-gnome-resume-777.img.tar.zst",
-                "stage1-amd64-x86-64-v3-gnome-resume-777.img.tar.zst",
-                "seed-ready-amd64-x86-64-v3-gnome-resume-777.img.tar.zst",
+                "seed-update-amd64-x86-64-v3-gnome-resume-777.img.tar.zst.gpg",
+                "stage1-amd64-x86-64-v3-gnome-resume-777.img.tar.zst.gpg",
+                "seed-ready-amd64-x86-64-v3-gnome-resume-777.img.tar.zst.gpg",
             ]
         ) + "\n"
         self._install_mock_rclone(lsf_output=lsf_entries)
@@ -584,7 +586,7 @@ resolve_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "777" \
         self.assertEqual(len(calls), 1)
         self.assertIn(" lsf ", calls[0])
         self.assertIn("--files-only", calls[0])
-        self.assertIn("--include *-resume-777.img.tar.zst", calls[0])
+        self.assertIn("--include *-resume-777.img.tar.zst.gpg", calls[0])
 
     def test_resolve_resume_stage_returns_nonzero_when_missing(self) -> None:
         self._install_mock_rclone(lsf_output="")
@@ -605,8 +607,8 @@ resolve_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "777" \
     def test_list_resumable_profiles_uses_one_lsf_call(self) -> None:
         lsf_entries = "\n".join(
             [
-                "stage3-amd64-ps4-gnome-resume-888.img.tar.zst",
-                "stage3-arm64-armv8.2-a-gnome-resume-888.img.tar.zst",
+                "stage3-amd64-ps4-gnome-resume-888.img.tar.zst.gpg",
+                "stage3-arm64-armv8.2-a-gnome-resume-888.img.tar.zst.gpg",
             ]
         ) + "\n"
         self._install_mock_rclone(lsf_output=lsf_entries)
@@ -636,7 +638,7 @@ list_resumable_profiles "888" "stage3" \
         self.assertIn(" lsf ", calls[0])
 
     def test_has_resume_stage_remains_backward_compatible(self) -> None:
-        expected = "stage3-amd64-x86-64-v3-gnome-resume-999.img.tar.zst\n"
+        expected = "stage3-amd64-x86-64-v3-gnome-resume-999.img.tar.zst.gpg\n"
         self._install_mock_rclone(lsf_output=expected)
         script = f"""
 set -euo pipefail

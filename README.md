@@ -165,8 +165,8 @@ workflows run on GitHub-hosted runners using the profiles in `config/profiles`
 and package sets in `config/packages/` (`Build` also supports custom package
 overrides). No GitHub Actions repository variables are used; configuration
 relies only on repository secrets (`SIGNING_KEY`, `SECUREBOOT_KEY`,
-`S3_SECRET_ACCESS_KEY`, `S3_RO_SECRET_ACCESS_KEY`, `STORAGETO_KEY`,
-`IMAGE_SSH_PUBLIC_KEY`, and `SYNC_FORK_PAT`).
+`S3_SECRET_ACCESS_KEY`, `S3_RO_SECRET_ACCESS_KEY`, `RESUME_ENCRYPTION_KEY`,
+`STORAGETO_KEY`, `IMAGE_SSH_PUBLIC_KEY`, and `SYNC_FORK_PAT`).
 
 Those resumable workflows set a 5.5-hour timer (`--timeout="330m"`) by default. When a build
 times out, CRIU (`criu dump` / `criu restore`) saves the running `emerge`

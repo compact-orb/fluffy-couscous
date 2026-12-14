@@ -165,6 +165,20 @@ def _build_fd_substrings(
     return tuple(substrings)
 
 
+def _gpg_daemon_pids(
+    proc_root: str,
+    target_root: str,
+    target_dev_ino: Optional[Tuple[int, int]],
+) -> list[int]:
+    return [
+        pid
+        for pid, proc_dir in iter_chroot_processes(
+            proc_root, target_root, target_dev_ino
+        )
+        if _read_exe_basename(proc_dir) in GPG_DAEMONS
+    ]
+
+
 def wait_safe_point(
     target_root: str,
     *,
@@ -174,6 +188,7 @@ def wait_safe_point(
     max_attempts: int = 1200,
     poll_interval: float = 0.5,
     agent_attempts: int = 20,
+    agent_kill_attempts: int = 5,
     agent_poll_interval: float = 0.2,
     kill_fn: Callable[[int, int], None] = os.kill,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -192,28 +207,44 @@ def wait_safe_point(
         ):
             break
         sleep_fn(poll_interval)
+    else:
+        if has_unsafe_process(
+            proc_root, norm_root, target_dev_ino, fd_substrings
+        ):
+            return 1
 
-    for pid, proc_dir in iter_chroot_processes(
-        proc_root, norm_root, target_dev_ino
-    ):
-        exe = _read_exe_basename(proc_dir)
-        if exe in GPG_DAEMONS:
-            try:
-                kill_fn(pid, signal.SIGTERM)
-            except OSError:
-                pass
+    daemons = _gpg_daemon_pids(proc_root, norm_root, target_dev_ino)
+    if not daemons:
+        return 0
+
+    for pid in daemons:
+        try:
+            kill_fn(pid, signal.SIGTERM)
+        except OSError:
+            pass
 
     for _ in range(agent_attempts):
-        has_agent = False
-        for _, proc_dir in iter_chroot_processes(
-            proc_root, norm_root, target_dev_ino
-        ):
-            if _read_exe_basename(proc_dir) in GPG_DAEMONS:
-                has_agent = True
-                break
-        if not has_agent:
-            break
+        if not _gpg_daemon_pids(proc_root, norm_root, target_dev_ino):
+            return 0
         sleep_fn(agent_poll_interval)
+
+    remaining = _gpg_daemon_pids(proc_root, norm_root, target_dev_ino)
+    if not remaining:
+        return 0
+
+    for pid in remaining:
+        try:
+            kill_fn(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    for _ in range(agent_kill_attempts):
+        if not _gpg_daemon_pids(proc_root, norm_root, target_dev_ino):
+            return 0
+        sleep_fn(agent_poll_interval)
+
+    if _gpg_daemon_pids(proc_root, norm_root, target_dev_ino):
+        return 1
 
     return 0
 

@@ -118,7 +118,7 @@ runs:
         RESUME_STAGE: ${{ inputs.resume_stage }}
         SUDO_PRESERVE_ENV: "\
           SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,STORAGETO_KEY,\
-          CRIU_CPU_CLAMP,RESUME_STAGE_FILE"
+          RESUME_ENCRYPTION_KEY,CRIU_CPU_CLAMP,RESUME_STAGE_FILE"
       run: |
         for var in ${SUDO_PRESERVE_ENV//,/ }; do
           declare -n ref="${var}"
@@ -129,7 +129,7 @@ runs:
 
         repo_profile="${TARGET_PROFILE#*:}"
         stage_prefix="${RESUME_STAGE}-${repo_profile//\//-}"
-        image_filename="${stage_prefix}-resume-${{ github.run_id }}.img.tar.zst"
+        image_filename="${stage_prefix}-resume-${{ github.run_id }}.img.tar.zst.gpg"
         sig_filename="${image_filename}.sig"
 
         mkdir --parents /tmp/resume
@@ -140,9 +140,9 @@ runs:
           "/tmp/resume/${image_filename}" \
           "${SIGNING_PUBLIC_KEY_FILE}"
 
-        sudo tar --directory="/" --extract \
-          --file="/tmp/resume/${image_filename}" --sparse \
-          --use-compress-program="zstd"
+        decrypt_resume_file "/tmp/resume/${image_filename}" | \
+          sudo tar --directory="/" --extract --file="-" --sparse \
+            --use-compress-program="zstd"
         rm --force --recursive /tmp/resume
 
         sudo mkdir --parents /mnt/btrfs
@@ -180,7 +180,7 @@ runs:
         RESUME_STAGE_FILE: ${{ runner.temp }}/resume-stage
         SUDO_PRESERVE_ENV: "\
           SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,STORAGETO_KEY,\
-          CRIU_CPU_CLAMP,RESUME_STAGE_FILE"
+          RESUME_ENCRYPTION_KEY,CRIU_CPU_CLAMP,RESUME_STAGE_FILE"
       run: |
         # Workaround for stripping carriage return characters from GitHub
         # Actions environment variables set via the web interface.
