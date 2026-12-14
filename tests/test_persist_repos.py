@@ -113,7 +113,8 @@ class TestPersistReposStatic(unittest.TestCase):
             body.index("persist_ebuild_repositories"),
         )
         make_conf_call = (
-            'create_empty_file "${target_root}/etc/portage/make.conf"'
+            'chroot_create_empty_file "${target_root}" \\\n'
+            '        "${target_root}/etc/portage/make.conf"'
         )
         self.assertLess(
             body.index("persist_ebuild_repositories"),
@@ -164,7 +165,8 @@ class TestPersistReposStatic(unittest.TestCase):
             'unmount_target_repo_staging "${REPO_STAGING_DIR}"'
         )
         ps4_make_conf_pos = ps4_text.index(
-            'create_empty_file "${TARGET_ROOT}/etc/portage/make.conf"'
+            'chroot_create_empty_file "${TARGET_ROOT}" \\\n'
+            '    "${TARGET_ROOT}/etc/portage/make.conf"'
         )
         self.assertLess(ps4_subvol_pos, ps4_stage_pos)
         self.assertLess(ps4_stage_pos, ps4_prep_pos)

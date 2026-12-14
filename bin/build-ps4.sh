@@ -133,10 +133,12 @@ monitors_xml='<monitors version="2">
     </logicalmonitor>
   </configuration>
 </monitors>'
-create_directory "${TARGET_ROOT}/etc/xdg"
-create_file "${TARGET_ROOT}/etc/xdg/monitors.xml" "${monitors_xml}"
-create_directory "${TARGET_ROOT}/etc/skel/.config"
-create_file "${TARGET_ROOT}/etc/skel/.config/monitors.xml" "${monitors_xml}"
+chroot_create_directory "${TARGET_ROOT}" "${TARGET_ROOT}/etc/xdg"
+chroot_create_file "${TARGET_ROOT}" "${TARGET_ROOT}/etc/xdg/monitors.xml" \
+    "${monitors_xml}"
+chroot_create_directory "${TARGET_ROOT}" "${TARGET_ROOT}/etc/skel/.config"
+chroot_create_file "${TARGET_ROOT}" \
+    "${TARGET_ROOT}/etc/skel/.config/monitors.xml" "${monitors_xml}"
 
 # PS4 display driver lacks atomic mode-setting and a KMS cursor plane; force
 # Mutter to composite the cursor into the primary framebuffer so KMS capture
@@ -144,27 +146,32 @@ create_file "${TARGET_ROOT}/etc/skel/.config/monitors.xml" "${monitors_xml}"
 mutter_cursor_env='# PS4 display driver lacks atomic KMS / cursor plane.
 # Composite cursor in software so KMS capture includes the pointer.
 MUTTER_DEBUG_DISABLE_HW_CURSORS=1'
-create_directory "${TARGET_ROOT}/etc/environment.d"
-create_file "${TARGET_ROOT}/etc/environment.d/99-ps4-mutter-cursor.conf" \
+chroot_create_directory "${TARGET_ROOT}" "${TARGET_ROOT}/etc/environment.d"
+chroot_create_file "${TARGET_ROOT}" \
+    "${TARGET_ROOT}/etc/environment.d/99-ps4-mutter-cursor.conf" \
     "${mutter_cursor_env}"
 
 configure_portage_profile "${TARGET_ROOT}" "${PROFILE}"
+configure_portage_overlay_masks "${TARGET_ROOT}"
 unmount_repos
 persist_ebuild_repositories "${TARGET_ROOT}" "move" "${REPO_STAGING_DIR}"
 unmount_target_repo_staging "${REPO_STAGING_DIR}"
-create_empty_file "${TARGET_ROOT}/etc/portage/make.conf"
+chroot_create_directory "${TARGET_ROOT}" "${TARGET_ROOT}/etc/portage"
+chroot_create_empty_file "${TARGET_ROOT}" \
+    "${TARGET_ROOT}/etc/portage/make.conf"
 
 # === Chroot Cleanup ===
 
 unmount_binary_packages
 
+validate_chroot_path "${TARGET_ROOT}" "${TARGET_ROOT}/etc"
 force_remove "${TARGET_ROOT}/etc/resolv.conf"
 create_symbolic_link "/run/systemd/resolve/stub-resolv.conf" \
     "${TARGET_ROOT}/etc/resolv.conf"
 
 # Remove machine-specific files so the image can be reused.
 log_info "Removing machine-specific identifiers from image"
-create_empty_file "${TARGET_ROOT}/etc/machine-id"
+chroot_create_empty_file "${TARGET_ROOT}" "${TARGET_ROOT}/etc/machine-id"
 force_remove "${TARGET_ROOT}/var/lib/dbus/machine-id"
 force_remove "${TARGET_ROOT}/etc/hostname"
 force_remove "${TARGET_ROOT}/root/.ansible"

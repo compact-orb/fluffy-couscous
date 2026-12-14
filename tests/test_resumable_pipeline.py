@@ -215,7 +215,9 @@ s3_rclone() {{
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
 
-        enc_name = "stage3-default-linux-amd64-23.0-resume-98765.img.tar.zst.gpg"
+        enc_name = (
+            "stage3-default-linux-amd64-23.0-resume-98765.img.tar.zst.gpg"
+        )
         enc_path = capture_dir / enc_name
         sig_path = capture_dir / f"{enc_name}.sig"
         self.assertTrue(enc_path.is_file())

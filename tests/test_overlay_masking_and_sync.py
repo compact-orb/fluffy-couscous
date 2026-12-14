@@ -15,10 +15,17 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_ENV = REPO_ROOT / "config" / "env"
+COMMON_SH = REPO_ROOT / "lib" / "common.sh"
+BUILD_PS4_SH = REPO_ROOT / "bin" / "build-ps4.sh"
 STAGE1_MASK = REPO_ROOT / "portage" / "stage1" / "package.mask" / "overlays"
 STAGE3_MASK = REPO_ROOT / "portage" / "stage3" / "package.mask" / "overlays"
 STAGE3_UNMASK = (
     REPO_ROOT / "portage" / "stage3" / "package.unmask" / "overlays"
+)
+INSTALL_MASK = REPO_ROOT / "portage" / "install" / "package.mask" / "overlays"
+INSTALL_UNMASK = (
+    REPO_ROOT / "portage" / "install" / "package.unmask" / "overlays"
 )
 SYNC_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "sync.yml"
 SYNC_SCRIPT = REPO_ROOT / "bin" / "sync-overlay.sh"
@@ -45,6 +52,20 @@ def _non_comment_lines(path: Path) -> list[str]:
         if line:
             lines.append(line)
     return lines
+
+
+def _configured_repos() -> list[tuple[str, str]]:
+    """Return (repo_name, verify_mode) pairs from REPOS in config/env."""
+    text = CONFIG_ENV.read_text(encoding="utf-8")
+    match = re.search(r'^REPOS="([^"]*)"', text, flags=re.MULTILINE)
+    if match is None:
+        raise AssertionError("REPOS definition not found in config/env")
+    repos: list[tuple[str, str]] = []
+    for raw in match.group(1).splitlines():
+        parts = raw.split()
+        if len(parts) >= 3:
+            repos.append((parts[0], parts[2]))
+    return repos
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -94,19 +115,118 @@ class OverlayMaskingConfigTests(unittest.TestCase):
     """Verify Portage default-deny masks and explicit allowlist."""
 
     def test_stage3_and_stage1_mask_all_community_overlays(self) -> None:
-        expected = {f"*/*::{overlay}" for overlay in COMMUNITY_OVERLAYS}
+        no_verify = {
+            name for name, mode in _configured_repos() if mode == "no-verify"
+        }
+        self.assertEqual(no_verify, set(COMMUNITY_OVERLAYS))
+        expected = {f"*/*::{overlay}" for overlay in no_verify}
         self.assertEqual(set(_non_comment_lines(STAGE3_MASK)), expected)
         self.assertEqual(set(_non_comment_lines(STAGE1_MASK)), expected)
+        self.assertEqual(set(_non_comment_lines(INSTALL_MASK)), expected)
+        self.assertTrue(INSTALL_MASK.is_symlink())
+        self.assertEqual(INSTALL_MASK.resolve(), STAGE3_MASK.resolve())
 
     def test_stage3_unmask_contains_exact_allowlist(self) -> None:
         atoms = _non_comment_lines(STAGE3_UNMASK)
         self.assertEqual(set(atoms), EXPECTED_UNMASKED)
+        self.assertEqual(_non_comment_lines(INSTALL_UNMASK), atoms)
+        self.assertTrue(INSTALL_UNMASK.is_symlink())
+        self.assertEqual(INSTALL_UNMASK.resolve(), STAGE3_UNMASK.resolve())
         atom_re = re.compile(
             r"^[a-z0-9]+-[a-z0-9]+/[A-Za-z0-9_+.-]+::"
             r"(guru|steam-overlay|gentoo-zh)$"
         )
         for atom in atoms:
             self.assertRegex(atom, atom_re)
+
+    def test_build_ps4_restores_overlay_masks_on_finalize(self) -> None:
+        text = BUILD_PS4_SH.read_text(encoding="utf-8")
+        profile_pos = text.index(
+            'configure_portage_profile "${TARGET_ROOT}" "${PROFILE}"'
+        )
+        masks_pos = text.index(
+            'configure_portage_overlay_masks "${TARGET_ROOT}"'
+        )
+        persist_pos = text.index(
+            'persist_ebuild_repositories "${TARGET_ROOT}" "move"'
+            ' "${REPO_STAGING_DIR}"'
+        )
+        self.assertLess(profile_pos, masks_pos)
+        self.assertLess(masks_pos, persist_pos)
+
+    def test_install_configure_and_finalize_preserve_overlay_masks(
+        self,
+    ) -> None:
+        expected_masks = {f"*/*::{overlay}" for overlay in COMMUNITY_OVERLAYS}
+        expected_unmasks = _non_comment_lines(STAGE3_UNMASK)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target_root = root / "target"
+            mock_repos = root / "repos"
+            mock_bin = root / "bin"
+            target_root.mkdir()
+            mock_bin.mkdir()
+            for repo_name, _ in _configured_repos():
+                repo_dir = mock_repos / repo_name
+                repo_dir.mkdir(parents=True)
+                (repo_dir / ".marker").write_text("ok\n", encoding="utf-8")
+
+            chown_mock = mock_bin / "chown"
+            chown_mock.write_text("#!/usr/bin/env bash\nexit 0\n", "utf-8")
+            chown_mock.chmod(chown_mock.stat().st_mode | stat.S_IXUSR)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{mock_bin}:{env['PATH']}"
+            env["APP_DIR"] = str(REPO_ROOT)
+            env["TARGET_ROOT"] = str(target_root)
+            env["MOCK_REPOS"] = str(mock_repos)
+
+            script = (
+                'set -euo pipefail\n'
+                'source "${APP_DIR}/lib/common.sh"\n'
+                'download_ebuild_repositories() { load_ebuild_repositories; }\n'
+                'chroot_run() { return 0; }\n'
+                'unmount_repos() { return 0; }\n'
+                'configure_portage "${TARGET_ROOT}" '
+                '"automatic-journey:amd64/x86-64-v3/gnome" "install"\n'
+                'test ! -L "${TARGET_ROOT}/etc/portage/package.mask/overlays"\n'
+                'test ! -L '
+                '"${TARGET_ROOT}/etc/portage/package.unmask/overlays"\n'
+                'finalize_target_portage "${TARGET_ROOT}" '
+                '"automatic-journey:amd64/x86-64-v3/gnome" "copy" '
+                '"${MOCK_REPOS}"\n'
+            )
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+            final_mask = (
+                target_root / "etc" / "portage" / "package.mask" / "overlays"
+            )
+            final_unmask = (
+                target_root / "etc" / "portage" / "package.unmask" / "overlays"
+            )
+            self.assertTrue(
+                final_mask.is_file() and not final_mask.is_symlink()
+            )
+            self.assertTrue(
+                final_unmask.is_file() and not final_unmask.is_symlink()
+            )
+            self.assertEqual(
+                set(_non_comment_lines(final_mask)), expected_masks
+            )
+            self.assertEqual(
+                _non_comment_lines(final_unmask), expected_unmasks
+            )
+            for overlay in COMMUNITY_OVERLAYS:
+                self.assertTrue(
+                    (target_root / "var" / "db" / "repos" / overlay).is_dir()
+                )
 
     def test_sync_workflow_uses_pr_gated_script_for_overlays(self) -> None:
         text = SYNC_WORKFLOW.read_text(encoding="utf-8")
@@ -123,16 +243,19 @@ class OverlayMaskingConfigTests(unittest.TestCase):
             )
 
     def test_script_syntax_and_line_lengths(self) -> None:
-        subprocess.run(
-            ["bash", "-n", str(SYNC_SCRIPT)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+        for script_path in (SYNC_SCRIPT, COMMON_SH, BUILD_PS4_SH):
+            subprocess.run(
+                ["bash", "-n", str(script_path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
         checked_files = (
             STAGE1_MASK,
             STAGE3_MASK,
             STAGE3_UNMASK,
+            INSTALL_MASK,
+            INSTALL_UNMASK,
             SYNC_WORKFLOW,
             SYNC_SCRIPT,
             Path(__file__).resolve(),
