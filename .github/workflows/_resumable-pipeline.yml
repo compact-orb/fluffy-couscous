@@ -89,9 +89,22 @@ on:
         required: false
         type: string
         default: "330m"
+    secrets:
+      SIGNING_KEY:
+        description: GPG private key for signing stages and binary packages
+        required: true
+      S3_SECRET_ACCESS_KEY:
+        description: Read-write S3 secret access key
+        required: true
+      SECUREBOOT_KEY:
+        description: Secure Boot signing private key
+        required: true
+      STORAGETO_KEY:
+        description: Optional storage.to API key for artifact uploads
+        required: false
 
-env:
-  S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+permissions:
+  contents: read
 
 jobs:
   setup:
@@ -144,6 +157,8 @@ jobs:
           storageto: "false"
 
       - name: Prune Stale Snapshots
+        env:
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
         run: |
           source lib/common.sh
           source lib/build.sh
@@ -167,4 +182,8 @@ jobs:
       runner: ${{ inputs.runner }}
       github_hosted: ${{ inputs.github_hosted }}
       config: ${{ toJson(inputs) }}
-    secrets: inherit
+    secrets:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+      SECUREBOOT_KEY: ${{ secrets.SECUREBOOT_KEY }}
+      STORAGETO_KEY: ${{ secrets.STORAGETO_KEY }}

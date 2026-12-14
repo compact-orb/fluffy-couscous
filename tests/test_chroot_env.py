@@ -364,7 +364,7 @@ CHROOT_TIMEOUT="10s" chroot_run "{self.target_root}" "true"
             canary_file.exists(),
             msg="Host command executed during exit_code evaluation",
         )
-        self.assertIn("has invalid content", proc.stderr)
+        self.assertIn("Invalid chroot exit code", proc.stderr)
         self.assertNotIn("HOME[", proc.stderr)
 
     def test_chroot_run_criu_rejects_invalid_and_out_of_range_exit_files(
@@ -387,7 +387,7 @@ CHROOT_TIMEOUT="10s" chroot_run "{self.target_root}" "true"
                     f'cp "{payload_file}" "{exit_file}"'
                 )
                 self.assertEqual(proc.returncode, 1, msg=proc.stderr)
-                self.assertIn("has invalid content", proc.stderr)
+                self.assertIn("Invalid chroot exit code", proc.stderr)
 
     def test_chroot_run_criu_rejects_symlink_exit_file(self) -> None:
         exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
@@ -402,7 +402,7 @@ CHROOT_TIMEOUT="10s" chroot_run "{self.target_root}" "true"
                     "wait"
                 )
                 self.assertEqual(proc.returncode, 1, msg=proc.stderr)
-                self.assertIn("is a symlink; ignoring", proc.stderr)
+                self.assertIn("Skipping unsafe chroot file:", proc.stderr)
 
     def test_chroot_run_criu_accepts_valid_exit_code_edge_cases(self) -> None:
         exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
@@ -451,7 +451,7 @@ STAGE_DIR="{self.target_root}" upload_portage_failure_logs 1
         proc = run_upload()
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertNotIn("CANARY_HOST_FILE_LEAK", proc.stderr)
-        self.assertIn("invalid or symlink", proc.stderr)
+        self.assertIn("Skipping unsafe chroot file:", proc.stderr)
 
         # Non-numeric content must not be echoed.
         exit_file.unlink()
@@ -459,7 +459,7 @@ STAGE_DIR="{self.target_root}" upload_portage_failure_logs 1
         proc = run_upload()
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertNotIn("HOME[", proc.stderr)
-        self.assertIn("invalid or symlink", proc.stderr)
+        self.assertIn("=== Chroot exit code file: invalid ===", proc.stderr)
 
         # Valid numeric exit code is logged normally.
         exit_file.write_text("42\n", encoding="utf-8")
