@@ -14,25 +14,48 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SYNC_FORK_PAT }}
         run: |
-          gh repo sync "${{ github.repository_owner }}/gentoo-mirror" \
-            --branch "stable" \
-            --force \
-            --source "gentoo-mirror/gentoo"
-
           gh auth setup-git
 
-          ./bin/sync-overlay.sh \
-            --branch "master" \
-            --fork "${{ github.repository_owner }}/guru" \
-            --overlay "guru" \
-            --upstream "gentoo/guru"
-          ./bin/sync-overlay.sh \
-            --branch "master" \
-            --fork "${{ github.repository_owner }}/steam-overlay" \
-            --overlay "steam-overlay" \
-            --upstream "anyc/steam-overlay"
-          ./bin/sync-overlay.sh \
-            --branch "master" \
-            --fork "${{ github.repository_owner }}/gentoo-zh" \
-            --overlay "gentoo-zh" \
-            --upstream "gentoo-zh/overlay"
+          pids=()
+          (
+            gh repo sync "${{ github.repository_owner }}/gentoo-mirror" \
+              --branch "stable" \
+              --force \
+              --source "gentoo-mirror/gentoo"
+          ) &
+          pids+=("$!")
+
+          (
+            ./bin/sync-overlay.sh \
+              --branch "master" \
+              --fork "${{ github.repository_owner }}/guru" \
+              --overlay "guru" \
+              --upstream "gentoo/guru"
+          ) &
+          pids+=("$!")
+
+          (
+            ./bin/sync-overlay.sh \
+              --branch "master" \
+              --fork "${{ github.repository_owner }}/steam-overlay" \
+              --overlay "steam-overlay" \
+              --upstream "anyc/steam-overlay"
+          ) &
+          pids+=("$!")
+
+          (
+            ./bin/sync-overlay.sh \
+              --branch "master" \
+              --fork "${{ github.repository_owner }}/gentoo-zh" \
+              --overlay "gentoo-zh" \
+              --upstream "gentoo-zh/overlay"
+          ) &
+          pids+=("$!")
+
+          status=0
+          for pid in "${pids[@]}"; do
+            if ! wait "${pid}"; then
+              status=1
+            fi
+          done
+          exit "${status}"

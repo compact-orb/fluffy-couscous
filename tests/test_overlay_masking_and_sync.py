@@ -6,9 +6,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -55,6 +57,25 @@ def _git(cwd: Path, *args: str) -> str:
         check=True,
     )
     return proc.stdout.strip()
+
+
+def _extract_sync_run_block() -> str:
+    """Extract the run script block from .github/workflows/sync.yml."""
+    lines = SYNC_WORKFLOW.read_text(encoding="utf-8").splitlines()
+    in_run = False
+    block: list[str] = []
+    for line in lines:
+        if not in_run:
+            if line.strip() == "run: |":
+                in_run = True
+            continue
+        if line == "":
+            block.append("")
+        elif line.startswith("          "):
+            block.append(line[10:])
+        else:
+            break
+    return "\n".join(block) + "\n"
 
 
 def _commit_file(
@@ -139,6 +160,7 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         self.bin_dir = self.root / "bin"
         self.gh_log = self.root / "gh_calls.jsonl"
         self.gh_state = self.root / "gh_state.json"
+        self.git_log = self.root / "git_calls.jsonl"
 
         self.bin_dir.mkdir()
         self.work.mkdir()
@@ -188,16 +210,39 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         )
         gh_path.chmod(gh_path.stat().st_mode | stat.S_IXUSR)
 
-    def _run_sync(self, overlay: str = "guru") -> subprocess.CompletedProcess:
+    def _install_git_wrapper(self) -> None:
+        real_git = shutil.which("git")
+        self.assertIsNotNone(real_git)
+        git_path = self.bin_dir / "git"
+        git_path.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, subprocess, sys\n"
+            f"real_git = {real_git!r}\n"
+            "args = sys.argv[1:]\n"
+            "with open(os.environ['MOCK_GIT_LOG'], 'a', encoding='utf-8')"
+            " as f:\n"
+            "    f.write(json.dumps(args) + '\\n')\n"
+            "sys.exit(subprocess.run([real_git, *args]).returncode)\n",
+            encoding="utf-8",
+        )
+        git_path.chmod(git_path.stat().st_mode | stat.S_IXUSR)
+
+    def _run_sync(
+        self,
+        overlay: str = "guru",
+        branch: str = "master",
+        check: bool = True,
+    ) -> subprocess.CompletedProcess:
         env = os.environ.copy()
         env["PATH"] = f"{self.bin_dir}:{env['PATH']}"
         env["MOCK_GH_LOG"] = str(self.gh_log)
         env["MOCK_GH_STATE"] = str(self.gh_state)
+        env["MOCK_GIT_LOG"] = str(self.git_log)
         return subprocess.run(
             [
                 str(SYNC_SCRIPT),
                 "--branch",
-                "master",
+                branch,
                 "--fork",
                 f"compact-orb/{overlay}",
                 "--fork-url",
@@ -214,7 +259,7 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
-            check=True,
+            check=check,
         )
 
     def _gh_calls(self) -> list[list[str]]:
@@ -226,10 +271,101 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
             if line.strip()
         ]
 
+    def _git_calls(self) -> list[list[str]]:
+        if not self.git_log.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.git_log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
     def test_up_to_date_is_noop(self) -> None:
+        self._install_git_wrapper()
         res = self._run_sync("guru")
         self.assertIn("already up to date", res.stdout)
         self.assertEqual(self._gh_calls(), [])
+        calls = self._git_calls()
+        ls_remote_calls = [c for c in calls if c and c[0] == "ls-remote"]
+        fetch_calls = [c for c in calls if c and c[0] == "fetch"]
+        init_calls = [c for c in calls if c and c[0] == "init"]
+        self.assertEqual(len(ls_remote_calls), 2)
+        self.assertTrue(all("--heads" in c for c in ls_remote_calls))
+        self.assertEqual(fetch_calls, [])
+        self.assertEqual(init_calls, [])
+
+    def test_incremental_sync_uses_blobless_fork_fetch_and_no_renames(
+        self,
+    ) -> None:
+        _git(self.fork_bare, "config", "uploadpack.allowFilter", "true")
+        _git(self.upstream_bare, "config", "uploadpack.allowFilter", "true")
+        _commit_file(
+            self.work,
+            "app-misc/history/history-1.0.ebuild",
+            "EAPI=8\n" + ("# historical\n" * 64),
+            "add historical blob",
+        )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+        _git(self.work, "push", "--quiet", "fork", "master")
+
+        new_sha = _commit_file(
+            self.work,
+            "app-misc/unrelated/unrelated-2.0.ebuild",
+            "EAPI=8\n",
+            "add unrelated package",
+        )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+
+        self._install_git_wrapper()
+        self._run_sync("guru")
+
+        fork_head = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+        self.assertEqual(fork_head, new_sha)
+
+        calls = self._git_calls()
+        self.assertIn(
+            [
+                "fetch",
+                "--filter=blob:none",
+                "--no-tags",
+                "--quiet",
+                "fork",
+                "master",
+            ],
+            calls,
+        )
+        self.assertIn(
+            ["fetch", "--no-tags", "--quiet", "upstream", "master"],
+            calls,
+        )
+        self.assertTrue(
+            any(c[:3] == ["diff", "--name-only", "--no-renames"] for c in calls)
+        )
+
+    def test_missing_remote_branch_fails_without_fetch(self) -> None:
+        self._install_git_wrapper()
+        res = self._run_sync("guru", branch="nonexistent", check=False)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("not found", res.stderr)
+        self.assertEqual(
+            [c for c in self._git_calls() if c and c[0] == "fetch"], []
+        )
+
+        # Missing only on fork must also fail without fetching.
+        self.git_log.unlink()
+        _git(
+            self.work,
+            "push",
+            "--quiet",
+            "upstream",
+            "HEAD:refs/heads/feature",
+        )
+        res = self._run_sync("guru", branch="feature", check=False)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("not found", res.stderr)
+        self.assertEqual(
+            [c for c in self._git_calls() if c and c[0] == "fetch"], []
+        )
 
     def test_unrelated_package_fast_forwards_fork(self) -> None:
         new_sha = _commit_file(
@@ -318,6 +454,124 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         calls = self._gh_calls()
         self.assertEqual(calls[1][:2], ["pr", "create"])
         self.assertIn("profiles/package.mask", " ".join(calls[1]))
+
+
+class SyncWorkflowParallelTests(unittest.TestCase):
+    """Verify concurrent execution and failure propagation in sync.yml."""
+
+    def _run_workflow(
+        self, delay: float, fail_target: str = ""
+    ) -> tuple[subprocess.CompletedProcess, list[dict[str, object]], float]:
+        script = _extract_sync_run_block().replace(
+            "${{ github.repository_owner }}", "compact-orb"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bin_dir = root / "bin"
+            work_dir = root / "work"
+            (work_dir / "bin").mkdir(parents=True)
+            bin_dir.mkdir()
+            event_log = root / "events.jsonl"
+
+            gh_mock = bin_dir / "gh"
+            gh_mock.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys, time\n"
+                "log = os.environ['EVENT_LOG']\n"
+                "args = sys.argv[1:]\n"
+                "def emit(ev, target):\n"
+                "    with open(log, 'a', encoding='utf-8') as f:\n"
+                "        f.write(json.dumps({'event': ev, 'target': target,"
+                " 'ts': time.monotonic()}) + '\\n')\n"
+                "if args[:2] == ['auth', 'setup-git']:\n"
+                "    emit('auth', 'setup-git')\n"
+                "elif args[:2] == ['repo', 'sync']:\n"
+                "    target = 'gentoo-mirror'\n"
+                "    emit('start', target)\n"
+                "    time.sleep(float(os.environ['SYNC_DELAY']))\n"
+                "    emit('end', target)\n"
+                "    if os.environ.get('FAIL_TARGET') == target:\n"
+                "        sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            gh_mock.chmod(gh_mock.stat().st_mode | stat.S_IXUSR)
+
+            sync_mock = work_dir / "bin" / "sync-overlay.sh"
+            sync_mock.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys, time\n"
+                "log = os.environ['EVENT_LOG']\n"
+                "args = sys.argv[1:]\n"
+                "target = args[args.index('--overlay') + 1]\n"
+                "def emit(ev):\n"
+                "    with open(log, 'a', encoding='utf-8') as f:\n"
+                "        f.write(json.dumps({'event': ev, 'target': target,"
+                " 'ts': time.monotonic()}) + '\\n')\n"
+                "emit('start')\n"
+                "if os.environ.get('FAIL_TARGET') == target:\n"
+                "    emit('end')\n"
+                "    sys.exit(1)\n"
+                "time.sleep(float(os.environ['SYNC_DELAY']))\n"
+                "emit('end')\n",
+                encoding="utf-8",
+            )
+            sync_mock.chmod(sync_mock.stat().st_mode | stat.S_IXUSR)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env['PATH']}"
+            env["EVENT_LOG"] = str(event_log)
+            env["SYNC_DELAY"] = str(delay)
+            env["FAIL_TARGET"] = fail_target
+
+            start = time.monotonic()
+            proc = subprocess.run(
+                ["bash", "-e", "-c", script],
+                cwd=str(work_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            elapsed = time.monotonic() - start
+            events = [
+                json.loads(line)
+                for line in event_log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            return proc, events, elapsed
+
+    def test_sync_workflow_runs_four_repos_concurrently(self) -> None:
+        proc, events, _ = self._run_workflow(delay=0.25)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        auth_events = [e for e in events if e["event"] == "auth"]
+        self.assertEqual(len(auth_events), 1)
+        auth_ts = float(auth_events[0]["ts"])
+
+        expected_targets = {"gentoo-mirror", *COMMUNITY_OVERLAYS}
+        starts = {
+            str(e["target"]): float(e["ts"])
+            for e in events
+            if e["event"] == "start"
+        }
+        ends = {
+            str(e["target"]): float(e["ts"])
+            for e in events
+            if e["event"] == "end"
+        }
+        self.assertEqual(set(starts), expected_targets)
+        self.assertEqual(set(ends), expected_targets)
+        self.assertLess(auth_ts, min(starts.values()))
+        # All four syncs must overlap in flight.
+        self.assertLess(max(starts.values()), min(ends.values()))
+
+    def test_sync_workflow_waits_for_all_and_propagates_failure(self) -> None:
+        proc, events, _ = self._run_workflow(delay=0.2, fail_target="guru")
+        self.assertNotEqual(proc.returncode, 0)
+        ended_targets = {
+            str(e["target"]) for e in events if e["event"] == "end"
+        }
+        self.assertEqual(ended_targets, {"gentoo-mirror", *COMMUNITY_OVERLAYS})
 
 
 if __name__ == "__main__":
