@@ -149,6 +149,7 @@ create_file "${TARGET_ROOT}/etc/environment.d/99-ps4-mutter-cursor.conf" \
     "${mutter_cursor_env}"
 
 configure_portage_profile "${TARGET_ROOT}" "${PROFILE}"
+configure_portage_overlay_masks "${TARGET_ROOT}"
 unmount_repos
 persist_ebuild_repositories "${TARGET_ROOT}" "move" "${REPO_STAGING_DIR}"
 unmount_target_repo_staging "${REPO_STAGING_DIR}"

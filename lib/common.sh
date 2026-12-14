@@ -1571,6 +1571,22 @@ configure_portage_profile() {
         "${portage_conf_profile_dir}"
 }
 
+configure_portage_overlay_masks() {
+    local target_root target_display
+    normalize_target_root "${1-}" target_root target_display
+    log_info "Configuring Portage overlay masks for ${target_display}"
+
+    local portage_conf_dir="${target_root}/etc/portage"
+    create_directory "${portage_conf_dir}/package.mask"
+    create_directory "${portage_conf_dir}/package.unmask"
+    cp --dereference --force \
+        "${WORK_DIR}/portage/stage3/package.mask/overlays" \
+        "${portage_conf_dir}/package.mask/overlays"
+    cp --dereference --force \
+        "${WORK_DIR}/portage/stage3/package.unmask/overlays" \
+        "${portage_conf_dir}/package.unmask/overlays"
+}
+
 configure_portage() {
     local target_root target_display
     normalize_target_root "${1-}" target_root target_display
@@ -2273,6 +2289,7 @@ finalize_target_portage() {
 
     remove_portage_configuration "${target_root}"
     configure_portage_profile "${target_root}" "${profile}"
+    configure_portage_overlay_masks "${target_root}"
     unmount_repos
     persist_ebuild_repositories "${target_root}" "${persist_mode}" \
         "${source_repos_dir}"
