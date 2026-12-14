@@ -25,17 +25,49 @@ required_commands=(
 source "$(realpath \
     "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/common.sh")"
 
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 cli_define_option "PROFILE" "-p|--profile" \
     "Profile in repository:profile format" 1
 cli_define_option "INSTALL_DRIVE" "-d|--drive" "Target disk device" 1
 cli_define_option "SWAP_SIZE_GIB" "-s|--swap" "Swap size in GiB" 1
 cli_define_flag "ENCRYPT" "-e|--encrypt" "Enable LUKS encryption"
 cli_define_option "USERNAME" "-u|--user" "Standard user username" 0
-cli_define_option "PASSWORD" "--password" "Standard user password" 0
-cli_define_option "TPM2_PIN" "--pin" "TPM2 LUKS PIN" 0
+cli_define_option "PASSWORD" "--password" \
+    "Standard user password (deprecated; exposes secret in argv)" 0
+cli_define_option "PASSWORD_FILE" "--password-file" \
+    "File containing standard user password" 0
+cli_define_option "TPM2_PIN" "--pin" \
+    "TPM2 LUKS PIN (deprecated; exposes secret in argv)" 0
+cli_define_option "TPM2_PIN_FILE" "--pin-file" \
+    "File containing TPM2 LUKS PIN" 0
 
 cli_parse "${@}"
-readonly PROFILE INSTALL_DRIVE SWAP_SIZE_GIB ENCRYPT
+validate_non_negative_integer "${SWAP_SIZE_GIB}" "swap size" || exit 1
+if [[ -n "${USERNAME:-}" ]] && ! validate_username "${USERNAME}"; then
+    log_error \
+        "Invalid username '${USERNAME}': use [a-z_][a-z0-9_-]*, not root."
+    exit 1
+fi
+if [[ -n "${PASSWORD:-}" && -n "${PASSWORD_FILE:-}" ]]; then
+    log_error "Cannot specify both --password and --password-file."
+    exit 1
+fi
+if [[ -n "${TPM2_PIN:-}" && -n "${TPM2_PIN_FILE:-}" ]]; then
+    log_error "Cannot specify both --pin and --pin-file."
+    exit 1
+fi
+if [[ -n "${PASSWORD_FILE:-}" && ! -r "${PASSWORD_FILE}" ]]; then
+    log_error "Password file not readable: ${PASSWORD_FILE}"
+    exit 1
+fi
+if [[ -n "${TPM2_PIN_FILE:-}" && ! -r "${TPM2_PIN_FILE}" ]]; then
+    log_error "TPM2 PIN file not readable: ${TPM2_PIN_FILE}"
+    exit 1
+fi
+readonly PROFILE INSTALL_DRIVE SWAP_SIZE_GIB ENCRYPT \
+    PASSWORD_FILE TPM2_PIN_FILE
 readonly TARGET_ARCH="$(get_profile_arch "${PROFILE}")"
 
 check_root
@@ -62,14 +94,35 @@ if [[ "${_INSTALL_UNSHARED:-0}" != "1" ]]; then
         env _INSTALL_UNSHARED=1 "$0" "${@}"
 fi
 
+if [[ -n "${PASSWORD_FILE}" ]]; then
+    IFS= read -r PASSWORD < "${PASSWORD_FILE}" || true
+    if [[ -z "${PASSWORD}" ]]; then
+        log_error "Password file is empty: ${PASSWORD_FILE}"
+        exit 1
+    fi
+elif [[ -n "${PASSWORD:-}" ]]; then
+    log_warn \
+        "--password exposes secret in argv; use --password-file or prompt."
+fi
+
+if [[ -n "${TPM2_PIN_FILE}" ]]; then
+    IFS= read -r TPM2_PIN < "${TPM2_PIN_FILE}" || true
+    if [[ -z "${TPM2_PIN}" ]]; then
+        log_error "TPM2 PIN file is empty: ${TPM2_PIN_FILE}"
+        exit 1
+    fi
+elif [[ -n "${TPM2_PIN:-}" ]]; then
+    log_warn "--pin exposes secret in argv; use --pin-file or prompt."
+fi
+
 if [[ -z "${USERNAME:-}" ]]; then
     while true; do
         read -r -p "Enter username for standard user: " USERNAME
-        if [[ "${USERNAME}" =~ ^[a-z_][a-z0-9_-]*$ ]] && \
-            [[ "${USERNAME}" != "root" ]]; then
+        if validate_username "${USERNAME}"; then
             break
         fi
-        log_error "Invalid username. Use lowercase letters, numbers, '_', or '-', and not root."
+        log_error \
+            "Invalid username. Use [a-z_][a-z0-9_-]*, and not root."
     done
 fi
 
@@ -135,7 +188,15 @@ if (( ENCRYPT )); then
     # Pause execution so user has time to record the recovery key.
     readonly RECOVERY_KEY="$(head --bytes=20 /dev/urandom | base32 | \
         fold --width=5 | paste --delimiters='-' --serial -)"
-    luks_key_file="$(mktemp)"
+    luks_key_file=""
+    if [[ -d "/run" && -w "/run" ]]; then
+        luks_key_file="$(mktemp --tmpdir="/run" \
+            "fluffy-luks-key.XXXXXX" 2> /dev/null)" || luks_key_file=""
+    fi
+    if [[ -z "${luks_key_file}" ]]; then
+        luks_key_file="$(mktemp --tmpdir "fluffy-luks-key.XXXXXX")"
+    fi
+    register_secret_temp_file "${luks_key_file}"
     chmod 0600 "${luks_key_file}"
     printf "%s" "${RECOVERY_KEY}" > "${luks_key_file}"
 
@@ -158,10 +219,23 @@ if (( ENCRYPT )); then
     # Enroll TPM2 PCR 7 (Secure Boot state) with a PIN so the disk
     # unlocks at boot only when the boot state matches.
     log_info "Enrolling TPM2 device with PIN (PCR 7)..."
-    tpm2_creds_dir="$(mktemp --directory)"
+    tpm2_creds_dir=""
+    if [[ -d "/run" && -w "/run" ]]; then
+        tpm2_creds_dir="$(mktemp --directory --tmpdir="/run" \
+            "fluffy-tpm2-creds.XXXXXX" 2> /dev/null)" || tpm2_creds_dir=""
+    fi
+    if [[ -z "${tpm2_creds_dir}" ]]; then
+        tpm2_creds_dir="$(mktemp --directory --tmpdir \
+            "fluffy-tpm2-creds.XXXXXX")"
+    fi
+    register_secret_temp_dir "${tpm2_creds_dir}"
     chmod 0700 "${tpm2_creds_dir}"
-    printf "%s" "${TPM2_PIN}" > \
-        "${tpm2_creds_dir}/cryptenroll.new-tpm2-pin"
+    tpm2_pin_file="${tpm2_creds_dir}/cryptenroll.new-tpm2-pin"
+    register_secret_temp_file "${tpm2_pin_file}"
+    (
+        umask 0077
+        printf "%s" "${TPM2_PIN}" > "${tpm2_pin_file}"
+    )
 
     CREDENTIALS_DIRECTORY="${tpm2_creds_dir}" systemd-cryptenroll \
         --tpm2-device="auto" \
@@ -170,9 +244,9 @@ if (( ENCRYPT )); then
         --unlock-key-file="${luks_key_file}" \
         "${ROOT_PARTITION}"
 
-    shred --remove "${tpm2_creds_dir}/cryptenroll.new-tpm2-pin"
+    shred --remove "${tpm2_pin_file}"
     remove_directory "${tpm2_creds_dir}"
-    unset tpm2_creds_dir TPM2_PIN
+    unset tpm2_pin_file tpm2_creds_dir TPM2_PIN
 
     managed_cryptsetup open \
         --key-file "${luks_key_file}" \
@@ -292,8 +366,8 @@ chroot_run \
     "${INSTALL_MOUNT_DIR}" '
     passwd --lock "root" < /dev/null
     useradd --create-home --groups wheel --shell /bin/bash \
-        --user-group "${USERNAME}" < /dev/null
-    passwd --stdin "${USERNAME}"
+        --user-group -- "${USERNAME}" < /dev/null
+    passwd --stdin -- "${USERNAME}"
     ' < <(printf '%s\n' "${PASSWORD}")
 unset USERNAME PASSWORD
 
