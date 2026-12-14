@@ -105,7 +105,21 @@ s3_rclone version
         self.assertEqual(proc.returncode, 0, msg=stderr)
 
         args = args_file.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(args, ["--transfers", "16", "--verbose", "version"])
+        self.assertEqual(
+            args,
+            [
+                "--multi-thread-streams",
+                "16",
+                "--s3-chunk-size",
+                "32M",
+                "--s3-upload-concurrency",
+                "8",
+                "--transfers",
+                "16",
+                "--verbose",
+                "version",
+            ],
+        )
 
         captured = dict(
             line.split("=", 1)
