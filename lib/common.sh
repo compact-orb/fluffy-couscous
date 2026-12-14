@@ -338,7 +338,7 @@ copy_file() {
 
 recursive_copy() {
     log_debug "Recursively copying ${1} to ${2}"
-    cp --dereference --recursive "${1}" "${2}"
+    cp --no-dereference --recursive --remove-destination "${1}" "${2}"
 }
 
 create_empty_file() {
@@ -354,6 +354,289 @@ create_file() {
 create_symbolic_link() {
     log_debug "Creating symbolic link from ${1} to ${2}"
     ln --force --no-dereference --symbolic "${1}" "${2}"
+}
+
+validate_chroot_path() {
+    local target_root="${1:-}"
+    local target_path="${2:-}"
+
+    if [[ -z "${target_root}" || ! -d "${target_root}" ]]; then
+        log_error "Invalid chroot target root: ${target_root:-<empty>}"
+        return 1
+    fi
+
+    local real_root
+    real_root="$(realpath --canonicalize-existing -- "${target_root}" \
+        2> /dev/null)" || {
+        log_error "Failed to resolve chroot target root: ${target_root}"
+        return 1
+    }
+    real_root="${real_root%/}"
+    if [[ -z "${real_root}" ]]; then
+        log_error "Refusing filesystem root '/' as chroot target root"
+        return 1
+    fi
+
+    local root_clean="${target_root%/}"
+    local path_clean="${target_path%/}"
+    local rel_path=""
+    if [[ "${path_clean}" == "${root_clean}/"* ]]; then
+        rel_path="${path_clean#"${root_clean}/"}"
+    elif [[ "${path_clean}" == "${real_root}/"* ]]; then
+        rel_path="${path_clean#"${real_root}/"}"
+    else
+        log_error "Path '${target_path}' is outside '${target_root}'"
+        return 1
+    fi
+
+    local -a parts=()
+    IFS='/' read -r -a parts <<< "${rel_path}"
+    local cur="${real_root}"
+    local has_part=0
+    local part
+    for part in "${parts[@]}"; do
+        if [[ -z "${part}" ]]; then
+            continue
+        fi
+        if [[ "${part}" == "." || "${part}" == ".." ]]; then
+            log_error "Unsafe path component '${part}' in '${target_path}'"
+            return 1
+        fi
+        has_part=1
+        cur="${cur}/${part}"
+        if [[ -L "${cur}" ]]; then
+            log_error "Refusing to follow symlink inside chroot: ${cur}"
+            return 1
+        fi
+    done
+
+    if (( has_part == 0 )); then
+        log_error "Empty relative chroot path: ${target_path}"
+        return 1
+    fi
+
+    local resolved
+    resolved="$(realpath --canonicalize-missing -- "${cur}" 2> /dev/null)" || {
+        log_error "Failed to canonicalize chroot path: ${target_path}"
+        return 1
+    }
+    if [[ "${resolved}" != "${real_root}/"* ]]; then
+        log_error "Path '${target_path}' resolves outside '${real_root}'"
+        return 1
+    fi
+}
+
+validate_chroot_read_path() {
+    local target_root="${1:-}"
+    local target_path="${2:-}"
+
+    if [[ -z "${target_root}" || ! -d "${target_root}" ]]; then
+        log_error "Invalid chroot target root: ${target_root:-<empty>}"
+        return 1
+    fi
+
+    local real_root real_path
+    real_root="$(realpath --canonicalize-existing -- "${target_root}" \
+        2> /dev/null)" || return 1
+    real_root="${real_root%/}"
+    if [[ -z "${real_root}" ]]; then
+        log_error "Refusing filesystem root '/' as chroot target root"
+        return 1
+    fi
+
+    real_path="$(realpath --canonicalize-existing -- "${target_path}" \
+        2> /dev/null)" || {
+        log_error "Chroot read path not found: ${target_path}"
+        return 1
+    }
+    if [[ "${real_path}" != "${real_root}/"* ]]; then
+        log_error "Chroot read path '${target_path}' escapes '${real_root}'"
+        return 1
+    fi
+}
+
+chroot_validate_tree() {
+    local target_root="${1}"
+    local tree_path="${2}"
+
+    validate_chroot_path "${target_root}" "${tree_path}" || return 1
+    if [[ ! -d "${tree_path}" ]]; then
+        log_error "Chroot tree path is not a directory: ${tree_path}"
+        return 1
+    fi
+
+    local real_root
+    real_root="$(realpath --canonicalize-existing -- "${target_root}")"
+    real_root="${real_root%/}"
+
+    local link resolved
+    while IFS= read -r -d '' link; do
+        resolved="$(realpath --canonicalize-missing -- "${link}" \
+            2> /dev/null)" || {
+            log_error "Failed to resolve symlink inside chroot: ${link}"
+            return 1
+        }
+        if [[ "${resolved}" != "${real_root}" && \
+            "${resolved}" != "${real_root}/"* ]]; then
+            log_error "Refusing symlink escaping chroot: ${link}"
+            return 1
+        fi
+    done < <(find "${tree_path}" -type l -print0)
+}
+
+chroot_create_directory() {
+    local target_root="${1}"
+    local dir_path="${2}"
+
+    validate_chroot_path "${target_root}" "${dir_path}" || return 1
+
+    local real_root
+    real_root="$(realpath --canonicalize-existing -- "${target_root}")"
+    real_root="${real_root%/}"
+    local root_clean="${target_root%/}"
+    local path_clean="${dir_path%/}"
+    local rel_path=""
+    if [[ "${path_clean}" == "${root_clean}/"* ]]; then
+        rel_path="${path_clean#"${root_clean}/"}"
+    else
+        rel_path="${path_clean#"${real_root}/"}"
+    fi
+
+    local -a parts=()
+    IFS='/' read -r -a parts <<< "${rel_path}"
+    local cur="${real_root}"
+    local part
+    for part in "${parts[@]}"; do
+        if [[ -z "${part}" ]]; then
+            continue
+        fi
+        cur="${cur}/${part}"
+        if [[ -L "${cur}" ]]; then
+            log_error "Refusing to follow symlink inside chroot: ${cur}"
+            return 1
+        fi
+        if [[ -d "${cur}" ]]; then
+            continue
+        fi
+        if [[ -e "${cur}" ]]; then
+            log_error "Chroot path exists and is not a directory: ${cur}"
+            return 1
+        fi
+        log_debug "Creating ${cur}"
+        mkdir "${cur}"
+    done
+}
+
+chroot_create_nocow_directory() {
+    local target_root="${1}"
+    local dir_path="${2}"
+
+    chroot_create_directory "${target_root}" "${dir_path}" || return 1
+    if [[ -z "$(find "${dir_path}" -mindepth 1 -maxdepth 1 -print -quit \
+        2> /dev/null)" ]]; then
+        chattr +C "${dir_path}" 2> /dev/null || true
+    fi
+}
+
+chroot_chmod() {
+    local target_root="${1}"
+    local mode="${2}"
+    local target_path="${3}"
+
+    validate_chroot_path "${target_root}" "${target_path}" || return 1
+    if [[ ! -e "${target_path}" || -L "${target_path}" ]]; then
+        log_error "Refusing to chmod missing or symlink path: ${target_path}"
+        return 1
+    fi
+    chmod "${mode}" "${target_path}"
+}
+
+chroot_create_empty_file() {
+    local target_root="${1}"
+    local file_path="${2}"
+    local mode="${3:-0644}"
+
+    validate_chroot_path "${target_root}" "${file_path}" || return 1
+    local parent_dir
+    parent_dir="$(dirname "${file_path}")"
+    if [[ ! -d "${parent_dir}" || -L "${parent_dir}" ]]; then
+        log_error "Invalid parent directory for chroot file: ${parent_dir}"
+        return 1
+    fi
+    if [[ -d "${file_path}" ]]; then
+        log_error "Refusing to overwrite directory with file: ${file_path}"
+        return 1
+    fi
+
+    log_debug "Creating empty file ${file_path}"
+    local tmp_file
+    tmp_file="$(mktemp --tmpdir="${parent_dir}" ".fluffy-tmp.XXXXXX")" || \
+        return 1
+    if ! chmod "${mode}" "${tmp_file}" || \
+        ! mv --no-target-directory "${tmp_file}" "${file_path}"; then
+        rm --force "${tmp_file}"
+        return 1
+    fi
+}
+
+chroot_create_file() {
+    local target_root="${1}"
+    local file_path="${2}"
+    local content="${3}"
+    local mode="${4:-0644}"
+
+    validate_chroot_path "${target_root}" "${file_path}" || return 1
+    local parent_dir
+    parent_dir="$(dirname "${file_path}")"
+    if [[ ! -d "${parent_dir}" || -L "${parent_dir}" ]]; then
+        log_error "Invalid parent directory for chroot file: ${parent_dir}"
+        return 1
+    fi
+    if [[ -d "${file_path}" ]]; then
+        log_error "Refusing to overwrite directory with file: ${file_path}"
+        return 1
+    fi
+
+    log_debug "Creating file ${file_path}"
+    local tmp_file
+    tmp_file="$(mktemp --tmpdir="${parent_dir}" ".fluffy-tmp.XXXXXX")" || \
+        return 1
+    if ! printf "%s\n" "${content}" > "${tmp_file}" || \
+        ! chmod "${mode}" "${tmp_file}" || \
+        ! mv --no-target-directory "${tmp_file}" "${file_path}"; then
+        rm --force "${tmp_file}"
+        return 1
+    fi
+}
+
+chroot_install_file() {
+    local target_root="${1}"
+    local src_file="${2}"
+    local dst_path="${3}"
+    local mode="${4:-0644}"
+
+    validate_chroot_path "${target_root}" "${dst_path}" || return 1
+    local parent_dir
+    parent_dir="$(dirname "${dst_path}")"
+    if [[ ! -d "${parent_dir}" || -L "${parent_dir}" ]]; then
+        log_error "Invalid parent directory for chroot file: ${parent_dir}"
+        return 1
+    fi
+    if [[ -d "${dst_path}" ]]; then
+        log_error "Refusing to overwrite directory with file: ${dst_path}"
+        return 1
+    fi
+
+    log_debug "Installing ${src_file} to ${dst_path}"
+    local tmp_file
+    tmp_file="$(mktemp --tmpdir="${parent_dir}" ".fluffy-tmp.XXXXXX")" || \
+        return 1
+    if ! cp --dereference "${src_file}" "${tmp_file}" || \
+        ! chmod "${mode}" "${tmp_file}" || \
+        ! mv --no-target-directory "${tmp_file}" "${dst_path}"; then
+        rm --force "${tmp_file}"
+        return 1
+    fi
 }
 
 verify_file() {
@@ -1746,42 +2029,51 @@ sync-uri = ${repo_url}/${repo_profile}"
 prepare_chroot_filesystem() {
     local target_root="${1}"
 
-    create_directory "${target_root}/etc"
+    chroot_create_directory "${target_root}" "${target_root}/etc" || return 1
     # Keep /etc/resolv.conf if it is already a symlink (for example, to
     # systemd-resolved's stub-resolv.conf).
     if [[ ! -L "${target_root}/etc/resolv.conf" ]]; then
-        cp --dereference --force "/etc/resolv.conf" \
-            "${target_root}/etc/resolv.conf"
+        chroot_install_file "${target_root}" "/etc/resolv.conf" \
+            "${target_root}/etc/resolv.conf" || return 1
     fi
 
-    create_directory "${target_root}/proc"
-    create_directory "${target_root}/sys"
-    create_directory "${target_root}/run"
-    create_directory "${target_root}/run/lock"
-    chmod 1777 "${target_root}/run/lock"
-    create_directory "${target_root}/dev"
-    create_directory "${target_root}/dev/pts"
-    create_directory "${target_root}/dev/shm"
-    chmod 1777 "${target_root}/dev/shm"
-    create_directory "${target_root}/var/cache/binpkgs"
-    create_nocow_directory "${target_root}/var/cache/distfiles"
-    create_directory "${target_root}/var/tmp"
-    create_directory "${target_root}/.oldroot"
+    chroot_create_directory "${target_root}" "${target_root}/proc" || return 1
+    chroot_create_directory "${target_root}" "${target_root}/sys" || return 1
+    chroot_create_directory "${target_root}" "${target_root}/run" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/run/lock" || return 1
+    chroot_chmod "${target_root}" 1777 "${target_root}/run/lock" || return 1
+    chroot_create_directory "${target_root}" "${target_root}/dev" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/dev/pts" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/dev/shm" || return 1
+    chroot_chmod "${target_root}" 1777 "${target_root}/dev/shm" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/var/cache/binpkgs" || return 1
+    chroot_create_nocow_directory "${target_root}" \
+        "${target_root}/var/cache/distfiles" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/var/tmp" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/.oldroot" || return 1
 
-    [[ -c "${target_root}/dev/null" ]] || \
-        mknod --mode="0666" "${target_root}/dev/null" c 1 3
-    [[ -c "${target_root}/dev/zero" ]] || \
-        mknod --mode="0666" "${target_root}/dev/zero" c 1 5
-    [[ -c "${target_root}/dev/full" ]] || \
-        mknod --mode="0666" "${target_root}/dev/full" c 1 7
-    [[ -c "${target_root}/dev/random" ]] || \
-        mknod --mode="0666" "${target_root}/dev/random" c 1 8
-    [[ -c "${target_root}/dev/urandom" ]] || \
-        mknod --mode="0666" "${target_root}/dev/urandom" c 1 9
-    [[ -c "${target_root}/dev/tty" ]] || \
-        mknod --mode="0666" "${target_root}/dev/tty" c 5 0
-    [[ -c "${target_root}/dev/console" ]] || \
-        mknod --mode="0600" "${target_root}/dev/console" c 5 1
+    local dev_spec dev_name dev_mode dev_major dev_minor dev_node
+    for dev_spec in \
+        "null 0666 1 3" \
+        "zero 0666 1 5" \
+        "full 0666 1 7" \
+        "random 0666 1 8" \
+        "urandom 0666 1 9" \
+        "tty 0666 5 0" \
+        "console 0600 5 1"; do
+        IFS=" " read -r dev_name dev_mode dev_major dev_minor <<< "${dev_spec}"
+        dev_node="${target_root}/dev/${dev_name}"
+        validate_chroot_path "${target_root}" "${dev_node}" || return 1
+        [[ -c "${dev_node}" ]] || \
+            mknod --mode="${dev_mode}" "${dev_node}" c \
+                "${dev_major}" "${dev_minor}" || return 1
+    done
 
     create_symbolic_link "pts/ptmx" "${target_root}/dev/ptmx"
     create_symbolic_link "/proc/self/fd" "${target_root}/dev/fd"
@@ -1915,7 +2207,7 @@ chroot_run() {
     local real_target_root
     real_target_root="$(realpath "${target_root}")"
 
-    prepare_chroot_filesystem "${real_target_root}"
+    prepare_chroot_filesystem "${real_target_root}" || return 1
 
     local -a chroot_env=(
         "HOME=/root"
@@ -2231,17 +2523,30 @@ ${SWAP_MOUNT_OPTIONS},subvol=@swap 0 0"
 
     local fstab_content
     fstab_content="$(printf '%s\n' "${entries[@]}")"
-    create_file "${fstab_file}" "${fstab_content}"
+    chroot_create_directory "${target_root}" "${target_root}/etc" || return 1
+    chroot_create_file "${target_root}" "${fstab_file}" "${fstab_content}" \
+        || return 1
 }
 
 install_secureboot_cert() {
     local target_root="${1}"
     local dest_cert="${target_root}/boot/Secure Boot Certificate.der"
 
+    chroot_create_directory "${target_root}" "${target_root}/boot" || return 1
+    validate_chroot_path "${target_root}" "${dest_cert}" || return 1
+
     log_info "Exporting Secure Boot certificate to ESP"
-    openssl x509 -inform "PEM" -outform "DER" \
+    local tmp_cert
+    tmp_cert="$(mktemp)" || return 1
+    if ! openssl x509 -inform "PEM" -outform "DER" \
         -in "${SECUREBOOT_CERT_FILE}" \
-        -out "${dest_cert}"
+        -out "${tmp_cert}" || \
+        ! chroot_install_file "${target_root}" "${tmp_cert}" \
+            "${dest_cert}" "0644"; then
+        rm --force "${tmp_cert}"
+        return 1
+    fi
+    rm --force "${tmp_cert}"
 }
 
 _persist_ebuild_repository() {
@@ -2308,8 +2613,9 @@ persist_ebuild_repositories() {
         load_ebuild_repositories
     fi
 
+    create_directory "${target_root}"
     local target_repos_dir="${target_root}/var/db/repos"
-    create_directory "${target_repos_dir}"
+    chroot_create_directory "${target_root}" "${target_repos_dir}" || return 1
     chown 250:250 "${target_repos_dir}"
 
     local transfer_mode
@@ -2377,6 +2683,9 @@ finalize_target_portage() {
     configure_portage_overlay_masks "${target_root}"
     unmount_repos
     persist_ebuild_repositories "${target_root}" "${persist_mode}" \
-        "${source_repos_dir}"
-    create_empty_file "${target_root}/etc/portage/make.conf"
+        "${source_repos_dir}" || return 1
+    chroot_create_directory "${target_root}" "${target_root}/etc/portage" \
+        || return 1
+    chroot_create_empty_file "${target_root}" \
+        "${target_root}/etc/portage/make.conf" || return 1
 }
