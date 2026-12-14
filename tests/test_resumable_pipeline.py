@@ -40,9 +40,25 @@ class TestPublishResumeStage(unittest.TestCase):
         *,
         stage_type: str = "stage3",
         resume_stage_file: str | None = None,
+        resume_encryption_key: str | None = "test-ci-resume-key",
         fail_on_call: int = 0,
         use_or_list: bool = False,
+        upload_capture_dir: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        capture_snippet = ""
+        if upload_capture_dir is not None:
+            capture_snippet = f"""
+    local src_dir=""
+    for arg in "$@"; do
+        if [[ -d "${{arg}}" ]]; then
+            src_dir="${{arg}}"
+            break
+        fi
+    done
+    if [[ -n "${{src_dir}}" ]]; then
+        cp "${{src_dir}}"/* "{upload_capture_dir}/"
+    fi
+"""
         script = f"""
 set -euo pipefail
 source "{REPO_ROOT}/lib/common.sh"
@@ -67,10 +83,10 @@ tar() {{
             --file=*) out="${{arg#--file=}}" ;;
         esac
     done
-    printf 'fake-image' > "${{out}}"
+    printf 'fake-criu-memory-image' > "${{out}}"
 }}
 sign_file() {{
-    printf 'fake-sig' > "$2"
+    printf 'fake-sig:%s' "$(basename "$1")" > "$2"
 }}
 s3_rclone() {{
     RCLONE_CALLS=$(( RCLONE_CALLS + 1 ))
@@ -84,6 +100,7 @@ s3_rclone() {{
         fi
         prev="${{arg}}"
     done
+{capture_snippet}
     if (( FAIL_ON_CALL > 0 && RCLONE_CALLS == FAIL_ON_CALL )); then
         return 1
     fi
@@ -94,6 +111,12 @@ s3_rclone() {{
             script += f'export RESUME_STAGE_FILE="{resume_stage_file}"\n'
         else:
             script += "unset RESUME_STAGE_FILE || true\n"
+        if resume_encryption_key is not None:
+            script += (
+                f'export RESUME_ENCRYPTION_KEY="{resume_encryption_key}"\n'
+            )
+        else:
+            script += "unset RESUME_ENCRYPTION_KEY || true\n"
 
         call_cmd = (
             f'publish_resume_stage "{self.target_root}" '
@@ -134,9 +157,10 @@ s3_rclone() {{
         self.assertEqual(
             uploaded,
             [
-                "stage3-init-default-linux-amd64-23.0-resume-98765.img.tar.zst",
                 "stage3-init-default-linux-amd64-23.0-resume-98765"
-                ".img.tar.zst.sig",
+                ".img.tar.zst.gpg",
+                "stage3-init-default-linux-amd64-23.0-resume-98765"
+                ".img.tar.zst.gpg.sig",
             ],
         )
         tar_args = self.tar_log.read_text(encoding="utf-8").splitlines()
@@ -167,6 +191,72 @@ s3_rclone() {{
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertFalse(self.resume_stage_file.exists())
+
+    def test_fails_closed_when_resume_encryption_key_is_unset(self) -> None:
+        result = self._run_publish_resume_stage(
+            stage_type="stage3",
+            resume_stage_file=str(self.resume_stage_file),
+            resume_encryption_key=None,
+            use_or_list=True,
+        )
+        self.assertEqual(result.returncode, 42)
+        self.assertIn("RESUME_ENCRYPTION_KEY", result.stderr)
+        self.assertFalse(self.call_log.exists())
+        self.assertFalse(self.resume_stage_file.exists())
+
+    def test_uploads_ciphertext_requiring_ci_key_to_decrypt(self) -> None:
+        capture_dir = self.tmp / "uploaded"
+        capture_dir.mkdir()
+        key = "ci-only-resume-secret-98765"
+        result = self._run_publish_resume_stage(
+            stage_type="stage3",
+            resume_encryption_key=key,
+            upload_capture_dir=capture_dir,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+        enc_name = (
+            "stage3-default-linux-amd64-23.0-resume-98765.img.tar.zst.gpg"
+        )
+        enc_path = capture_dir / enc_name
+        sig_path = capture_dir / f"{enc_name}.sig"
+        self.assertTrue(enc_path.is_file())
+        self.assertTrue(sig_path.is_file())
+        # Plaintext must not appear in the uploaded object.
+        self.assertNotIn(b"fake-criu-memory-image", enc_path.read_bytes())
+        # Signature was generated over the encrypted file (encrypt-then-sign).
+        self.assertEqual(
+            sig_path.read_text(encoding="utf-8"), f"fake-sig:{enc_name}"
+        )
+
+        # Decrypting with the wrong key fails.
+        bad_script = f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+RESUME_ENCRYPTION_KEY="wrong-key" decrypt_resume_file "{enc_path}"
+"""
+        bad = subprocess.run(
+            ["bash", "-c", bad_script],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertNotEqual(bad.returncode, 0)
+
+        # Decrypting with the CI key recovers the exact original archive.
+        good_script = f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+RESUME_ENCRYPTION_KEY="{key}" decrypt_resume_file "{enc_path}"
+"""
+        good = subprocess.run(
+            ["bash", "-c", good_script],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(good.returncode, 0, msg=good.stderr)
+        self.assertEqual(good.stdout, "fake-criu-memory-image")
 
 
 class TestResumableWorkflowStructure(unittest.TestCase):
@@ -344,12 +434,35 @@ class TestResumableWorkflowStructure(unittest.TestCase):
 
     def test_composite_action_restores_sparse_tar_resume_image(self) -> None:
         text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
-        self.assertIn(".img.tar.zst", text)
+        self.assertIn(".img.tar.zst.gpg", text)
         self.assertNotIn(".img.zst", text)
+        self.assertIn("RESUME_ENCRYPTION_KEY", text)
+        self.assertIn("decrypt_resume_file", text)
         self.assertIn('sudo tar --directory="/" --extract', text)
         self.assertIn("--sparse", text)
         self.assertIn('--use-compress-program="zstd"', text)
         self.assertNotIn("zstd --decompress", text)
+
+        profile_text = PROFILE_YML.read_text(encoding="utf-8")
+        self.assertIn(
+            "resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}",
+            profile_text,
+        )
+        for wf_name in (
+            "_resumable-pipeline.yml",
+            "bootstrap.yml",
+            "build.yml",
+            "update.yml",
+        ):
+            wf_text = (WORKFLOWS_DIR / wf_name).read_text(encoding="utf-8")
+            self.assertIn(
+                "RESUME_ENCRYPTION_KEY: ${{ secrets.RESUME_ENCRYPTION_KEY }}",
+                wf_text,
+            )
+        build_install_text = (
+            REPO_ROOT / "bin" / "build-install.sh"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("RESUME_ENCRYPTION_KEY", build_install_text)
 
     def test_composite_action_preserves_host_packages_and_start_time(
         self,

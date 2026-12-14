@@ -102,6 +102,9 @@ on:
       STORAGETO_KEY:
         description: Optional storage.to API key for artifact uploads
         required: false
+      RESUME_ENCRYPTION_KEY:
+        description: Passphrase for symmetric GPG encryption of resume snapshots
+        required: true
 
 permissions:
   contents: read
@@ -187,3 +190,4 @@ jobs:
       S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
       SECUREBOOT_KEY: ${{ secrets.SECUREBOOT_KEY }}
       STORAGETO_KEY: ${{ secrets.STORAGETO_KEY }}
+      RESUME_ENCRYPTION_KEY: ${{ secrets.RESUME_ENCRYPTION_KEY }}

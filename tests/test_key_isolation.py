@@ -104,6 +104,7 @@ class TestKeyIsolation(unittest.TestCase):
         env["TMPDIR"] = str(self.tmp)
         env["SIGNING_KEY"] = self.signing_key
         env["SECUREBOOT_KEY"] = "INERT-TEST-SECUREBOOT-MARKER"
+        env["RESUME_ENCRYPTION_KEY"] = "INERT-TEST-RESUME-KEY-MARKER"
         env.pop("GNUPGHOME", None)
         return env
 

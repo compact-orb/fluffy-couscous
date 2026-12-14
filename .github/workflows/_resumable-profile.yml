@@ -41,6 +41,9 @@ on:
       STORAGETO_KEY:
         description: Optional storage.to API key for artifact uploads
         required: false
+      RESUME_ENCRYPTION_KEY:
+        description: Passphrase for symmetric GPG encryption of resume snapshots
+        required: true
 
 permissions:
   contents: read
@@ -76,6 +79,7 @@ jobs:
           s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
           storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-2:
     name: Attempt 2
@@ -113,6 +117,7 @@ jobs:
           s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
           storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-3:
     name: Attempt 3
@@ -150,6 +155,7 @@ jobs:
           s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
           storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-4:
     name: Attempt 4
@@ -187,6 +193,7 @@ jobs:
           s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
           storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-5:
     name: Attempt 5
@@ -224,6 +231,7 @@ jobs:
           s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
           storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-6:
     name: Attempt 6
@@ -261,6 +269,7 @@ jobs:
           s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
           storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-7:
     name: Attempt 7
@@ -298,6 +307,7 @@ jobs:
           s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
           storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-8:
     name: Attempt 8
@@ -335,6 +345,7 @@ jobs:
           s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
           storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   cleanup:
     name: Cleanup Snapshots

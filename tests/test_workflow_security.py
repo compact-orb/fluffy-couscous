@@ -170,6 +170,7 @@ class TestWorkflowSecurity(unittest.TestCase):
             "inputs.s3_secret_access_key",
             "inputs.secureboot_key",
             "inputs.storageto_key",
+            "inputs.resume_encryption_key",
         ):
             self.assertNotIn(
                 secret_input,
@@ -182,6 +183,7 @@ class TestWorkflowSecurity(unittest.TestCase):
         download_part, run_part = exec_part.split(run_marker, 1)
 
         self.assertIn("inputs.s3_secret_access_key", download_part)
+        self.assertIn("inputs.resume_encryption_key", download_part)
         self.assertNotIn("inputs.signing_key", download_part)
         self.assertNotIn("inputs.secureboot_key", download_part)
         self.assertNotIn("inputs.storageto_key", download_part)
@@ -191,6 +193,7 @@ class TestWorkflowSecurity(unittest.TestCase):
             "inputs.s3_secret_access_key",
             "inputs.secureboot_key",
             "inputs.storageto_key",
+            "inputs.resume_encryption_key",
         ):
             self.assertIn(secret_input, run_part)
 

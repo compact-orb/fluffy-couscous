@@ -521,7 +521,7 @@ has_resume_stage() {
     validate_relative_path "${repo_profile}" "profile path" || return 1
 
     local stage_prefix="${stage_type}-${repo_profile//\//-}"
-    local image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst"
+    local image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst.gpg"
 
     local output
     output="$(s3_rclone lsf \
@@ -550,7 +550,8 @@ list_resume_objects() {
 
     validate_path_segment "${resume_id}" "resume ID" || return 1
 
-    s3_rclone lsf --files-only --include "*-resume-${resume_id}.img.tar.zst" \
+    s3_rclone lsf --files-only \
+        --include "*-resume-${resume_id}.img.tar.zst.gpg" \
         ":s3:${S3_BUCKET_NAME}/resumes/" 2> /dev/null | \
         tr --delete '\r' || true
 }
@@ -578,7 +579,8 @@ resolve_resume_stage() {
 
     local stage_type expected
     for stage_type in "${@}"; do
-        expected="${stage_type}-${profile_slug}-resume-${resume_id}.img.tar.zst"
+        expected="${stage_type}-${profile_slug}-resume-${resume_id}"
+        expected+=".img.tar.zst.gpg"
         if [[ -v existing["${expected}"] ]]; then
             printf '%s\n' "${stage_type}"
             return 0
@@ -608,7 +610,8 @@ list_resumable_profiles() {
         parsed_profile="$(parse_profile "${profile}")" || return 1
         IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
         profile_slug="${repo_profile//\//-}"
-        expected="${stage_type}-${profile_slug}-resume-${resume_id}.img.tar.zst"
+        expected="${stage_type}-${profile_slug}-resume-${resume_id}"
+        expected+=".img.tar.zst.gpg"
         if [[ -v existing["${expected}"] ]]; then
             printf '%s\n' "${profile}"
         fi
@@ -682,16 +685,23 @@ publish_resume_stage() {
     IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
     validate_relative_path "${repo_profile}" "profile path" || return 1
 
+    if [[ -z "${RESUME_ENCRYPTION_KEY:-}" ]]; then
+        log_error "RESUME_ENCRYPTION_KEY is not set or empty"
+        return 1
+    fi
+
     log_info "Uploading ${stage_type} resume filesystem image for ${profile}"
 
     import_signing_key
 
     local stage_prefix="${stage_type}-${repo_profile//\//-}"
-    local image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst"
-    local sig_filename="${image_filename}.sig"
+    local plain_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst"
+    local encrypted_filename="${plain_filename}.gpg"
+    local sig_filename="${encrypted_filename}.sig"
     local archive_dir
     archive_dir="$(mktemp --directory)"
-    local image_file="${archive_dir}/${image_filename}"
+    local image_file="${archive_dir}/${plain_filename}"
+    local encrypted_file="${archive_dir}/${encrypted_filename}"
     local sig_file="${archive_dir}/${sig_filename}"
 
     # Unmount tmpfs key directories and remove mountpoints before
@@ -707,19 +717,27 @@ publish_resume_stage() {
 
     log_info "Creating resume filesystem image ${image_file}"
     if ! package_sparse_image /btrfs.img "${image_file}" \
-        || ! sign_file "${image_file}" "${sig_file}"; then
+        || ! encrypt_resume_file "${image_file}" "${encrypted_file}"; then
         force_remove "${image_file}"
+        force_remove "${encrypted_file}"
+        force_remove "${archive_dir}"
+        return 1
+    fi
+    force_remove "${image_file}"
+
+    if ! sign_file "${encrypted_file}" "${sig_file}"; then
+        force_remove "${encrypted_file}"
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
         return 1
     fi
 
     log_info \
-        "Uploading resume image ${image_file} and signature ${sig_file}"
+        "Uploading resume image ${encrypted_file} and signature ${sig_file}"
     if ! s3_rclone_copy_files "${archive_dir}" \
         ":s3:${S3_BUCKET_NAME}/resumes" \
-        "${image_filename}" "${sig_filename}"; then
-        force_remove "${image_file}"
+        "${encrypted_filename}" "${sig_filename}"; then
+        force_remove "${encrypted_file}"
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
         return 1
@@ -730,7 +748,7 @@ publish_resume_stage() {
         printf '%s\n' "${stage_type}" > "${RESUME_STAGE_FILE}"
     fi
 
-    force_remove "${image_file}"
+    force_remove "${encrypted_file}"
     force_remove "${sig_file}"
     force_remove "${archive_dir}"
 }
@@ -772,7 +790,7 @@ clear_resume_stage() {
         log_info \
             "Removing ${stage_type} snapshot for ${profile} (${resume_id})"
         stage_prefix="${stage_type}-${repo_profile//\//-}"
-        image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst"
+        image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst.gpg"
         target_files+=("${image_filename}" "${image_filename}.sig")
     done
 
@@ -1265,10 +1283,14 @@ wait_for_criu_safe_point() {
     # Wait up to 600 seconds if a package is actively writing to
     # /var/cache/binpkgs, fetching distfiles, or invoking gpg/signing keys so
     # no binary package or excluded key file is open during criu dump.
-    python3 "${WORK_DIR}/lib/chroot_proc.py" wait-safe-point \
+    if ! python3 "${WORK_DIR}/lib/chroot_proc.py" wait-safe-point \
         --gpg-dir "${PORTAGE_GPG_DIR:-}" \
         --secureboot-dir "${PORTAGE_SECUREBOOT_DIR:-}" \
-        --target-root "${real_target_root}"
+        --target-root "${real_target_root}"; then
+        log_error \
+            "Failed to reach CRIU safe point for ${real_target_root}"
+        return 1
+    fi
 
     # Clean up any lingering agent sockets so future invocations after restore
     # never encounter stale sockets.
@@ -1551,7 +1573,20 @@ exit \"\${rc}\"" "0755" || return 1
     if (( timed_out == 1 )) && [[ -n "${ns_init_pid}" ]] && \
         kill -0 "${ns_init_pid}" 2> /dev/null; then
         log_warn "Timeout (${CHROOT_TIMEOUT}) reached; checkpointing with CRIU"
-        wait_for_criu_safe_point "${real_target_root}"
+        if ! wait_for_criu_safe_point "${real_target_root}"; then
+            if [[ -n "${tail_pid}" ]]; then
+                kill "${tail_pid}" 2> /dev/null || true
+                wait "${tail_pid}" 2> /dev/null || true
+            fi
+            force_remove "${criu_dir}"
+            kill_chroot_processes "${real_target_root}" || true
+            if [[ -n "${unshare_pid}" ]]; then
+                wait "${unshare_pid}" 2> /dev/null || true
+            fi
+            log_error "Aborting CRIU dump for ${real_target_root}:" \
+                "safe point not reached"
+            return 1
+        fi
 
         if kill -0 "${ns_init_pid}" 2> /dev/null; then
             if [[ -n "${tail_pid}" ]]; then
