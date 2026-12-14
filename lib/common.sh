@@ -1342,6 +1342,9 @@ s3_rclone() {
         RCLONE_S3_REGION="${S3_REGION}" \
         RCLONE_S3_SECRET_ACCESS_KEY="${secret_key}" \
         rclone \
+        --multi-thread-streams "16" \
+        --s3-chunk-size "32M" \
+        --s3-upload-concurrency "8" \
         --transfers "16" \
         --verbose \
         "${@}"
@@ -1375,13 +1378,15 @@ s3_rclone_delete_files() {
         return 0
     fi
 
-    local -a include_args=()
-    local file
-    for file in "${@}"; do
-        include_args+=(--include "${file}")
-    done
+    local files_list
+    files_list="$(mktemp)"
+    printf '%s\n' "${@}" > "${files_list}"
 
-    s3_rclone delete "${include_args[@]}" "${remote_dir}"
+    local exit_code=0
+    s3_rclone delete --files-from-raw "${files_list}" --no-traverse \
+        "${remote_dir}" || exit_code="${?}"
+    force_remove "${files_list}"
+    return "${exit_code}"
 }
 
 fetch_project_stage() {
