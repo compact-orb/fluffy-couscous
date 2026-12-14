@@ -13,6 +13,7 @@ required_commands=(
     "realpath"
     "sfdisk"
     "shred"
+    "sync"
     "udevadm"
     "unshare"
     "wipefs"
@@ -296,6 +297,9 @@ chroot_run \
 unset USERNAME PASSWORD
 
 # === Clean Up ===
+
+btrfs filesystem sync "${INSTALL_MOUNT_DIR}" 2> /dev/null || true
+sync
 
 managed_unmount_all "_active_install_mounts"
 
