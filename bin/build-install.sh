@@ -47,13 +47,9 @@ unset parsed_profile repo_profile
 
 # === Environment Preparation ===
 
-fetch_project_stage "${STAGE_DIR}" "${PROFILE}" "stage3"
-
-configure_portage "${STAGE_DIR}" "${PROFILE}" "install"
-
-mount_repos "${STAGE_DIR}"
-
-mount_binary_packages "${STAGE_DIR}" "${PROFILE}"
+prepare_chroot_environment \
+    --portage-conf "install" \
+    "${STAGE_DIR}" "${PROFILE}"
 
 create_directory "${STAGE_DIR}/boot/loader/entries"
 create_empty_file "${STAGE_DIR}/etc/machine-id"

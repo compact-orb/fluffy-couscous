@@ -215,7 +215,14 @@ managed_mount "_active_repo_cache_mounts" --bind \
 
 # === Install and Configure Gentoo ===
 
-fetch_project_stage "${INSTALL_MOUNT_DIR}" "${PROFILE}" "stage3"
+start_ebuild_repositories_download
+
+if ! fetch_project_stage "${INSTALL_MOUNT_DIR}" "${PROFILE}" "stage3"; then
+    cancel_ebuild_repositories_download
+    exit 1
+fi
+
+finish_ebuild_repositories_download
 
 configure_portage "${INSTALL_MOUNT_DIR}" "${PROFILE}" "install"
 

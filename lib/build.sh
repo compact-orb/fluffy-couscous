@@ -665,21 +665,19 @@ clear_resume_stage() {
 # === Binary Package Caching Mount ===
 
 _active_binpkg_mounts=()
-# Mounts the remote S3 binary package directory read-only via rclone and layers
-# a writable local OverlayFS on /var/cache/binpkgs so Portage can read existing
-# binpkgs on demand and write new/updated packages locally before syncing back.
-mount_binary_packages() {
-    local target_root="${1}"
-    local profile="${2}"
+_binpkg_refresh_pid=""
+
+# Mounts the remote S3 binary package directory read-only via rclone and starts
+# an asynchronous vfs/refresh warmup so metadata pre-loading overlaps with
+# stage extraction and ebuild repository cloning.
+start_binary_packages_mount() {
+    local profile="${1}"
 
     local parsed_profile repo repo_profile
     parsed_profile="$(parse_profile "${profile}")" || return 1
     IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
     validate_relative_path "${repo_profile}" "profile path" || return 1
 
-    log_info "Mounting binary packages for ${target_root}"
-
-    local binpkgs_dir="${target_root}/var/cache/binpkgs"
     local host_binpkgs_base="${BUILD_DIR}/binpkgs"
     create_directory "${host_binpkgs_base}"
 
@@ -694,41 +692,89 @@ mount_binary_packages() {
     force_remove "${rc_sock}"
     log_info "Mounting ${lowerdir}"
     s3_rclone mount --attr-timeout "24h" --buffer-size "64M" \
-        --dir-cache-time "24h" --poll-interval "0" --read-only \
-        --rc --rc-addr "unix://${rc_sock}" --rc-no-auth \
+        --dir-cache-time "24h" --poll-interval "0" --rc \
+        --rc-addr "unix://${rc_sock}" --rc-no-auth --read-only \
         --vfs-cache-max-age "24h" \
         --vfs-cache-mode "full" \
         --vfs-read-ahead "128M" \
         ":s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}" "${lowerdir}" \
         > /dev/null 2>&1 &
+    local mount_pid="${!}"
 
+    local proc_mounts="${_PROC_MOUNTS_FILE:-/proc/mounts}"
     local timeout=300
-    while [[ "$(</proc/mounts)" != *" ${lowerdir} "* ]]; do
-        if (( timeout <= 0 )); then break; fi
+    while [[ "$(<"${proc_mounts}")" != *" ${lowerdir} "* ]]; do
+        if (( timeout <= 0 )) || ! kill -0 "${mount_pid}" 2> /dev/null; then
+            break
+        fi
         sleep 0.1
         ((timeout--))
     done
-    if [[ "$(</proc/mounts)" != *" ${lowerdir} "* ]]; then
+    if [[ "$(<"${proc_mounts}")" != *" ${lowerdir} "* ]]; then
+        kill "${mount_pid}" 2> /dev/null || true
+        wait "${mount_pid}" 2> /dev/null || true
         log_error "Timed out waiting for rclone mount"
         return 1
     fi
 
     # Manually add rclone mount to the list of mounts to be unmounted later
     _active_binpkg_mounts+=("${lowerdir}")
+    register_mount_array "_active_binpkg_mounts"
 
-    # Pre-load the FUSE directory cache in one request so Portage does not
+    # Pre-load the FUSE directory cache asynchronously so Portage does not
     # stall listing S3 directories one by one.
     log_info "Pre-loading metadata for ${lowerdir}"
     rclone rc --no-output --unix-socket "${rc_sock}" "vfs/refresh" \
-        "recursive=true"
+        "recursive=true" &
+    _binpkg_refresh_pid="${!}"
+}
 
+finish_binary_packages_mount() {
+    local target_root="${1}"
+
+    local host_binpkgs_base="${BUILD_DIR}/binpkgs"
+    local lowerdir="${host_binpkgs_base}/lower"
+    local upperdir="${host_binpkgs_base}/upper"
+    local workdir="${host_binpkgs_base}/work"
+    local binpkgs_dir="${target_root}/var/cache/binpkgs"
+
+    if [[ -n "${_binpkg_refresh_pid}" ]]; then
+        local refresh_pid="${_binpkg_refresh_pid}"
+        _binpkg_refresh_pid=""
+        if ! wait "${refresh_pid}"; then
+            log_error "Failed to pre-load metadata for ${lowerdir}"
+            return 1
+        fi
+    fi
+
+    log_info "Mounting binary packages for ${target_root}"
     create_directory "${binpkgs_dir}"
     managed_mount "_active_binpkg_mounts" --options \
         "lowerdir=${lowerdir},upperdir=${upperdir},workdir=${workdir}" \
         --types "overlay" "overlay" "${binpkgs_dir}"
 }
 
+cancel_binary_packages_mount() {
+    if [[ -n "${_binpkg_refresh_pid}" ]]; then
+        local refresh_pid="${_binpkg_refresh_pid}"
+        _binpkg_refresh_pid=""
+        _terminate_background_worker "${refresh_pid}"
+    fi
+}
+
+# Mounts the remote S3 binary package directory read-only via rclone and layers
+# a writable local OverlayFS on /var/cache/binpkgs so Portage can read existing
+# binpkgs on demand and write new/updated packages locally before syncing back.
+mount_binary_packages() {
+    local target_root="${1}"
+    local profile="${2}"
+
+    start_binary_packages_mount "${profile}" || return 1
+    finish_binary_packages_mount "${target_root}"
+}
+
 unmount_binary_packages() {
+    cancel_binary_packages_mount
     log_info "Unmounting binary packages"
     managed_unmount_all "_active_binpkg_mounts"
     force_remove "${BUILD_DIR}/binpkgs"
@@ -1485,6 +1531,173 @@ init_stage_build() {
         "${resume}" "${resume_id}"
 }
 
+prepare_chroot_environment() {
+    local install_gpg_key=0
+    local mount_binpkgs=1
+    local portage_conf="install"
+    local install_secureboot=0
+    local seed_arch=""
+    local seed_name=""
+    local stage_profile=""
+    local stage_type="stage3"
+
+    while (( $# > 0 )); do
+        case "${1}" in
+            --gpg-key)
+                install_gpg_key=1
+                shift
+                ;;
+            --no-binpkgs)
+                mount_binpkgs=0
+                shift
+                ;;
+            --portage-conf)
+                if (( $# < 2 )); then
+                    log_error \
+                        "prepare_chroot_environment: --portage-conf needs arg"
+                    return 1
+                fi
+                portage_conf="${2}"
+                shift 2
+                ;;
+            --secureboot-keys)
+                install_secureboot=1
+                shift
+                ;;
+            --seed-arch)
+                if (( $# < 2 )); then
+                    log_error \
+                        "prepare_chroot_environment: --seed-arch needs arg"
+                    return 1
+                fi
+                seed_arch="${2}"
+                shift 2
+                ;;
+            --seed-name)
+                if (( $# < 2 )); then
+                    log_error \
+                        "prepare_chroot_environment: --seed-name needs arg"
+                    return 1
+                fi
+                seed_name="${2}"
+                shift 2
+                ;;
+            --stage-profile)
+                if (( $# < 2 )); then
+                    log_error \
+                        "prepare_chroot_environment: --stage-profile needs arg"
+                    return 1
+                fi
+                stage_profile="${2}"
+                shift 2
+                ;;
+            --stage-type)
+                if (( $# < 2 )); then
+                    log_error \
+                        "prepare_chroot_environment: --stage-type needs arg"
+                    return 1
+                fi
+                stage_type="${2}"
+                shift 2
+                ;;
+            --)
+                shift
+                break
+                ;;
+            --*)
+                log_error "prepare_chroot_environment: unknown option: ${1}"
+                return 1
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
+    if (( $# != 2 )); then
+        log_error "prepare_chroot_environment requires target_root and profile"
+        return 1
+    fi
+
+    local target_root="${1}"
+    local profile="${2}"
+    if [[ -z "${stage_profile}" ]]; then
+        stage_profile="${profile}"
+    fi
+
+    if [[ -n "${seed_arch}" && -z "${seed_name}" ]] || \
+        [[ -z "${seed_arch}" && -n "${seed_name}" ]]; then
+        log_error \
+            "--seed-arch and --seed-name must be specified together"
+        return 1
+    fi
+
+    load_ebuild_repositories
+
+    if (( mount_binpkgs == 1 )); then
+        start_binary_packages_mount "${profile}" || return 1
+    fi
+
+    start_ebuild_repositories_download
+
+    local stage_rc=0
+    if [[ -n "${seed_arch}" ]]; then
+        fetch_seed_stage "${target_root}" "${seed_arch}" "${seed_name}" \
+            || stage_rc="${?}"
+    else
+        fetch_project_stage "${target_root}" "${stage_profile}" \
+            "${stage_type}" || stage_rc="${?}"
+    fi
+
+    if (( stage_rc != 0 )); then
+        log_error "Stage fetch failed; cancelling background prefetch workers"
+        cancel_ebuild_repositories_download
+        cancel_binary_packages_mount
+        return "${stage_rc}"
+    fi
+
+    if ! finish_ebuild_repositories_download; then
+        cancel_binary_packages_mount
+        return 1
+    fi
+
+    if [[ -n "${portage_conf}" ]]; then
+        if ! configure_portage "${target_root}" "${profile}" \
+            "${portage_conf}"; then
+            cancel_binary_packages_mount
+            return 1
+        fi
+    else
+        if ! configure_ebuild_repositories "${target_root}"; then
+            cancel_binary_packages_mount
+            return 1
+        fi
+    fi
+
+    if ! mount_repos "${target_root}"; then
+        cancel_binary_packages_mount
+        return 1
+    fi
+
+    if (( install_gpg_key == 1 )); then
+        if ! install_portage_gpg_key "${target_root}"; then
+            cancel_binary_packages_mount
+            return 1
+        fi
+    fi
+
+    if (( install_secureboot == 1 )); then
+        if ! install_secureboot_keys "${target_root}"; then
+            cancel_binary_packages_mount
+            return 1
+        fi
+    fi
+
+    if (( mount_binpkgs == 1 )); then
+        finish_binary_packages_mount "${target_root}" || return 1
+    fi
+}
+
 prepare_stage_environment() {
     local stage_dir="${1}"
     local profile="${2}"
@@ -1505,15 +1718,18 @@ prepare_stage_environment() {
             exit 1
         fi
         log_info "Resuming on mounted filesystem for ${profile}"
-    else
-        fetch_project_stage "${stage_dir}" "${profile}" "stage3"
-        configure_portage "${stage_dir}" "${profile}" "stage3"
-    fi
 
-    mount_repos "${stage_dir}"
-    install_portage_gpg_key "${stage_dir}"
-    install_secureboot_keys "${stage_dir}"
-    mount_binary_packages "${stage_dir}" "${profile}"
+        mount_repos "${stage_dir}"
+        install_portage_gpg_key "${stage_dir}"
+        install_secureboot_keys "${stage_dir}"
+        mount_binary_packages "${stage_dir}" "${profile}"
+    else
+        prepare_chroot_environment \
+            --gpg-key \
+            --portage-conf "stage3" \
+            --secureboot-keys \
+            "${stage_dir}" "${profile}"
+    fi
 }
 
 handle_build_timeout() {

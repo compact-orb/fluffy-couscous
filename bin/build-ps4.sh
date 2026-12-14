@@ -69,13 +69,9 @@ mount_target_subvolumes "_active_ps4_mounts" "${loop_dev}" "" \
 
 # === Environment Preparation ===
 
-fetch_project_stage "${TARGET_ROOT}" "${PROFILE}" "stage3"
-
-configure_portage "${TARGET_ROOT}" "${PROFILE}" "install"
-
-mount_repos "${TARGET_ROOT}"
-
-mount_binary_packages "${TARGET_ROOT}" "${PROFILE}"
+prepare_chroot_environment \
+    --portage-conf "install" \
+    "${TARGET_ROOT}" "${PROFILE}"
 
 # === Build Rootfs ===
 
