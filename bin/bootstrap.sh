@@ -265,9 +265,9 @@ if [[ "${resume_phase}" != "stage3" && \
     force_remove "${SEED_DIR}"
     force_remove "${STAGE_DIR}/var/cache/edb"
 
-    if [[ -n "${RESUME_ID}" ]]; then
-        log_info "Stage 1 finished." \
-            "Uploading stage3-init snapshot and stopping."
+    if [[ -n "${RESUME_ID}" ]] && ! has_enough_timeout 600; then
+        log_info "Stage 1 finished with <= 10m remaining;" \
+            "uploading stage3-init snapshot and stopping."
         publish_resume_stage "${STAGE_DIR}" "${PROFILE}" \
             "${RESUME_ID}" "stage3-init" || exit 1
         clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
@@ -318,14 +318,15 @@ CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
 
 if (( stage3_exit == 124 )); then
     if [[ -n "${RESUME_ID}" ]]; then
-        clear_resume_stage "${PROFILE}" "${RESUME_ID}" "stage3-init"
+        clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
+            "stage3-init" "stage1" "seed-ready" "seed-update"
     fi
     handle_build_timeout "${STAGE_DIR}" "${PROFILE}" \
         "${TIMEOUT}" "${RESUME_ID}"
 elif (( stage3_exit != 0 )); then
     if [[ -n "${RESUME_ID}" ]]; then
         clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-            "stage1" "stage3-init"
+            "stage3-init" "stage1" "seed-ready" "seed-update"
     fi
     handle_build_failure "${STAGE_DIR}" "${PROFILE}" \
         "${RESUME_ID}" "${stage3_exit}"
@@ -335,5 +336,5 @@ finish_stage_build "${STAGE_DIR}" "${PROFILE}" "${RESUME_ID}" "stage3"
 
 if [[ -n "${RESUME_ID}" ]]; then
     clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-        "stage1" "stage3-init"
+        "stage3-init" "stage1" "seed-ready" "seed-update"
 fi
