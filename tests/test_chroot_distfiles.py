@@ -56,15 +56,15 @@ prepare_criu_chroot_filesystem "{self.target_root}"
             (self.target_root / "var" / "cache" / "distfiles").is_dir()
         )
 
-    def test_mount_chroot_filesystems_creates_distfiles_dir(self) -> None:
+    def test_prepare_chroot_filesystem_creates_distfiles_dir(self) -> None:
         script = f"""
 set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
-managed_mount() {{ :; }}
-mount() {{ :; }}
-mount_chroot_filesystems "{self.target_root}"
+mknod() {{ :; }}
+prepare_chroot_filesystem "{self.target_root}"
+prepare_chroot_filesystem "{self.target_root}"
 """
         proc = self._run_bash(script)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
@@ -190,7 +190,7 @@ prepare_criu_chroot_filesystem "{self.target_root}"
             [f"+C {distfiles_dir}"],
         )
 
-    def test_mount_chroot_filesystems_sets_nocow_on_distfiles(self) -> None:
+    def test_prepare_chroot_filesystem_sets_nocow_on_distfiles(self) -> None:
         chattr_log = self.tmp / "chattr.log"
         distfiles_dir = self.target_root / "var" / "cache" / "distfiles"
         script = f"""
@@ -198,10 +198,9 @@ set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
-managed_mount() {{ :; }}
-mount() {{ :; }}
+mknod() {{ :; }}
 chattr() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chattr_log}"; }}
-mount_chroot_filesystems "{self.target_root}"
+prepare_chroot_filesystem "{self.target_root}"
 """
         proc = self._run_bash(script)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)

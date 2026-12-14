@@ -1106,48 +1106,7 @@ has_enough_timeout() {
 }
 
 prepare_criu_chroot_filesystem() {
-    local target_root="${1}"
-
-    create_directory "${target_root}/etc"
-    if [[ ! -L "${target_root}/etc/resolv.conf" ]]; then
-        cp --dereference --force "/etc/resolv.conf" \
-            "${target_root}/etc/resolv.conf"
-    fi
-
-    create_directory "${target_root}/proc"
-    create_directory "${target_root}/sys"
-    create_directory "${target_root}/run"
-    create_directory "${target_root}/run/lock"
-    chmod 1777 "${target_root}/run/lock"
-    create_directory "${target_root}/dev"
-    create_directory "${target_root}/dev/pts"
-    create_directory "${target_root}/dev/shm"
-    chmod 1777 "${target_root}/dev/shm"
-    create_directory "${target_root}/var/cache/binpkgs"
-    create_nocow_directory "${target_root}/var/cache/distfiles"
-    create_directory "${target_root}/var/tmp"
-    create_directory "${target_root}/.oldroot"
-
-    [[ -c "${target_root}/dev/null" ]] || \
-        mknod --mode="0666" "${target_root}/dev/null" c 1 3
-    [[ -c "${target_root}/dev/zero" ]] || \
-        mknod --mode="0666" "${target_root}/dev/zero" c 1 5
-    [[ -c "${target_root}/dev/full" ]] || \
-        mknod --mode="0666" "${target_root}/dev/full" c 1 7
-    [[ -c "${target_root}/dev/random" ]] || \
-        mknod --mode="0666" "${target_root}/dev/random" c 1 8
-    [[ -c "${target_root}/dev/urandom" ]] || \
-        mknod --mode="0666" "${target_root}/dev/urandom" c 1 9
-    [[ -c "${target_root}/dev/tty" ]] || \
-        mknod --mode="0666" "${target_root}/dev/tty" c 5 0
-    [[ -c "${target_root}/dev/console" ]] || \
-        mknod --mode="0600" "${target_root}/dev/console" c 5 1
-
-    create_symbolic_link "pts/ptmx" "${target_root}/dev/ptmx"
-    create_symbolic_link "/proc/self/fd" "${target_root}/dev/fd"
-    create_symbolic_link "/proc/self/fd/0" "${target_root}/dev/stdin"
-    create_symbolic_link "/proc/self/fd/1" "${target_root}/dev/stdout"
-    create_symbolic_link "/proc/self/fd/2" "${target_root}/dev/stderr"
+    prepare_chroot_filesystem "${1}"
 }
 
 collect_criu_ext_mount_maps() {

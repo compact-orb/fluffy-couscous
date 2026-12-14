@@ -284,7 +284,7 @@ STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
     def test_chroot_run_strips_ci_secrets_and_preserves_safe_env(self) -> None:
         captured_env = self.tmp / "chroot-env.txt"
         self._write_stub(
-            "chroot",
+            "unshare",
             f'env > "{captured_env}"\n',
         )
 
@@ -302,9 +302,8 @@ set -euo pipefail
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
 
-mount_chroot_filesystems() {{ :; }}
+prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
-unmount_chroot_filesystems() {{ :; }}
 
 chroot_run "{self.fake_stage}" "echo hello"
 """
