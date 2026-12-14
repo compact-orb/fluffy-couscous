@@ -11,6 +11,7 @@ required_commands+=(
     "chroot"
     "cp"
     "cryptsetup"
+    "df"
     "dirname"
     "env"
     "find"
@@ -1401,25 +1402,46 @@ fetch_project_stage() {
     local profile_name="${repo_profile//\//-}"
     local stage_filename="${stage_type}-${profile_name}.tar.zst"
     local sig_filename="${stage_filename}.sig"
-    local tmp_dir="${target_root}/var/tmp"
-    create_directory "${tmp_dir}"
+    local host_tmp_dir="${TMPDIR:-/tmp}"
+    local min_host_tmp_bytes=$((4 * 1024 * 1024 * 1024))
+    local host_tmp_avail=""
+    if [[ -d "${host_tmp_dir}" && -w "${host_tmp_dir}" ]]; then
+        host_tmp_avail="$(df --block-size=1 --output=avail -- \
+            "${host_tmp_dir}" 2> /dev/null | \
+            awk 'NR == 2 {print $1}')" || host_tmp_avail=""
+    fi
+
     local download_dir
-    download_dir="$(mktemp --directory --tmpdir="${tmp_dir}")"
+    if [[ "${host_tmp_avail}" =~ ^[0-9]+$ ]] && \
+        (( 10#${host_tmp_avail} >= min_host_tmp_bytes )); then
+        download_dir="$(mktemp --directory --tmpdir="${host_tmp_dir}")"
+    else
+        local tmp_dir="${target_root}/var/tmp"
+        create_directory "${tmp_dir}"
+        download_dir="$(mktemp --directory --tmpdir="${tmp_dir}")"
+    fi
+    chattr +C "${download_dir}" 2> /dev/null || true
+
     local stage_file="${download_dir}/${stage_filename}"
     local sig_file="${download_dir}/${sig_filename}"
     log_info \
         "Downloading stage archive ${stage_file} and signature ${sig_file}"
+    local exit_code=0
     s3_rclone_copy_files ":s3:${S3_BUCKET_NAME}" "${download_dir}" \
-        "${stage_filename}" "${sig_filename}"
+        "${stage_filename}" "${sig_filename}" || exit_code="${?}"
 
-    verify_file "${sig_file}" "${stage_file}" "${SIGNING_PUBLIC_KEY_FILE}"
+    if (( exit_code == 0 )); then
+        verify_file "${sig_file}" "${stage_file}" \
+            "${SIGNING_PUBLIC_KEY_FILE}" || exit_code="${?}"
+    fi
 
-    log_info "Extracting stage archive ${stage_file} to ${target_root}"
-    tar_extract "${stage_file}" "${target_root}"
+    if (( exit_code == 0 )); then
+        log_info "Extracting stage archive ${stage_file} to ${target_root}"
+        tar_extract "${stage_file}" "${target_root}" || exit_code="${?}"
+    fi
 
-    force_remove "${stage_file}"
-    force_remove "${sig_file}"
     force_remove "${download_dir}"
+    return "${exit_code}"
 }
 
 # === Portage Configuration ===
