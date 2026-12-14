@@ -207,11 +207,7 @@ mount_target_subvolumes "_active_install_mounts" "${ROOT_TARGET_DEV}" \
 # cache so downloads use target disk space and can be moved atomically into
 # /var/db/repos without copying file data.
 readonly REPO_STAGING_DIR="${INSTALL_MOUNT_DIR}/var/db/.repos-tmp"
-create_directory "${REPO_STAGING_DIR}"
-create_directory "${LOCAL_REPOS_DIR}"
-_active_repo_cache_mounts=()
-managed_mount "_active_repo_cache_mounts" --bind \
-    "${REPO_STAGING_DIR}" "${LOCAL_REPOS_DIR}"
+mount_target_repo_staging "${REPO_STAGING_DIR}"
 
 # === Install and Configure Gentoo ===
 
@@ -278,8 +274,7 @@ install_secureboot_cert "${INSTALL_MOUNT_DIR}"
 finalize_target_portage "${INSTALL_MOUNT_DIR}" "${PROFILE}" "move" \
     "${REPO_STAGING_DIR}"
 
-managed_unmount_all "_active_repo_cache_mounts"
-remove_directory "${REPO_STAGING_DIR}"
+unmount_target_repo_staging "${REPO_STAGING_DIR}"
 
 # Initialize machine-id, install systemd-boot to ESP (without writing NVRAM
 # variables from inside chroot), run Ansible pull for post-install setup,

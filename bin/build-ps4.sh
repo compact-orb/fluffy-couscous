@@ -67,6 +67,9 @@ _active_ps4_mounts=()
 mount_target_subvolumes "_active_ps4_mounts" "${loop_dev}" "" \
     "${TARGET_ROOT}"
 
+readonly REPO_STAGING_DIR="${TARGET_ROOT}/var/db/.repos-tmp"
+mount_target_repo_staging "${REPO_STAGING_DIR}"
+
 # === Environment Preparation ===
 
 prepare_chroot_environment \
@@ -147,7 +150,8 @@ create_file "${TARGET_ROOT}/etc/environment.d/99-ps4-mutter-cursor.conf" \
 
 configure_portage_profile "${TARGET_ROOT}" "${PROFILE}"
 unmount_repos
-persist_ebuild_repositories "${TARGET_ROOT}"
+persist_ebuild_repositories "${TARGET_ROOT}" "move" "${REPO_STAGING_DIR}"
+unmount_target_repo_staging "${REPO_STAGING_DIR}"
 create_empty_file "${TARGET_ROOT}/etc/portage/make.conf"
 
 # === Chroot Cleanup ===
