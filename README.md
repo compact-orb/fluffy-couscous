@@ -153,8 +153,8 @@ updates your forks on demand in GitHub Actions:
   PR-gated sync (`bin/sync-overlay.sh`) for `guru` (`master`), `steam-overlay`
   (`master`), and `gentoo-zh` (`master`). Community overlay updates that touch
   allowlisted packages in `portage/stage3/package.unmask/overlays`, `eclass/`,
-  or `profiles/` open or update a Pull Request for review instead of updating
-  the default branch directly.
+  `metadata/`, or `profiles/` open or update a Pull Request for review instead
+  of updating the default branch directly.
 
 ## CI/CD Workflows (GitHub Actions Only)
 

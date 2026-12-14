@@ -443,9 +443,20 @@ class TestResumableWorkflowStructure(unittest.TestCase):
 
         profile_text = PROFILE_YML.read_text(encoding="utf-8")
         self.assertIn(
-            "RESUME_ENCRYPTION_KEY: ${{ secrets.RESUME_ENCRYPTION_KEY }}",
+            "resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}",
             profile_text,
         )
+        for wf_name in (
+            "_resumable-pipeline.yml",
+            "bootstrap.yml",
+            "build.yml",
+            "update.yml",
+        ):
+            wf_text = (WORKFLOWS_DIR / wf_name).read_text(encoding="utf-8")
+            self.assertIn(
+                "RESUME_ENCRYPTION_KEY: ${{ secrets.RESUME_ENCRYPTION_KEY }}",
+                wf_text,
+            )
         build_install_text = (
             REPO_ROOT / "bin" / "build-install.sh"
         ).read_text(encoding="utf-8")

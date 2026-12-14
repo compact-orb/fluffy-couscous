@@ -5,8 +5,8 @@ set -euo pipefail
 #
 # Compares upstream/<branch> against <fork>/<branch>. If the diff touches any
 # allowlisted package path for <overlay> (from package.unmask/overlays),
-# eclass/, or profiles/, pushes a sync branch and opens or updates a Pull
-# Request on <fork> instead of updating <branch> directly.
+# eclass/, metadata/, or profiles/, pushes a sync branch and opens or updates
+# a Pull Request on <fork> instead of updating <branch> directly.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -98,12 +98,12 @@ if [[ -z "${UPSTREAM_URL}" ]]; then
 fi
 
 # Extract allowlisted <category>/<package> paths for this overlay.
-# Always include eclass and profiles as sensitive prefixes.
+# Always include eclass, metadata, and profiles as sensitive prefixes.
 parse_sensitive_prefixes() {
     local unmask_path="${1}"
     local overlay_name="${2}"
 
-    printf 'eclass\nprofiles\n'
+    printf 'eclass\nmetadata\nprofiles\n'
     awk -v overlay="${overlay_name}" '
         {
             sub(/#.*/, "")
@@ -204,8 +204,8 @@ while IFS= read -r changed_path; do
 done < <(git diff --name-only --no-renames "${FORK_SHA}" "${UPSTREAM_SHA}")
 
 if (( ${#MATCHED_PATHS[@]} == 0 )); then
-    printf 'No allowlisted, eclass/, or profiles/ changes in %s; syncing.\n' \
-        "${OVERLAY}"
+    printf 'No allowlisted, eclass/, metadata/, or profiles/ changes '
+    printf 'in %s; syncing.\n' "${OVERLAY}"
     git push \
         --force-with-lease="refs/heads/${BRANCH}:${FORK_SHA}" \
         fork "${UPSTREAM_SHA}:refs/heads/${BRANCH}"
@@ -232,8 +232,8 @@ build_pr_body() {
         "${UPSTREAM_REPO}" "${BRANCH}" \
         "${FORK_SHA:0:12}" "${UPSTREAM_SHA:0:12}"
     printf 'paths.\n\n'
-    printf '### Touched Allowlisted / Eclass / Profile Paths (%d)\n\n' \
-        "${total}"
+    printf '### Touched Allowlisted / Eclass / Metadata / '
+    printf 'Profile Paths (%d)\n\n' "${total}"
 
     local idx
     for (( idx = 0; idx < shown; idx++ )); do

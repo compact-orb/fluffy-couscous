@@ -284,7 +284,7 @@ STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
     def test_chroot_run_strips_ci_secrets_and_preserves_safe_env(self) -> None:
         captured_env = self.tmp / "chroot-env.txt"
         self._write_stub(
-            "chroot",
+            "unshare",
             f'env > "{captured_env}"\n',
         )
 
@@ -302,9 +302,8 @@ set -euo pipefail
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
 
-mount_chroot_filesystems() {{ :; }}
+prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
-unmount_chroot_filesystems() {{ :; }}
 
 chroot_run "{self.fake_stage}" "echo hello"
 """
@@ -401,6 +400,223 @@ chroot_run_criu "{self.fake_stage}" "echo criu-ok"
         self.assertIn('export TERM="dumb"', cmd_text)
         if platform.machine() == "x86_64":
             self.assertIn("export GLIBC_TUNABLES=", cmd_text)
+
+    def test_upload_failure_logs_skips_leaf_symlinks_to_outside_files(
+        self,
+    ) -> None:
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        canaries = {
+            "var/log/emerge.log": "CANARY_OUTSIDE_EMERGE_LOG",
+            "var/log/emerge-fetch.log": "CANARY_OUTSIDE_FETCH_LOG",
+            "var/tmp/.fluffy-chroot.exit": "CANARY_OUTSIDE_EXIT_FILE",
+            "var/tmp/.fluffy-chroot.log": "CANARY_OUTSIDE_CHROOT_LOG",
+            ".criu/restore.log": "CANARY_OUTSIDE_CRIU_RESTORE",
+            ".criu/dump.log": "CANARY_OUTSIDE_CRIU_DUMP",
+        }
+        for idx, (rel_path, marker) in enumerate(canaries.items()):
+            canary_file = outside / f"host_canary_{idx}.txt"
+            canary_file.write_text(f"{marker}\n", encoding="utf-8")
+            link_path = self.fake_stage / rel_path
+            link_path.parent.mkdir(parents=True, exist_ok=True)
+            link_path.symlink_to(canary_file)
+
+        rclone_log = self.tmp / "rclone-leaf-symlink.log"
+        self._write_stub(
+            "rclone",
+            f'printf "%s\\n" "$*" >> "{rclone_log}"\n',
+        )
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env({"S3_SECRET_ACCESS_KEY": "INERT_S3_TEST_KEY"}),
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertFalse(rclone_log.exists())
+        for marker in canaries.values():
+            self.assertNotIn(marker, res.stderr)
+            self.assertNotIn(marker, res.stdout)
+        self.assertIn("Skipping unsafe chroot file:", res.stderr)
+
+    def test_upload_failure_logs_skips_symlinked_parent_dirs(self) -> None:
+        sibling = self.tmp / "stage-other"
+        (sibling / "portage" / "app-misc" / "evil-1.0" / "temp").mkdir(
+            parents=True
+        )
+        markers = [
+            "CANARY_SIBLING_BUILD_LOG",
+            "CANARY_SIBLING_EMERGE_LOG",
+            "CANARY_SIBLING_FETCH_LOG",
+            "CANARY_SIBLING_EXIT_FILE",
+            "CANARY_SIBLING_CHROOT_LOG",
+        ]
+        (
+            sibling / "portage" / "app-misc" / "evil-1.0" / "temp"
+            / "build.log"
+        ).write_text(f"{markers[0]}\n", encoding="utf-8")
+        (sibling / "emerge.log").write_text(
+            f"{markers[1]}\n", encoding="utf-8"
+        )
+        (sibling / "emerge-fetch.log").write_text(
+            f"{markers[2]}\n", encoding="utf-8"
+        )
+        (sibling / ".fluffy-chroot.exit").write_text(
+            f"{markers[3]}\n", encoding="utf-8"
+        )
+        (sibling / ".fluffy-chroot.log").write_text(
+            f"{markers[4]}\n", encoding="utf-8"
+        )
+
+        var_dir = self.fake_stage / "var"
+        var_dir.mkdir(parents=True)
+        (var_dir / "log").symlink_to(sibling)
+        (var_dir / "tmp").symlink_to(sibling)
+
+        rclone_log = self.tmp / "rclone-parent-symlink.log"
+        self._write_stub(
+            "rclone",
+            f'printf "%s\\n" "$*" >> "{rclone_log}"\n',
+        )
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env({"S3_SECRET_ACCESS_KEY": "INERT_S3_TEST_KEY"}),
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertFalse(rclone_log.exists())
+        for marker in markers:
+            self.assertNotIn(marker, res.stderr)
+            self.assertNotIn(marker, res.stdout)
+        self.assertIn("Skipping unsafe chroot file:", res.stderr)
+
+    def test_chroot_run_criu_rejects_symlinked_logs_and_exit_file(
+        self,
+    ) -> None:
+        (self.fake_stage / "var" / "tmp").mkdir(parents=True)
+        outside = self.tmp / "criu-outside"
+        outside.mkdir()
+        canary_exit = outside / "exit.txt"
+        canary_exit.write_text("0\n", encoding="utf-8")
+        canary_log = outside / "log.txt"
+        canary_log.write_text("CANARY_CRIU_OUTSIDE_LOG\n", encoding="utf-8")
+        canary_restore = outside / "restore.txt"
+        canary_restore.write_text(
+            "CANARY_CRIU_OUTSIDE_RESTORE\n", encoding="utf-8"
+        )
+
+        exit_file = self.fake_stage / "var" / "tmp" / ".fluffy-chroot.exit"
+        log_file = self.fake_stage / "var" / "tmp" / ".fluffy-chroot.log"
+        criu_dir = self.fake_stage / ".criu"
+
+        self._write_stub(
+            "unshare",
+            f"""
+sleep 0.4 &
+child_pid="$!"
+sleep 0.15
+rm -f "{exit_file}" "{log_file}"
+ln -s "{canary_exit}" "{exit_file}"
+ln -s "{canary_log}" "{log_file}"
+mkdir -p "{criu_dir}"
+ln -s "{canary_restore}" "{criu_dir}/restore.log"
+wait "${{child_pid}}"
+""",
+        )
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+prepare_criu_chroot_filesystem() {{ :; }}
+collect_criu_ext_mount_maps() {{
+    local -n _d="$2"
+    local -n _r="$3"
+    _d=()
+    _r=()
+}}
+is_chroot_process() {{ return 0; }}
+kill_chroot_processes() {{ :; }}
+
+chroot_run_criu "{self.fake_stage}" "echo ignored"
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env(),
+            text=True,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertNotIn("CANARY_CRIU_OUTSIDE_LOG", res.stdout)
+        self.assertNotIn("CANARY_CRIU_OUTSIDE_LOG", res.stderr)
+        self.assertNotIn("CANARY_CRIU_OUTSIDE_RESTORE", res.stdout)
+        self.assertNotIn("CANARY_CRIU_OUTSIDE_RESTORE", res.stderr)
+        self.assertIn("Skipping unsafe chroot file:", res.stderr)
+
+    def test_chroot_run_criu_rejects_non_integer_exit_file(self) -> None:
+        (self.fake_stage / "var" / "tmp").mkdir(parents=True)
+        exit_file = self.fake_stage / "var" / "tmp" / ".fluffy-chroot.exit"
+        pwn_marker = self.tmp / "arith-pwned"
+
+        self._write_stub(
+            "unshare",
+            f"""
+printf 'a[$(touch "{pwn_marker}")]\\n' > "{exit_file}"
+""",
+        )
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+prepare_criu_chroot_filesystem() {{ :; }}
+collect_criu_ext_mount_maps() {{
+    local -n _d="$2"
+    local -n _r="$3"
+    _d=()
+    _r=()
+}}
+is_chroot_process() {{ return 1; }}
+kill_chroot_processes() {{ :; }}
+
+chroot_run_criu "{self.fake_stage}" "echo ignored"
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env(),
+            text=True,
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertFalse(pwn_marker.exists())
+        self.assertIn("Invalid chroot exit code", res.stderr)
 
 
 if __name__ == "__main__":

@@ -28,13 +28,27 @@ on:
         description: Pipeline inputs as a JSON string
         required: true
         type: string
+    secrets:
+      SIGNING_KEY:
+        description: GPG private key for signing stages and binary packages
+        required: true
+      S3_SECRET_ACCESS_KEY:
+        description: Read-write S3 secret access key
+        required: true
+      SECUREBOOT_KEY:
+        description: Secure Boot signing private key
+        required: true
+      STORAGETO_KEY:
+        description: Optional storage.to API key for artifact uploads
+        required: false
+      RESUME_ENCRYPTION_KEY:
+        description: Passphrase for symmetric GPG encryption of resume snapshots
+        required: true
+
+permissions:
+  contents: read
 
 env:
-  SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-  S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
-  SECUREBOOT_KEY: ${{ secrets.SECUREBOOT_KEY }}
-  STORAGETO_KEY: ${{ secrets.STORAGETO_KEY }}
-  RESUME_ENCRYPTION_KEY: ${{ secrets.RESUME_ENCRYPTION_KEY }}
   CRIU_CPU_CLAMP: "auto"
 
 jobs:
@@ -61,6 +75,11 @@ jobs:
           profile: ${{ inputs.profile }}
           config: ${{ inputs.config }}
           github_hosted: ${{ inputs.github_hosted }}
+          signing_key: ${{ secrets.SIGNING_KEY }}
+          s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
+          storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-2:
     name: Attempt 2
@@ -94,6 +113,11 @@ jobs:
           resume_stage: ${{ needs.attempt-1.outputs.resume_stage }}
           config: ${{ inputs.config }}
           github_hosted: ${{ inputs.github_hosted }}
+          signing_key: ${{ secrets.SIGNING_KEY }}
+          s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
+          storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-3:
     name: Attempt 3
@@ -127,6 +151,11 @@ jobs:
           resume_stage: ${{ needs.attempt-2.outputs.resume_stage }}
           config: ${{ inputs.config }}
           github_hosted: ${{ inputs.github_hosted }}
+          signing_key: ${{ secrets.SIGNING_KEY }}
+          s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
+          storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-4:
     name: Attempt 4
@@ -160,6 +189,11 @@ jobs:
           resume_stage: ${{ needs.attempt-3.outputs.resume_stage }}
           config: ${{ inputs.config }}
           github_hosted: ${{ inputs.github_hosted }}
+          signing_key: ${{ secrets.SIGNING_KEY }}
+          s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
+          storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-5:
     name: Attempt 5
@@ -193,6 +227,11 @@ jobs:
           resume_stage: ${{ needs.attempt-4.outputs.resume_stage }}
           config: ${{ inputs.config }}
           github_hosted: ${{ inputs.github_hosted }}
+          signing_key: ${{ secrets.SIGNING_KEY }}
+          s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
+          storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-6:
     name: Attempt 6
@@ -226,6 +265,11 @@ jobs:
           resume_stage: ${{ needs.attempt-5.outputs.resume_stage }}
           config: ${{ inputs.config }}
           github_hosted: ${{ inputs.github_hosted }}
+          signing_key: ${{ secrets.SIGNING_KEY }}
+          s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
+          storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-7:
     name: Attempt 7
@@ -259,6 +303,11 @@ jobs:
           resume_stage: ${{ needs.attempt-6.outputs.resume_stage }}
           config: ${{ inputs.config }}
           github_hosted: ${{ inputs.github_hosted }}
+          signing_key: ${{ secrets.SIGNING_KEY }}
+          s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
+          storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   attempt-8:
     name: Attempt 8
@@ -292,6 +341,11 @@ jobs:
           resume_stage: ${{ needs.attempt-7.outputs.resume_stage }}
           config: ${{ inputs.config }}
           github_hosted: ${{ inputs.github_hosted }}
+          signing_key: ${{ secrets.SIGNING_KEY }}
+          s3_secret_access_key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          secureboot_key: ${{ secrets.SECUREBOOT_KEY }}
+          storageto_key: ${{ secrets.STORAGETO_KEY }}
+          resume_encryption_key: ${{ secrets.RESUME_ENCRYPTION_KEY }}
 
   cleanup:
     name: Cleanup Snapshots
@@ -346,6 +400,7 @@ jobs:
       - name: Purge Run Snapshots
         env:
           MODE: ${{ inputs.mode }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           TARGET_PROFILE: ${{ inputs.profile }}
         run: |
           source lib/common.sh

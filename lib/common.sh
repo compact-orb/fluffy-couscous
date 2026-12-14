@@ -8,7 +8,6 @@ required_commands+=(
     "chattr"
     "chmod"
     "chown"
-    "chroot"
     "cp"
     "cryptsetup"
     "df"
@@ -21,10 +20,12 @@ required_commands+=(
     "ln"
     "losetup"
     "mkdir"
+    "mknod"
     "mktemp"
     "mount"
     "mv"
     "openssl"
+    "pivot_root"
     "python3"
     "rclone"
     "readlink"
@@ -36,6 +37,7 @@ required_commands+=(
     "tar"
     "udevadm"
     "umount"
+    "unshare"
     "zstd"
 )
 
@@ -639,6 +641,29 @@ validate_path_segment() {
     fi
 }
 
+# Validates a non-negative base-10 integer (e.g. swap size in GiB).
+validate_non_negative_integer() {
+    local value="${1-}"
+    local label="${2:-integer}"
+    local LC_ALL=C
+
+    if [[ ! "${value}" =~ ^[0-9]+$ ]]; then
+        log_error "Invalid ${label}: ${value}"
+        return 1
+    fi
+}
+
+# Validates a Linux standard username (POSIX lowercase, not root).
+validate_username() {
+    local username="${1-}"
+    local LC_ALL=C
+
+    if [[ ! "${username}" =~ ^[a-z_][a-z0-9_-]*$ ]] || \
+        [[ "${username}" == "root" ]]; then
+        return 1
+    fi
+}
+
 # Validates a multi-segment relative path (such as a Portage profile path).
 # Rejects empty values, leading/trailing slashes, empty segments ("//"),
 # "." or ".." segments, and any character outside ASCII [A-Za-z0-9._/-].
@@ -993,6 +1018,45 @@ register_failure_hook() {
     _failure_hooks+=("${1}")
 }
 
+_active_secret_temp_files=()
+_active_secret_temp_dirs=()
+
+register_secret_temp_file() {
+    local path="${1:-}"
+    if [[ -n "${path}" ]]; then
+        _active_secret_temp_files+=("${path}")
+    fi
+}
+
+register_secret_temp_dir() {
+    local path="${1:-}"
+    if [[ -n "${path}" ]]; then
+        _active_secret_temp_dirs+=("${path}")
+    fi
+}
+
+cleanup_secret_temp_paths() {
+    local i path
+    for (( i=${#_active_secret_temp_files[@]}-1; i>=0; i-- )); do
+        path="${_active_secret_temp_files[$i]}"
+        if [[ -n "${path}" && -f "${path}" ]]; then
+            shred --remove "${path}" 2> /dev/null || \
+                rm --force "${path}" 2> /dev/null || true
+        fi
+    done
+    _active_secret_temp_files=()
+
+    for (( i=${#_active_secret_temp_dirs[@]}-1; i>=0; i-- )); do
+        path="${_active_secret_temp_dirs[$i]}"
+        if [[ -n "${path}" && -d "${path}" ]]; then
+            find "${path}" -type f -exec shred --remove {} + \
+                2> /dev/null || true
+            force_remove "${path}" 2> /dev/null || true
+        fi
+    done
+    _active_secret_temp_dirs=()
+}
+
 managed_cleanup_all() {
     local exit_code="${?}"
     # Run failure hooks before unmounting so chroot build logs are still
@@ -1015,6 +1079,7 @@ managed_cleanup_all() {
     managed_losetup_detach_all
     cleanup_ephemeral_gnupghome
     cleanup_ansible_temp_dirs
+    cleanup_secret_temp_paths
     exit "${exit_code}"
 }
 trap managed_cleanup_all "EXIT"
@@ -1318,6 +1383,8 @@ ensure_ephemeral_gnupghome() {
         return 0
     fi
 
+    # Prefer RAM-backed /run when writable; chroot_run mounts a private tmpfs
+    # on /run inside its mount namespace, so host /run is never shared.
     if [[ -d "/run" && -w "/run" ]]; then
         _ephemeral_gnupghome="$(mktemp --directory --tmpdir="/run" \
             "fluffy-gnupg.XXXXXX")"
@@ -1689,10 +1756,8 @@ sync-uri = ${repo_url}/${repo_profile}"
 
 # === Chroot Environment ===
 
-_active_chroot_mounts=()
-mount_chroot_filesystems() {
+prepare_chroot_filesystem() {
     local target_root="${1}"
-    log_info "Mounting chroot filesystems for ${target_root}"
 
     create_directory "${target_root}/etc"
     # Keep /etc/resolv.conf if it is already a symlink (for example, to
@@ -1702,32 +1767,40 @@ mount_chroot_filesystems() {
             "${target_root}/etc/resolv.conf"
     fi
 
+    create_directory "${target_root}/proc"
+    create_directory "${target_root}/sys"
+    create_directory "${target_root}/run"
+    create_directory "${target_root}/run/lock"
+    chmod 1777 "${target_root}/run/lock"
+    create_directory "${target_root}/dev"
+    create_directory "${target_root}/dev/pts"
+    create_directory "${target_root}/dev/shm"
+    chmod 1777 "${target_root}/dev/shm"
+    create_directory "${target_root}/var/cache/binpkgs"
     create_nocow_directory "${target_root}/var/cache/distfiles"
+    create_directory "${target_root}/var/tmp"
+    create_directory "${target_root}/.oldroot"
 
-    local target_proc_dir="${target_root}/proc"
-    create_directory "${target_proc_dir}"
-    managed_mount "_active_chroot_mounts" --types "proc" "/proc" \
-        "${target_root}/proc"
-    local target_sys_dir="${target_root}/sys"
-    create_directory "${target_sys_dir}"
-    managed_mount "_active_chroot_mounts" --rbind "/sys" \
-        "${target_root}/sys"
-    mount --make-rslave "${target_root}/sys"
-    local target_dev_dir="${target_root}/dev"
-    create_directory "${target_dev_dir}"
-    managed_mount "_active_chroot_mounts" --rbind "/dev" \
-        "${target_root}/dev"
-    mount --make-rslave "${target_root}/dev"
-    local target_run_dir="${target_root}/run"
-    create_directory "${target_run_dir}"
-    managed_mount "_active_chroot_mounts" --bind "/run" \
-        "${target_root}/run"
-    mount --make-slave "${target_root}/run"
-}
+    [[ -c "${target_root}/dev/null" ]] || \
+        mknod --mode="0666" "${target_root}/dev/null" c 1 3
+    [[ -c "${target_root}/dev/zero" ]] || \
+        mknod --mode="0666" "${target_root}/dev/zero" c 1 5
+    [[ -c "${target_root}/dev/full" ]] || \
+        mknod --mode="0666" "${target_root}/dev/full" c 1 7
+    [[ -c "${target_root}/dev/random" ]] || \
+        mknod --mode="0666" "${target_root}/dev/random" c 1 8
+    [[ -c "${target_root}/dev/urandom" ]] || \
+        mknod --mode="0666" "${target_root}/dev/urandom" c 1 9
+    [[ -c "${target_root}/dev/tty" ]] || \
+        mknod --mode="0666" "${target_root}/dev/tty" c 5 0
+    [[ -c "${target_root}/dev/console" ]] || \
+        mknod --mode="0600" "${target_root}/dev/console" c 5 1
 
-unmount_chroot_filesystems() {
-    log_info "Unmounting chroot filesystems"
-    managed_unmount_all "_active_chroot_mounts"
+    create_symbolic_link "pts/ptmx" "${target_root}/dev/ptmx"
+    create_symbolic_link "/proc/self/fd" "${target_root}/dev/fd"
+    create_symbolic_link "/proc/self/fd/0" "${target_root}/dev/stdin"
+    create_symbolic_link "/proc/self/fd/1" "${target_root}/dev/stdout"
+    create_symbolic_link "/proc/self/fd/2" "${target_root}/dev/stderr"
 }
 
 # Kills lingering background processes that would otherwise keep chroot
@@ -1852,7 +1925,10 @@ chroot_run() {
         fi
     fi
 
-    mount_chroot_filesystems "${target_root}"
+    local real_target_root
+    real_target_root="$(realpath "${target_root}")"
+
+    prepare_chroot_filesystem "${real_target_root}"
 
     local -a chroot_env=(
         "HOME=/root"
@@ -1863,16 +1939,33 @@ chroot_run() {
         chroot_env+=("${extra_env[@]}")
     fi
 
-    local chroot_bin
-    chroot_bin="$(type -P chroot)" || chroot_bin="chroot"
+    local unshare_bin
+    unshare_bin="$(type -P unshare)" || unshare_bin="unshare"
 
     local exit_code="0"
     env --ignore-environment "${chroot_env[@]}" \
-        "${chroot_bin}" "${target_root}" /bin/bash --login -e \
-        -c "${*}" || exit_code="${?}"
+        "${unshare_bin}" --fork --ipc --mount --pid --uts /bin/bash -c '
+        set -e
+        target_root="${1}"
+        cmd="${2}"
+        mount --make-rprivate /
+        mount --rbind "${target_root}" "${target_root}"
+        cd "${target_root}"
+        pivot_root . .oldroot
+        mount --types proc proc /proc
+        mount --options newinstance,ptmxmode=0666,mode=0620 \
+            --types devpts devpts /dev/pts
+        mount --options mode=0755,nodev,nosuid \
+            --types tmpfs tmpfs /run
+        mkdir --mode=1777 --parents /run/lock
+        mount --options mode=1777,nodev,nosuid \
+            --types tmpfs tmpfs /dev/shm
+        umount --lazy /.oldroot
+        exec /bin/bash --login -e -c "${cmd}"
+    ' _ "${real_target_root}" "${*}" || exit_code="${?}"
 
-    kill_chroot_processes "${target_root}"
-    unmount_chroot_filesystems
+    rmdir "${real_target_root}/.oldroot" 2> /dev/null || true
+    kill_chroot_processes "${real_target_root}"
 
     return "${exit_code}"
 }
@@ -2024,6 +2117,7 @@ mount_target_subvolumes() {
     local boot_partition="${3}"
     local target_root="${4}"
     local swap_size_gib="${5:-0}"
+    validate_non_negative_integer "${swap_size_gib}" "swap size" || return 1
     log_info "Mounting target subvolumes to ${target_root}"
 
     create_directory "${target_root}"
@@ -2090,7 +2184,7 @@ mount_target_subvolumes() {
         "${target_root}/var/cache/binhost"
     chmod 0755 "${target_root}/var/cache/binhost"
 
-    if (( swap_size_gib > 0 )); then
+    if (( 10#${swap_size_gib} > 0 )); then
         create_directory "${target_root}/swap"
         managed_mount "${array_name}" \
             --options "${SWAP_MOUNT_OPTIONS},subvol=@swap" \
@@ -2108,6 +2202,7 @@ generate_target_fstab() {
     local root_uuid="${2}"
     local boot_uuid="${3}"
     local swap_size_gib="${4:-0}"
+    validate_non_negative_integer "${swap_size_gib}" "swap size" || return 1
     log_info "Generating fstab for ${target_root}"
 
     local fstab_file="${target_root}/etc/fstab"
@@ -2135,7 +2230,7 @@ ${VAR_TMP_MOUNT_OPTIONS},subvol=@var_tmp 0 0"
         "UUID=${root_uuid} /var/cache/binpkgs btrfs ${binpkg_opts} 0 0"
         "UUID=${root_uuid} /var/cache/binhost btrfs ${binhost_opts} 0 0"
     )
-    if (( swap_size_gib > 0 )); then
+    if (( 10#${swap_size_gib} > 0 )); then
         entries+=(
             "UUID=${root_uuid} /swap btrfs \
 ${SWAP_MOUNT_OPTIONS},subvol=@swap 0 0"

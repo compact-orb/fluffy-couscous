@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Unit tests for installer CLI validation and secret temp cleanup."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+INSTALL_SCRIPT = REPO_ROOT / "bin" / "install.sh"
+COMMON_SH = REPO_ROOT / "lib" / "common.sh"
+
+REQUIRED_MOCK_TOOLS = (
+    "base32",
+    "blkid",
+    "btrfs",
+    "chattr",
+    "chmod",
+    "chown",
+    "cp",
+    "cryptsetup",
+    "df",
+    "dirname",
+    "env",
+    "find",
+    "fold",
+    "git",
+    "gpg",
+    "gpgconf",
+    "head",
+    "ln",
+    "losetup",
+    "mkdir",
+    "mkfs.btrfs",
+    "mkfs.fat",
+    "mknod",
+    "mktemp",
+    "mount",
+    "mv",
+    "openssl",
+    "paste",
+    "pivot_root",
+    "python3",
+    "rclone",
+    "readlink",
+    "realpath",
+    "rm",
+    "rmdir",
+    "sfdisk",
+    "shred",
+    "sleep",
+    "stat",
+    "sync",
+    "systemd-cryptenroll",
+    "tar",
+    "udevadm",
+    "umount",
+    "unshare",
+    "wipefs",
+    "zstd",
+)
+
+
+class TestInstallerValidationAndSecrets(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="install-sec-test-"))
+        self.mock_bin = self.tmp / "bin"
+        self.mock_bin.mkdir()
+        self.target_root = self.tmp / "target"
+        (self.target_root / "etc").mkdir(parents=True)
+        self.secrets_dir = self.tmp / "secrets"
+        self.secrets_dir.mkdir()
+        self.call_log = self.tmp / "calls.log"
+        self.fake_drive = self.tmp / "fake-drive"
+        self.fake_drive.write_text("", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_mock(self, name: str, body: str) -> Path:
+        path = self.mock_bin / name
+        path.write_text(
+            f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+        return path
+
+    def _install_base_mocks(
+        self,
+        *,
+        cryptenroll_body: str = "exit 1",
+    ) -> None:
+        for tool in REQUIRED_MOCK_TOOLS:
+            if shutil.which(tool) is not None:
+                continue
+            self._write_mock(
+                tool,
+                f'printf "%s %s\\n" "{tool}" "$*" >> "{self.call_log}"',
+            )
+        for tool in (
+            "wipefs",
+            "sfdisk",
+            "udevadm",
+            "cryptsetup",
+            "mkfs.fat",
+            "mkfs.btrfs",
+            "mount",
+            "umount",
+            "btrfs",
+            "blkid",
+        ):
+            self._write_mock(
+                tool,
+                f'printf "%s %s\\n" "{tool}" "$*" >> "{self.call_log}"',
+            )
+        self._write_mock("systemd-cryptenroll", cryptenroll_body)
+
+    def _run_bash(
+        self,
+        script: str,
+        *,
+        args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env["TMPDIR"] = str(self.secrets_dir)
+        env["PATH"] = f"{self.mock_bin}:{env.get('PATH', '')}"
+        if extra_env:
+            env.update(extra_env)
+        cmd = ["bash", "-c", script, "test-runner"]
+        if args:
+            cmd.extend(args)
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+
+    def _run_install(
+        self,
+        cli_args: list[str],
+        *,
+        as_root: bool = False,
+        stdin_text: str = "\n",
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env["TMPDIR"] = str(self.secrets_dir)
+        env["PATH"] = f"{self.mock_bin}:{env.get('PATH', '')}"
+        env["_INSTALL_UNSHARED"] = "1"
+        if extra_env:
+            env.update(extra_env)
+        cmd = [str(INSTALL_SCRIPT), *cli_args]
+        if as_root:
+            cmd = ["unshare", "--user", "--map-root-user", *cmd]
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            check=False,
+            env=env,
+            input=stdin_text,
+            text=True,
+        )
+
+    def test_generate_target_fstab_blocks_swap_cmdi(self) -> None:
+        canary = self.tmp / "swap_canary"
+        payload = f"IFS[$(touch {canary})]"
+        res = self._run_bash(
+            f'required_commands=()\nsource "{COMMON_SH}"\n'
+            'generate_target_fstab "$1" "root-uuid" "boot-uuid" "$2"\n',
+            args=[str(self.target_root), payload],
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(canary.exists(), "Command substitution executed!")
+        self.assertFalse((self.target_root / "etc" / "fstab").exists())
+        self.assertIn("Invalid swap size", res.stderr)
+
+    def test_mount_target_subvolumes_blocks_swap_cmdi(self) -> None:
+        self._install_base_mocks()
+        canary = self.tmp / "mount_swap_canary"
+        payload = f"IFS[$(touch {canary})]"
+        res = self._run_bash(
+            f'required_commands=()\nsource "{COMMON_SH}"\n'
+            "_mounts=()\n"
+            'mount_target_subvolumes "_mounts" "/dev/null" "" "$1" "$2"\n',
+            args=[str(self.target_root), payload],
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(canary.exists(), "Command substitution executed!")
+        self.assertFalse(self.call_log.exists())
+        self.assertIn("Invalid swap size", res.stderr)
+
+    def test_generate_target_fstab_handles_zero_and_positive_swap(
+        self,
+    ) -> None:
+        res_zero = self._run_bash(
+            f'required_commands=()\nsource "{COMMON_SH}"\n'
+            'generate_target_fstab "$1" "root-uuid" "boot-uuid" "0"\n',
+            args=[str(self.target_root)],
+        )
+        self.assertEqual(res_zero.returncode, 0, msg=res_zero.stderr)
+        fstab_zero = (self.target_root / "etc" / "fstab").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("/swap/swapfile", fstab_zero)
+
+        res_pos = self._run_bash(
+            f'required_commands=()\nsource "{COMMON_SH}"\n'
+            'generate_target_fstab "$1" "root-uuid" "boot-uuid" "08"\n',
+            args=[str(self.target_root)],
+        )
+        self.assertEqual(res_pos.returncode, 0, msg=res_pos.stderr)
+        fstab_pos = (self.target_root / "etc" / "fstab").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("/swap/swapfile none swap defaults 0 0", fstab_pos)
+
+    def test_install_cli_rejects_non_integer_swap(self) -> None:
+        self._install_base_mocks()
+        canary = self.tmp / "cli_swap_canary"
+        invalid_swaps = [
+            f"IFS[$(touch {canary})]",
+            "-1",
+            "4.5",
+            "16G",
+            "",
+            " 4",
+        ]
+        for bad_swap in invalid_swaps:
+            with self.subTest(swap=bad_swap):
+                res = self._run_install(
+                    [
+                        "--profile",
+                        "automatic-journey:amd64/x86-64-v3/gnome",
+                        "--drive",
+                        str(self.fake_drive),
+                        "--swap",
+                        bad_swap,
+                        "--user",
+                        "validuser",
+                    ]
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("Invalid swap size", res.stderr)
+        self.assertFalse(canary.exists())
+        self.assertFalse(self.call_log.exists())
+
+    def test_install_cli_rejects_invalid_user_before_wipefs(self) -> None:
+        self._install_base_mocks()
+        invalid_users = [
+            "--invalid-user",
+            "-u",
+            "root",
+            "UpperCase",
+            "1startsdigit",
+            "has space",
+            "bad;cmd",
+        ]
+        for bad_user in invalid_users:
+            with self.subTest(user=bad_user):
+                res = self._run_install(
+                    [
+                        "--profile",
+                        "automatic-journey:amd64/x86-64-v3/gnome",
+                        "--drive",
+                        str(self.fake_drive),
+                        "--swap",
+                        "0",
+                        "--user",
+                        bad_user,
+                        "--password",
+                        "dummy",
+                    ]
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("Invalid username", res.stderr)
+        self.assertFalse(self.call_log.exists())
+
+    def test_failed_cryptenroll_shreds_and_removes_temp_secrets(self) -> None:
+        observed_log = self.tmp / "cryptenroll.log"
+        self._install_base_mocks(
+            cryptenroll_body=(
+                f'printf "creds=%s\\n" "${{CREDENTIALS_DIRECTORY:-}}" '
+                f'>> "{observed_log}"\n'
+                'stat -c "%a %n" "${CREDENTIALS_DIRECTORY}" '
+                '"${CREDENTIALS_DIRECTORY}/cryptenroll.new-tpm2-pin" '
+                f'>> "{observed_log}"\n'
+                "exit 1\n"
+            ),
+        )
+        res = self._run_install(
+            [
+                "--profile",
+                "automatic-journey:amd64/x86-64-v3/gnome",
+                "--drive",
+                str(self.fake_drive),
+                "--swap",
+                "0",
+                "--encrypt",
+                "--user",
+                "validuser",
+                "--password",
+                "dummy",
+                "--pin",
+                "987654",
+            ],
+            as_root=True,
+            stdin_text="\n",
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("WARNING:", res.stderr)
+        self.assertIn("--password exposes secret in argv", res.stderr)
+        self.assertIn("--pin exposes secret in argv", res.stderr)
+
+        leftover = list(self.secrets_dir.rglob("*"))
+        self.assertEqual(leftover, [], msg=f"Leftover temp files: {leftover}")
+
+        observed = observed_log.read_text(encoding="utf-8")
+        self.assertIn("700 ", observed)
+        self.assertIn("600 ", observed)
+
+    def test_password_file_and_pin_file_avoid_argv_warning(self) -> None:
+        pw_file = self.tmp / "pw.txt"
+        pin_file = self.tmp / "pin.txt"
+        pw_file.write_text("super-secret-pw\n", encoding="utf-8")
+        pin_file.write_text("654321\n", encoding="utf-8")
+        pw_file.chmod(stat.S_IRUSR | stat.S_IWUSR)
+        pin_file.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+        captured_pin = self.tmp / "captured-pin.txt"
+        self._install_base_mocks(
+            cryptenroll_body=(
+                'cat "${CREDENTIALS_DIRECTORY}/cryptenroll.new-tpm2-pin" '
+                f'> "{captured_pin}"\n'
+                "exit 1\n"
+            ),
+        )
+        res = self._run_install(
+            [
+                "--profile",
+                "automatic-journey:amd64/x86-64-v3/gnome",
+                "--drive",
+                str(self.fake_drive),
+                "--swap",
+                "0",
+                "--encrypt",
+                "--user",
+                "validuser",
+                "--password-file",
+                str(pw_file),
+                "--pin-file",
+                str(pin_file),
+            ],
+            as_root=True,
+            stdin_text="\n",
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertNotIn("exposes secret in argv", res.stderr)
+        self.assertEqual(captured_pin.read_text(encoding="utf-8"), "654321")
+        self.assertEqual(list(self.secrets_dir.rglob("*")), [])
+
+    def test_cleanup_secret_temp_paths_is_idempotent(self) -> None:
+        secret_file = self.secrets_dir / "already-removed"
+        secret_file.write_text("secret", encoding="utf-8")
+        secret_dir = self.secrets_dir / "dir-with-secret"
+        secret_dir.mkdir()
+        nested = secret_dir / "nested-pin"
+        nested.write_text("1234", encoding="utf-8")
+
+        res = self._run_bash(
+            f'required_commands=()\nsource "{COMMON_SH}"\n'
+            'register_secret_temp_file "$1"\n'
+            'register_secret_temp_dir "$2"\n'
+            'shred --remove "$1"\n'
+            "cleanup_secret_temp_paths\n"
+            "cleanup_secret_temp_paths\n",
+            args=[str(secret_file), str(secret_dir)],
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertFalse(secret_file.exists())
+        self.assertFalse(secret_dir.exists())
+
+    def test_useradd_and_passwd_use_option_terminators(self) -> None:
+        script_text = INSTALL_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('--user-group -- "${USERNAME}"', script_text)
+        self.assertIn('passwd --stdin -- "${USERNAME}"', script_text)
+
+
+if __name__ == "__main__":
+    unittest.main()
