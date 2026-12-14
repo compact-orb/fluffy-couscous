@@ -8,7 +8,6 @@ required_commands+=(
     "chattr"
     "chmod"
     "chown"
-    "chroot"
     "cp"
     "cryptsetup"
     "df"
@@ -21,10 +20,12 @@ required_commands+=(
     "ln"
     "losetup"
     "mkdir"
+    "mknod"
     "mktemp"
     "mount"
     "mv"
     "openssl"
+    "pivot_root"
     "python3"
     "rclone"
     "readlink"
@@ -36,6 +37,7 @@ required_commands+=(
     "tar"
     "udevadm"
     "umount"
+    "unshare"
     "zstd"
 )
 
@@ -1297,6 +1299,8 @@ ensure_ephemeral_gnupghome() {
         return 0
     fi
 
+    # Prefer RAM-backed /run when writable; chroot_run mounts a private tmpfs
+    # on /run inside its mount namespace, so host /run is never shared.
     if [[ -d "/run" && -w "/run" ]]; then
         _ephemeral_gnupghome="$(mktemp --directory --tmpdir="/run" \
             "fluffy-gnupg.XXXXXX")"
@@ -1668,10 +1672,8 @@ sync-uri = ${repo_url}/${repo_profile}"
 
 # === Chroot Environment ===
 
-_active_chroot_mounts=()
-mount_chroot_filesystems() {
+prepare_chroot_filesystem() {
     local target_root="${1}"
-    log_info "Mounting chroot filesystems for ${target_root}"
 
     create_directory "${target_root}/etc"
     # Keep /etc/resolv.conf if it is already a symlink (for example, to
@@ -1681,32 +1683,40 @@ mount_chroot_filesystems() {
             "${target_root}/etc/resolv.conf"
     fi
 
+    create_directory "${target_root}/proc"
+    create_directory "${target_root}/sys"
+    create_directory "${target_root}/run"
+    create_directory "${target_root}/run/lock"
+    chmod 1777 "${target_root}/run/lock"
+    create_directory "${target_root}/dev"
+    create_directory "${target_root}/dev/pts"
+    create_directory "${target_root}/dev/shm"
+    chmod 1777 "${target_root}/dev/shm"
+    create_directory "${target_root}/var/cache/binpkgs"
     create_nocow_directory "${target_root}/var/cache/distfiles"
+    create_directory "${target_root}/var/tmp"
+    create_directory "${target_root}/.oldroot"
 
-    local target_proc_dir="${target_root}/proc"
-    create_directory "${target_proc_dir}"
-    managed_mount "_active_chroot_mounts" --types "proc" "/proc" \
-        "${target_root}/proc"
-    local target_sys_dir="${target_root}/sys"
-    create_directory "${target_sys_dir}"
-    managed_mount "_active_chroot_mounts" --rbind "/sys" \
-        "${target_root}/sys"
-    mount --make-rslave "${target_root}/sys"
-    local target_dev_dir="${target_root}/dev"
-    create_directory "${target_dev_dir}"
-    managed_mount "_active_chroot_mounts" --rbind "/dev" \
-        "${target_root}/dev"
-    mount --make-rslave "${target_root}/dev"
-    local target_run_dir="${target_root}/run"
-    create_directory "${target_run_dir}"
-    managed_mount "_active_chroot_mounts" --bind "/run" \
-        "${target_root}/run"
-    mount --make-slave "${target_root}/run"
-}
+    [[ -c "${target_root}/dev/null" ]] || \
+        mknod --mode="0666" "${target_root}/dev/null" c 1 3
+    [[ -c "${target_root}/dev/zero" ]] || \
+        mknod --mode="0666" "${target_root}/dev/zero" c 1 5
+    [[ -c "${target_root}/dev/full" ]] || \
+        mknod --mode="0666" "${target_root}/dev/full" c 1 7
+    [[ -c "${target_root}/dev/random" ]] || \
+        mknod --mode="0666" "${target_root}/dev/random" c 1 8
+    [[ -c "${target_root}/dev/urandom" ]] || \
+        mknod --mode="0666" "${target_root}/dev/urandom" c 1 9
+    [[ -c "${target_root}/dev/tty" ]] || \
+        mknod --mode="0666" "${target_root}/dev/tty" c 5 0
+    [[ -c "${target_root}/dev/console" ]] || \
+        mknod --mode="0600" "${target_root}/dev/console" c 5 1
 
-unmount_chroot_filesystems() {
-    log_info "Unmounting chroot filesystems"
-    managed_unmount_all "_active_chroot_mounts"
+    create_symbolic_link "pts/ptmx" "${target_root}/dev/ptmx"
+    create_symbolic_link "/proc/self/fd" "${target_root}/dev/fd"
+    create_symbolic_link "/proc/self/fd/0" "${target_root}/dev/stdin"
+    create_symbolic_link "/proc/self/fd/1" "${target_root}/dev/stdout"
+    create_symbolic_link "/proc/self/fd/2" "${target_root}/dev/stderr"
 }
 
 # Kills lingering background processes that would otherwise keep chroot
@@ -1831,7 +1841,10 @@ chroot_run() {
         fi
     fi
 
-    mount_chroot_filesystems "${target_root}"
+    local real_target_root
+    real_target_root="$(realpath "${target_root}")"
+
+    prepare_chroot_filesystem "${real_target_root}"
 
     local -a chroot_env=(
         "HOME=/root"
@@ -1842,16 +1855,33 @@ chroot_run() {
         chroot_env+=("${extra_env[@]}")
     fi
 
-    local chroot_bin
-    chroot_bin="$(type -P chroot)" || chroot_bin="chroot"
+    local unshare_bin
+    unshare_bin="$(type -P unshare)" || unshare_bin="unshare"
 
     local exit_code="0"
     env --ignore-environment "${chroot_env[@]}" \
-        "${chroot_bin}" "${target_root}" /bin/bash --login -e \
-        -c "${*}" || exit_code="${?}"
+        "${unshare_bin}" --fork --ipc --mount --pid --uts /bin/bash -c '
+        set -e
+        target_root="${1}"
+        cmd="${2}"
+        mount --make-rprivate /
+        mount --rbind "${target_root}" "${target_root}"
+        cd "${target_root}"
+        pivot_root . .oldroot
+        mount --types proc proc /proc
+        mount --options newinstance,ptmxmode=0666,mode=0620 \
+            --types devpts devpts /dev/pts
+        mount --options mode=0755,nodev,nosuid \
+            --types tmpfs tmpfs /run
+        mkdir --mode=1777 --parents /run/lock
+        mount --options mode=1777,nodev,nosuid \
+            --types tmpfs tmpfs /dev/shm
+        umount --lazy /.oldroot
+        exec /bin/bash --login -e -c "${cmd}"
+    ' _ "${real_target_root}" "${*}" || exit_code="${?}"
 
-    kill_chroot_processes "${target_root}"
-    unmount_chroot_filesystems
+    rmdir "${real_target_root}/.oldroot" 2> /dev/null || true
+    kill_chroot_processes "${real_target_root}"
 
     return "${exit_code}"
 }
