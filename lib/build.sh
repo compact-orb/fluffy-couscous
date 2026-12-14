@@ -684,9 +684,9 @@ start_binary_packages_mount() {
     local lowerdir="${host_binpkgs_base}/lower"
     create_directory "${lowerdir}"
     local upperdir="${host_binpkgs_base}/upper"
-    create_directory "${upperdir}"
+    create_nocow_directory "${upperdir}"
     local workdir="${host_binpkgs_base}/work"
-    create_directory "${workdir}"
+    create_nocow_directory "${workdir}"
 
     local rc_sock="${host_binpkgs_base}/rc.sock"
     force_remove "${rc_sock}"
@@ -1124,7 +1124,7 @@ prepare_criu_chroot_filesystem() {
     create_directory "${target_root}/dev/shm"
     chmod 1777 "${target_root}/dev/shm"
     create_directory "${target_root}/var/cache/binpkgs"
-    create_directory "${target_root}/var/cache/distfiles"
+    create_nocow_directory "${target_root}/var/cache/distfiles"
     create_directory "${target_root}/var/tmp"
     create_directory "${target_root}/.oldroot"
 

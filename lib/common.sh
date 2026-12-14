@@ -306,6 +306,14 @@ create_directory() {
     mkdir --parents "${1}"
 }
 
+create_nocow_directory() {
+    create_directory "${1}"
+    if [[ -z "$(find "${1}" -mindepth 1 -maxdepth 1 -print -quit \
+        2> /dev/null)" ]]; then
+        chattr +C "${1}" 2> /dev/null || true
+    fi
+}
+
 remove_file() {
     log_debug "Removing ${1}"
     rm "${1}"
@@ -1515,7 +1523,7 @@ configure_portage() {
 
     configure_ebuild_repositories "${target_root}"
 
-    create_directory "${target_root}/var/cache/distfiles"
+    create_nocow_directory "${target_root}/var/cache/distfiles"
 
     if [[ -z "${target_root}" ]]; then
         if command -v getuto > /dev/null 2>&1; then
@@ -1610,7 +1618,7 @@ mount_chroot_filesystems() {
             "${target_root}/etc/resolv.conf"
     fi
 
-    create_directory "${target_root}/var/cache/distfiles"
+    create_nocow_directory "${target_root}/var/cache/distfiles"
 
     local target_proc_dir="${target_root}/proc"
     create_directory "${target_proc_dir}"
