@@ -100,22 +100,12 @@ jobs:
     outputs:
       profiles: ${{ steps.matrix.outputs.profiles }}
     steps:
-      - if: ${{ inputs.github_hosted }}
-        uses: compact-orb/optimize-runner-network@v1
-
       - uses: actions/checkout@v7
-
-      - if: ${{ inputs.github_hosted }}
-        uses: ./.github/actions/setup-tools
-
-      - name: Prune Stale Snapshots
-        if: ${{ inputs.github_hosted }}
-        run: |
-          source lib/common.sh
-          source lib/build.sh
-          # Delete unfinished resume snapshots older than 24 hours
-          s3_rclone delete --min-age="24h" \
-            ":s3:${S3_BUCKET_NAME}/resumes/" || true
+        with:
+          sparse-checkout: |
+            config
+            lib
+          persist-credentials: false
 
       - name: Generate Profile Matrix
         id: matrix
@@ -133,6 +123,33 @@ jobs:
               '[split("\n")[] | select(test("\\S"))]')"
           fi
           echo "profiles=${matrix_json}" >> "$GITHUB_OUTPUT"
+
+  prune:
+    name: Prune Stale Snapshots
+    if: ${{ inputs.github_hosted }}
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: compact-orb/optimize-runner-network@v1
+
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/actions
+            config
+            lib
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-tools
+        with:
+          storageto: "false"
+
+      - name: Prune Stale Snapshots
+        run: |
+          source lib/common.sh
+          source lib/build.sh
+          # Delete unfinished resume snapshots older than 24 hours
+          s3_rclone delete --min-age="24h" \
+            ":s3:${S3_BUCKET_NAME}/resumes/" || true
 
   profile:
     name: ${{ matrix.profile }}

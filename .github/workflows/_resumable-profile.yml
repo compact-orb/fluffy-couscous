@@ -74,10 +74,14 @@ jobs:
       has_resume: ${{ steps.attempt.outputs.has_resume }}
       resume_stage: ${{ steps.attempt.outputs.resume_stage }}
     steps:
-      - name: Checkout Composite Actions
+      - name: Checkout Resume Helpers
         uses: actions/checkout@v7
         with:
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            config
+            keys
+            lib
           persist-credentials: false
 
       - name: Run Attempt 2
@@ -103,10 +107,14 @@ jobs:
       has_resume: ${{ steps.attempt.outputs.has_resume }}
       resume_stage: ${{ steps.attempt.outputs.resume_stage }}
     steps:
-      - name: Checkout Composite Actions
+      - name: Checkout Resume Helpers
         uses: actions/checkout@v7
         with:
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            config
+            keys
+            lib
           persist-credentials: false
 
       - name: Run Attempt 3
@@ -132,10 +140,14 @@ jobs:
       has_resume: ${{ steps.attempt.outputs.has_resume }}
       resume_stage: ${{ steps.attempt.outputs.resume_stage }}
     steps:
-      - name: Checkout Composite Actions
+      - name: Checkout Resume Helpers
         uses: actions/checkout@v7
         with:
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            config
+            keys
+            lib
           persist-credentials: false
 
       - name: Run Attempt 4
@@ -161,10 +173,14 @@ jobs:
       has_resume: ${{ steps.attempt.outputs.has_resume }}
       resume_stage: ${{ steps.attempt.outputs.resume_stage }}
     steps:
-      - name: Checkout Composite Actions
+      - name: Checkout Resume Helpers
         uses: actions/checkout@v7
         with:
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            config
+            keys
+            lib
           persist-credentials: false
 
       - name: Run Attempt 5
@@ -190,10 +206,14 @@ jobs:
       has_resume: ${{ steps.attempt.outputs.has_resume }}
       resume_stage: ${{ steps.attempt.outputs.resume_stage }}
     steps:
-      - name: Checkout Composite Actions
+      - name: Checkout Resume Helpers
         uses: actions/checkout@v7
         with:
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            config
+            keys
+            lib
           persist-credentials: false
 
       - name: Run Attempt 6
@@ -219,10 +239,14 @@ jobs:
       has_resume: ${{ steps.attempt.outputs.has_resume }}
       resume_stage: ${{ steps.attempt.outputs.resume_stage }}
     steps:
-      - name: Checkout Composite Actions
+      - name: Checkout Resume Helpers
         uses: actions/checkout@v7
         with:
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            config
+            keys
+            lib
           persist-credentials: false
 
       - name: Run Attempt 7
@@ -248,10 +272,14 @@ jobs:
       has_resume: ${{ steps.attempt.outputs.has_resume }}
       resume_stage: ${{ steps.attempt.outputs.resume_stage }}
     steps:
-      - name: Checkout Composite Actions
+      - name: Checkout Resume Helpers
         uses: actions/checkout@v7
         with:
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            config
+            keys
+            lib
           persist-credentials: false
 
       - name: Run Attempt 8

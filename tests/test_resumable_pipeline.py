@@ -169,6 +169,17 @@ s3_rclone() {{
 
 
 class TestResumableWorkflowStructure(unittest.TestCase):
+    @staticmethod
+    def _extract_job_block(workflow_text: str, job_name: str) -> str:
+        match = re.search(
+            rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [a-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        if match is None:
+            raise AssertionError(f"Job {job_name!r} not found")
+        return match.group(0)
+
     def test_legacy_resumable_attempt_workflow_removed(self) -> None:
         self.assertFalse(LEGACY_ATTEMPT_YML.exists())
 
@@ -182,6 +193,48 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         self.assertNotIn("  cleanup:", text)
         self.assertNotIn("  check:", text)
 
+    def test_pipeline_decouples_setup_and_parallel_prune(self) -> None:
+        text = PIPELINE_YML.read_text(encoding="utf-8")
+        setup_block = self._extract_job_block(text, "setup")
+        prune_block = self._extract_job_block(text, "prune")
+        profile_block = self._extract_job_block(text, "profile")
+
+        self.assertRegex(
+            setup_block,
+            r"sparse-checkout:\s*\|\s*\n"
+            r"\s*config\s*\n"
+            r"\s*lib\s*\n"
+            r"\s*persist-credentials:\s*false",
+        )
+        self.assertNotIn("optimize-runner-network", setup_block)
+        self.assertNotIn("setup-tools", setup_block)
+        self.assertNotIn("Prune Stale Snapshots", setup_block)
+        self.assertNotIn("s3_rclone", setup_block)
+        self.assertIn("Generate Profile Matrix", setup_block)
+
+        self.assertIn("if: ${{ inputs.github_hosted }}", prune_block)
+        self.assertNotIn("needs:", prune_block)
+        self.assertIn("compact-orb/optimize-runner-network@v1", prune_block)
+        self.assertRegex(
+            prune_block,
+            r"sparse-checkout:\s*\|\s*\n"
+            r"\s*\.github/actions\s*\n"
+            r"\s*config\s*\n"
+            r"\s*lib\s*\n"
+            r"\s*persist-credentials:\s*false",
+        )
+        self.assertRegex(
+            prune_block,
+            r"uses:\s*\./\.github/actions/setup-tools\s*\n"
+            r"\s*with:\s*\n"
+            r'\s*storageto:\s*"false"',
+        )
+        self.assertIn('s3_rclone delete --min-age="24h"', prune_block)
+        self.assertIn('":s3:${S3_BUCKET_NAME}/resumes/" || true', prune_block)
+
+        self.assertIn("needs: setup", profile_block)
+        self.assertNotIn("prune", profile_block)
+
     def test_profile_workflow_chains_attempts_and_conditional_cleanup(
         self,
     ) -> None:
@@ -190,20 +243,35 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         for attempt in range(1, 9):
             self.assertIn(f"  attempt-{attempt}:", text)
             self.assertIn(f'attempt: "{attempt}"', text)
+        attempt1_block = self._extract_job_block(text, "attempt-1")
+        self.assertEqual(attempt1_block.count("uses: actions/checkout@v7"), 1)
+        self.assertIn("sparse-checkout: .github/actions", attempt1_block)
+        self.assertIn("persist-credentials: false", attempt1_block)
         for attempt in range(2, 9):
             prev = attempt - 1
-            self.assertIn(f"needs: attempt-{prev}", text)
+            block = self._extract_job_block(text, f"attempt-{attempt}")
+            self.assertEqual(block.count("uses: actions/checkout@v7"), 1)
+            self.assertRegex(
+                block,
+                r"sparse-checkout:\s*\|\s*\n"
+                r"\s*\.github/actions\s*\n"
+                r"\s*config\s*\n"
+                r"\s*keys\s*\n"
+                r"\s*lib\s*\n"
+                r"\s*persist-credentials:\s*false",
+            )
+            self.assertIn(f"needs: attempt-{prev}", block)
             self.assertIn(
                 f"inputs.github_hosted && inputs.max_attempts >= {attempt}",
-                text,
+                block,
             )
             self.assertIn(
-                f"needs.attempt-{prev}.outputs.has_resume == 'true'", text
+                f"needs.attempt-{prev}.outputs.has_resume == 'true'", block
             )
             self.assertIn(
                 f"resume_stage: ${{{{ needs.attempt-{prev}.outputs."
                 "resume_stage }}",
-                text,
+                block,
             )
 
         self.assertIn("  cleanup:", text)
@@ -224,6 +292,28 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         )
         self.assertIn(
             'include="*-${profile_slug}-resume-${{ github.run_id }}.*"', text
+        )
+
+    def test_composite_action_single_checkout_and_unshadowed_tools(
+        self,
+    ) -> None:
+        text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        self.assertEqual(text.count("uses: actions/checkout@v7"), 1)
+        self.assertNotIn("Checkout Resume Helpers", text)
+        self.assertRegex(
+            text,
+            r"name:\s*Checkout Repository\s*\n"
+            r"\s*if:\s*\$\{\{\s*inputs\.attempt == '1'\s*\}\}\s*\n"
+            r"\s*uses:\s*actions/checkout@v7",
+        )
+        self.assertEqual(
+            text.count("uses: ./.github/actions/setup-tools"), 1
+        )
+        self.assertNotIn("Reinstall Verified Tools", text)
+        self.assertNotIn("/mnt/btrfs/usr/local", text)
+        self.assertIn(
+            'sudo mount --bind /mnt/btrfs/workspace "${GITHUB_WORKSPACE}"',
+            text,
         )
 
     def test_composite_action_preserves_resume_stage_file_and_outputs(
