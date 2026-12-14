@@ -212,17 +212,22 @@ upload_portage_failure_logs() {
         elif [[ -e "${chroot_log_file}" || -L "${chroot_log_file}" ]]; then
             log_warn "Skipping unsafe chroot file: ${chroot_log_file}"
         fi
-        local criu_restore_log="${root}/.criu/restore.log"
-        if _is_safe_chroot_file "${root}" "${criu_restore_log}"; then
-            log_files+=("${criu_restore_log}")
-        elif [[ -e "${criu_restore_log}" || -L "${criu_restore_log}" ]]; then
-            log_warn "Skipping unsafe chroot file: ${criu_restore_log}"
-        fi
-        local criu_dump_log="${root}/.criu/dump.log"
-        if _is_safe_chroot_file "${root}" "${criu_dump_log}"; then
-            log_files+=("${criu_dump_log}")
-        elif [[ -e "${criu_dump_log}" || -L "${criu_dump_log}" ]]; then
-            log_warn "Skipping unsafe chroot file: ${criu_dump_log}"
+        local criu_dir
+        criu_dir="$(get_criu_dir "${root}")" || criu_dir=""
+        if [[ -n "${criu_dir}" ]]; then
+            local criu_restore_log="${criu_dir}/restore.log"
+            if _is_safe_chroot_file "${criu_dir}" "${criu_restore_log}"; then
+                log_files+=("${criu_restore_log}")
+            elif [[ -e "${criu_restore_log}" || \
+                -L "${criu_restore_log}" ]]; then
+                log_warn "Skipping unsafe chroot file: ${criu_restore_log}"
+            fi
+            local criu_dump_log="${criu_dir}/dump.log"
+            if _is_safe_chroot_file "${criu_dir}" "${criu_dump_log}"; then
+                log_files+=("${criu_dump_log}")
+            elif [[ -e "${criu_dump_log}" || -L "${criu_dump_log}" ]]; then
+                log_warn "Skipping unsafe chroot file: ${criu_dump_log}"
+            fi
         fi
     done
 
@@ -1298,6 +1303,27 @@ glibc.cpu.hwcaps=-AVX512F,-AVX512CD,-AVX512BW,-AVX512DQ,-AVX512VL,-RTM,-HLE"
     esac
 }
 
+get_criu_dir() {
+    local target_root="${1}"
+
+    if [[ -v CRIU_DIR && -n "${CRIU_DIR}" ]]; then
+        printf '%s\n' "${CRIU_DIR}"
+        return 0
+    fi
+
+    local real_target_root
+    real_target_root="$(realpath --canonicalize-missing -- "${target_root}")"
+    real_target_root="${real_target_root%/}"
+    if [[ -z "${real_target_root}" ]]; then
+        log_error "Invalid chroot root for CRIU directory: ${target_root}"
+        return 1
+    fi
+
+    local parent_dir="${real_target_root%/*}"
+    local base_name="${real_target_root##*/}"
+    printf '%s/.%s.criu\n' "${parent_dir}" "${base_name}"
+}
+
 chroot_run_criu() {
     local -a extra_env=()
     while (( $# > 0 )); do
@@ -1337,7 +1363,15 @@ chroot_run_criu() {
 
     prepare_criu_chroot_filesystem "${real_target_root}" || return 1
 
-    local criu_dir="${real_target_root}/.criu"
+    local criu_dir
+    criu_dir="$(get_criu_dir "${real_target_root}")" || return 1
+    local real_criu_dir
+    real_criu_dir="$(realpath --canonicalize-missing -- "${criu_dir}")"
+    if [[ "${real_criu_dir}" == "${real_target_root}" || \
+        "${real_criu_dir}" == "${real_target_root%/}/"* ]]; then
+        log_error "CRIU directory must be outside chroot root: ${criu_dir}"
+        return 1
+    fi
     local log_file="${real_target_root}/var/tmp/.fluffy-chroot.log"
     local exit_file="${real_target_root}/var/tmp/.fluffy-chroot.exit"
     local cmd_file="${real_target_root}/var/tmp/.fluffy-chroot-cmd.sh"
@@ -1364,13 +1398,16 @@ chroot_run_criu() {
     local ns_init_pid=""
     local unshare_pid=""
 
-    validate_chroot_path "${real_target_root}" "${criu_dir}" || return 1
     validate_chroot_path "${real_target_root}" \
         "${real_target_root}/var/tmp" || return 1
     validate_chroot_path "${real_target_root}" "${log_file}" || return 1
     validate_chroot_path "${real_target_root}" "${cmd_file}" || return 1
 
-    if [[ -d "${criu_dir}" ]]; then
+    if [[ "${CHROOT_CRIU_RESUME:-0}" == "1" ]]; then
+        if [[ ! -d "${criu_dir}" || -L "${criu_dir}" ]]; then
+            log_error "CRIU checkpoint not found in ${criu_dir}"
+            return 1
+        fi
         log_info "Restoring CRIU checkpoint for ${real_target_root}"
         rm --force "${exit_file}"
         rm --force \
@@ -1378,7 +1415,7 @@ chroot_run_criu() {
             "${real_target_root}${PORTAGE_GPG_DIR}/S."* 2> /dev/null || true
 
         local pidfile="${criu_dir}/restore.pid"
-        validate_chroot_path "${real_target_root}" "${pidfile}" || return 1
+        validate_chroot_path "${criu_dir}" "${pidfile}" || return 1
         rm --force "${pidfile}"
         if ! criu restore \
             --cpu-cap="none" \
@@ -1392,7 +1429,7 @@ chroot_run_criu() {
             --tcp-close \
             --verbosity=4 \
             "${ext_restore_args[@]}"; then
-            if _is_safe_chroot_file "${real_target_root}" \
+            if _is_safe_chroot_file "${criu_dir}" \
                 "${criu_dir}/restore.log"; then
                 tail --lines=50 "${criu_dir}/restore.log" >&2 || true
             elif [[ -e "${criu_dir}/restore.log" || \
@@ -1405,6 +1442,7 @@ chroot_run_criu() {
         ns_init_pid="$(<"${pidfile}")"
         log_info "Restored CRIU process tree (PID ${ns_init_pid})"
     else
+        force_remove "${criu_dir}"
         rm --force "${exit_file}" "${log_file}"
         chroot_create_empty_file "${real_target_root}" "${log_file}" || return 1
 
@@ -1484,7 +1522,7 @@ exit \"\${rc}\"" "0755" || return 1
     fi
 
     local tail_start_arg="--lines=+1"
-    if _is_safe_chroot_file "${real_target_root}" \
+    if _is_safe_chroot_file "${criu_dir}" \
         "${criu_dir}/restore.log"; then
         tail_start_arg="--lines=0"
     fi
@@ -1521,9 +1559,9 @@ exit \"\${rc}\"" "0755" || return 1
                 wait "${tail_pid}" 2> /dev/null || true
             fi
 
-            validate_chroot_path "${real_target_root}" "${criu_dir}" || return 1
             force_remove "${criu_dir}"
-            chroot_create_directory "${real_target_root}" "${criu_dir}"
+            mkdir --parents "$(dirname -- "${criu_dir}")"
+            mkdir --mode=0700 "${criu_dir}"
 
             if ! criu dump \
                 --file-locks \
@@ -1536,7 +1574,7 @@ exit \"\${rc}\"" "0755" || return 1
                 --tree "${ns_init_pid}" \
                 --verbosity=4 \
                 "${ext_dump_args[@]}"; then
-                if _is_safe_chroot_file "${real_target_root}" \
+                if _is_safe_chroot_file "${criu_dir}" \
                     "${criu_dir}/dump.log"; then
                     tail --lines=50 "${criu_dir}/dump.log" >&2 || true
                 elif [[ -e "${criu_dir}/dump.log" || \
@@ -1593,7 +1631,7 @@ exit \"\${rc}\"" "0755" || return 1
         fi
         log_warn "Kernel dmesg (last 30 lines):"
         dmesg --ctime 2> /dev/null | tail --lines=30 >&2 || true
-        if _is_safe_chroot_file "${real_target_root}" \
+        if _is_safe_chroot_file "${criu_dir}" \
             "${criu_dir}/restore.log"; then
             log_warn "CRIU restore log output:"
             tail --lines=100 "${criu_dir}/restore.log" >&2 || true
@@ -1823,6 +1861,9 @@ prepare_stage_environment() {
     local resume="${3}"
     local resume_id="${4}"
 
+    local criu_dir
+    criu_dir="$(get_criu_dir "${stage_dir}")"
+
     if (( resume == 1 )); then
         if [[ -z "${resume_id}" ]]; then
             log_error "Resume requested but no resume ID provided"
@@ -1832,8 +1873,8 @@ prepare_stage_environment() {
             log_error "Resume snapshot for ${profile} (${resume_id}) not found"
             exit 1
         fi
-        if [[ ! -d "${stage_dir}/.criu" ]]; then
-            log_error "CRIU checkpoint not found in ${stage_dir}"
+        if [[ ! -d "${criu_dir}" || -L "${criu_dir}" ]]; then
+            log_error "CRIU checkpoint not found in ${criu_dir}"
             exit 1
         fi
         log_info "Resuming on mounted filesystem for ${profile}"
@@ -1843,6 +1884,7 @@ prepare_stage_environment() {
         install_secureboot_keys "${stage_dir}"
         mount_binary_packages "${stage_dir}" "${profile}"
     else
+        force_remove "${criu_dir}"
         prepare_chroot_environment \
             --gpg-key \
             --portage-conf "stage3" \
@@ -1887,6 +1929,7 @@ handle_build_failure() {
     remove_portage_configuration "${stage_dir}"
     upload_portage_failure_logs "${exit_code}"
     force_remove "${stage_dir}"
+    force_remove "$(get_criu_dir "${stage_dir}")"
     exit "${exit_code}"
 }
 
@@ -1911,4 +1954,5 @@ finish_stage_build() {
     fi
 
     force_remove "${stage_dir}"
+    force_remove "$(get_criu_dir "${stage_dir}")"
 }

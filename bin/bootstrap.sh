@@ -78,6 +78,9 @@ check_required_commands
 readonly SEED_DIR="${BUILD_DIR}/seed"
 readonly STAGE_DIR="${BUILD_DIR}/stage"
 readonly SEED_STAGE_BIND_DIR="${SEED_DIR}/tmp/stage"
+SEED_CRIU_DIR="$(get_criu_dir "${SEED_DIR}")"
+STAGE_CRIU_DIR="$(get_criu_dir "${STAGE_DIR}")"
+readonly SEED_CRIU_DIR STAGE_CRIU_DIR
 
 # === Resumption Phase Determination ===
 
@@ -105,8 +108,8 @@ if [[ "${resume_phase}" != "stage3" && \
     case "${resume_phase}" in
         stage1|seed-ready|seed-update)
             if [[ "${resume_phase}" != "seed-ready" && \
-                  ! -d "${SEED_DIR}/.criu" ]]; then
-                log_error "CRIU checkpoint not found in ${SEED_DIR}"
+                  ( ! -d "${SEED_CRIU_DIR}" || -L "${SEED_CRIU_DIR}" ) ]]; then
+                log_error "CRIU checkpoint not found in ${SEED_CRIU_DIR}"
                 exit 1
             fi
             log_info "Resuming ${resume_phase} on mounted filesystem" \
@@ -118,6 +121,7 @@ if [[ "${resume_phase}" != "stage3" && \
             fi
             ;;
         "")
+            force_remove "${SEED_CRIU_DIR}"
             if [[ -n "${SEED_STAGE}" ]]; then
                 prepare_chroot_environment \
                     --no-binpkgs \
@@ -168,7 +172,12 @@ if [[ "${resume_phase}" != "stage3" && \
     esac
 
     if (( need_seed_update == 1 )); then
+        seed_criu_resume=0
+        if [[ "${resume_phase}" == "seed-update" ]]; then
+            seed_criu_resume=1
+        fi
         seed_exit=0
+        CHROOT_CRIU_RESUME="${seed_criu_resume}" \
         CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
             chroot_run "${SEED_DIR}" "${seed_cmd}" || seed_exit="${?}"
 
@@ -189,6 +198,7 @@ if [[ "${resume_phase}" != "stage3" && \
             unmount_signing_keys
             upload_portage_failure_logs "${seed_exit}"
             force_remove "${SEED_DIR}"
+            force_remove "${SEED_CRIU_DIR}"
             exit "${seed_exit}"
         fi
 
@@ -214,7 +224,12 @@ if [[ "${resume_phase}" != "stage3" && \
             '
     fi
 
+    stage1_criu_resume=0
+    if [[ "${resume_phase}" == "stage1" ]]; then
+        stage1_criu_resume=1
+    fi
     stage1_exit=0
+    CHROOT_CRIU_RESUME="${stage1_criu_resume}" \
     CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
         chroot_run "${SEED_DIR}" '
         buildpkgs=$(/tmp/build.py)
@@ -246,6 +261,7 @@ if [[ "${resume_phase}" != "stage3" && \
         unmount_signing_keys
         upload_portage_failure_logs "${stage1_exit}"
         force_remove "${SEED_DIR}"
+        force_remove "${SEED_CRIU_DIR}"
         exit "${stage1_exit}"
     fi
 
@@ -253,8 +269,10 @@ if [[ "${resume_phase}" != "stage3" && \
     unmount_repos
     unmount_signing_keys
     force_remove "${STAGE_DIR}"
+    force_remove "${STAGE_CRIU_DIR}"
     mv "${SEED_STAGE_BIND_DIR}" "${STAGE_DIR}"
     force_remove "${SEED_DIR}"
+    force_remove "${SEED_CRIU_DIR}"
     force_remove "${STAGE_DIR}/var/cache/edb"
 
     if [[ -n "${RESUME_ID}" ]] && ! has_enough_timeout 600; then
@@ -271,8 +289,8 @@ fi
 # === Phase 3: Stage 3 Finalizing Rebuild ===
 
 if [[ "${resume_phase}" == "stage3" ]]; then
-    if [[ ! -d "${STAGE_DIR}/.criu" ]]; then
-        log_error "CRIU checkpoint not found in ${STAGE_DIR}"
+    if [[ ! -d "${STAGE_CRIU_DIR}" || -L "${STAGE_CRIU_DIR}" ]]; then
+        log_error "CRIU checkpoint not found in ${STAGE_CRIU_DIR}"
         exit 1
     fi
     log_info "Resuming stage3 on mounted filesystem for ${PROFILE}"
@@ -281,6 +299,7 @@ if [[ "${resume_phase}" == "stage3" ]]; then
     install_secureboot_keys "${STAGE_DIR}"
     mount_binary_packages "${STAGE_DIR}" "${PROFILE}"
 else
+    force_remove "${STAGE_CRIU_DIR}"
     if [[ "${resume_phase}" == "stage3-init" ]]; then
         log_info "Resuming stage3-init on mounted filesystem for ${PROFILE}"
     fi
@@ -293,7 +312,12 @@ else
     finish_binary_packages_mount "${STAGE_DIR}"
 fi
 
+stage3_criu_resume=0
+if [[ "${resume_phase}" == "stage3" ]]; then
+    stage3_criu_resume=1
+fi
 stage3_exit=0
+CHROOT_CRIU_RESUME="${stage3_criu_resume}" \
 CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
     chroot_run "${STAGE_DIR}" '
     if (( '"${SKIP_BINHOST_FIX}"' == 0 )) || \

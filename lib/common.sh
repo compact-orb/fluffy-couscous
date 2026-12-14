@@ -1894,8 +1894,7 @@ configure_portage() {
 
     local portage_conf_dir="${target_root}/etc/portage"
     cp --dereference --recursive --remove-destination \
-        "${WORK_DIR}/portage/${portage_conf_name}/." \
-        "${portage_conf_dir}"
+        "${WORK_DIR}/portage/${portage_conf_name}/." "${portage_conf_dir}"
 
     configure_ebuild_repositories "${target_root}"
 
@@ -2202,7 +2201,8 @@ chroot_run() {
     shift
 
     if [[ ( -v CHROOT_TIMEOUT && -n "${CHROOT_TIMEOUT}" ) || \
-        -d "${target_root}/.criu" ]]; then
+        ( -v CHROOT_CRIU_RESUME && "${CHROOT_CRIU_RESUME}" == "1" ) || \
+        ( -v CRIU_DIR && -n "${CRIU_DIR}" ) ]]; then
         if declare -F chroot_run_criu > /dev/null; then
             local -a criu_cmd=(chroot_run_criu)
             local entry
