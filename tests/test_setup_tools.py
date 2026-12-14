@@ -381,12 +381,10 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
 
         attempt_text = RESUMABLE_ATTEMPT_YML.read_text(encoding="utf-8")
         self.assertNotIn('sudo cp "${HOME}/.cache/tools/', attempt_text)
-        mount_pos = attempt_text.index("sudo mount --bind /mnt/btrfs/usr/local")
-        reinstall_pos = attempt_text.index("Reinstall Verified Tools")
-        self.assertLess(mount_pos, reinstall_pos)
-        self.assertIn(
-            "uses: ./.github/actions/setup-tools",
-            attempt_text[reinstall_pos:],
+        self.assertNotIn("/mnt/btrfs/usr/local", attempt_text)
+        self.assertNotIn("Reinstall Verified Tools", attempt_text)
+        self.assertEqual(
+            attempt_text.count("uses: ./.github/actions/setup-tools"), 1
         )
 
 

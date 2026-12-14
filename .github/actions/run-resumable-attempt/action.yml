@@ -85,10 +85,6 @@ runs:
           --options=loop,noatime,compress-force=zstd:3 \
           /btrfs.img /mnt/btrfs
 
-        sudo mkdir --parents /mnt/btrfs/usr/local /usr/local
-        sudo mount --bind /mnt/btrfs/usr/local /usr/local
-        sudo mkdir --parents /usr/local/bin
-
         sudo mkdir --parents /mnt/btrfs/workspace "${GITHUB_WORKSPACE}"
         sudo mount --bind /mnt/btrfs/workspace "${GITHUB_WORKSPACE}"
         sudo chown "$(id --user):$(id --group)" "${GITHUB_WORKSPACE}"
@@ -96,20 +92,6 @@ runs:
     - name: Checkout Repository
       if: ${{ inputs.attempt == '1' }}
       uses: actions/checkout@v7
-
-    # Resumed attempts restore the workspace from the Btrfs snapshot below.
-    # Only fetch actions, config, keys, and lib needed to download and verify
-    # the resume image before mounting.
-    - name: Checkout Resume Helpers
-      if: ${{ inputs.attempt != '1' }}
-      uses: actions/checkout@v7
-      with:
-        sparse-checkout: |
-          .github/actions
-          config
-          keys
-          lib
-        persist-credentials: false
 
     - uses: ./.github/actions/setup-tools
 
@@ -153,22 +135,12 @@ runs:
           --options=loop,noatime,compress-force=zstd:3 \
           /btrfs.img /mnt/btrfs
 
-        sudo mkdir --parents /mnt/btrfs/usr/local /usr/local
-        sudo mount --bind /mnt/btrfs/usr/local /usr/local
-        sudo mkdir --parents /usr/local/bin
-
         sudo mkdir --parents /mnt/btrfs/workspace "${GITHUB_WORKSPACE}"
         sudo mount --bind /mnt/btrfs/workspace "${GITHUB_WORKSPACE}"
         sudo chown "$(id --user):$(id --group)" "${GITHUB_WORKSPACE}"
 
         git config --add --global safe.directory "${GITHUB_WORKSPACE}"
         sudo git config --add --global safe.directory "${GITHUB_WORKSPACE}"
-
-    - name: Reinstall Verified Tools
-      if: ${{ inputs.attempt != '1' }}
-      uses: ./.github/actions/setup-tools
-      with:
-        use-cache: "false"
 
     - name: Run ${{ fromJson(inputs.config).mode }}.sh
       id: run
