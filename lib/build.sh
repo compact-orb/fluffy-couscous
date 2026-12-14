@@ -1504,8 +1504,20 @@ exit \"\${rc}\""
 
 # === Stage Build Lifecycle ===
 
+init_build_parallelism() {
+    local no_jobs="${1:-0}"
+
+    cpus="$(nproc)"
+    emerge_jobs="${cpus}"
+    if (( no_jobs == 1 )); then
+        emerge_jobs=1
+    fi
+    make_jobs="${cpus}"
+    readonly cpus emerge_jobs make_jobs
+}
+
 init_stage_build() {
-    local jobs="${1}"
+    local no_jobs="${1}"
     local timeout="${2}"
     local start_time="${3}"
     local profile="${4}"
@@ -1513,15 +1525,7 @@ init_stage_build() {
     local resume_id="${6}"
 
     init_timeout_deadline "${timeout}" "${start_time}"
-
-    emerge_jobs=1
-    if (( jobs == 1 )); then
-        emerge_jobs="$(nproc)"
-    fi
-    readonly emerge_jobs
-    cpus="$(nproc)"
-    make_jobs=$(( cpus > 1 ? cpus - 1 : 1 ))
-    readonly cpus make_jobs
+    init_build_parallelism "${no_jobs}"
 
     check_root
     check_required_commands

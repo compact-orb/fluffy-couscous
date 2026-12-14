@@ -29,8 +29,8 @@ on:
         required: false
         type: boolean
         default: false
-      jobs:
-        description: "Enable parallel emerge jobs using nproc"
+      no_jobs:
+        description: "Disable parallel emerge jobs (force 1 instead of nproc)"
         required: false
         type: boolean
         default: false
@@ -53,6 +53,6 @@ jobs:
       seed_stage: ${{ inputs.seed_stage }}
       workaround: ${{ inputs.workaround }}
       fix_binhost: ${{ inputs.fix_binhost }}
-      jobs: ${{ inputs.jobs }}
+      no_jobs: ${{ inputs.no_jobs }}
       timeout: ${{ inputs.timeout }}
     secrets: inherit

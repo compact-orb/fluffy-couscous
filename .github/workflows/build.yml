@@ -33,12 +33,11 @@ on:
         required: false
         type: boolean
         default: false
-      jobs:
-        description: "Enable parallel emerge jobs using nproc"
+      no_jobs:
+        description: "Disable parallel emerge jobs (force 1 instead of nproc)"
         required: false
         type: boolean
         default: false
-        # default: true # For Avrea
       timeout:
         description: "Timeout duration for emerge (e.g. 330m)"
         required: false
@@ -61,6 +60,6 @@ jobs:
       usepkg_exclude: ${{ inputs.usepkg_exclude }}
       clean_binpkgs: ${{ inputs.clean_binpkgs }}
       fix_binhost: ${{ inputs.fix_binhost }}
-      jobs: ${{ inputs.jobs }}
+      no_jobs: ${{ inputs.no_jobs }}
       timeout: ${{ inputs.timeout }}
     secrets: inherit
