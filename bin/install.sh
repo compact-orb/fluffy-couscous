@@ -246,7 +246,6 @@ install_packages=(
     "sys-firmware/sof-firmware"
     "sys-fs/btrfs-progs"
     "sys-fs/dosfstools"
-    "sys-kernel/gentoo-kernel"
     "sys-kernel/installkernel"
     "sys-kernel/linux-firmware"
     "sys-process/audit"
@@ -260,9 +259,9 @@ IFS=" "
 chroot_run "${INSTALL_MOUNT_DIR}" '
     emerge --deep --jobs="$(nproc)" --newuse --update @world \
         '"${install_packages[*]}"'
-    emerge --depclean
     plymouth-set-default-theme bgrt
-    emerge --config sys-kernel/gentoo-kernel
+    emerge --jobs="$(nproc)" sys-kernel/gentoo-kernel
+    emerge --depclean
     '
 IFS=$'\n\t'
 
