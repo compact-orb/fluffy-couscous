@@ -42,6 +42,21 @@ runs:
       uses: compact-orb/maximize-runner-storage@v4
       with:
         create-filesystem: 'false'
+        keep-packages: |
+          aria2
+          btrfs-progs
+          criu
+          cryptsetup
+          curl
+          fuse3
+          gawk
+          git
+          gnupg
+          udev
+          unzip
+          util-linux-extra
+          xz-utils
+          zstd
 
     - if: ${{ inputs.github_hosted == 'true' }}
       uses: compact-orb/switch-runner-mirror@v1
