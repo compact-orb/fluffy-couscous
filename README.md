@@ -41,12 +41,13 @@ This project uses four external services or repositories:
    custom ebuilds (`HEAD` commits must be GPG-signed unless marked with
    `no-verify`).
 2. **Ansible Repository**: Run with `ansible-pull` by `bin/install.sh`,
-   `bin/build-gce.sh`, and `bin/build-oci.sh` to finish system setup.
-3. **S3 Object Storage**: Hosts binary packages (`binpkgs/<profile>/`) and
-   published `stage3` archives.
+   `bin/build-gce.sh`, `bin/build-oci.sh`, and `bin/build-ps4.sh` to finish system
+   setup.
+3. **S3 Object Storage**: Hosts binary packages (`binpkgs/<profile>/`),
+   published `stage3` archives, resumable build snapshots (`resumes/`), and
+   Portage build failure logs (`logs/`).
 4. **storage.to**: Used for temporary (7-day) uploads of live installer ISOs,
-   GCE and OCI disk images, their detached PGP signatures (`.sig`), and Portage
-   build failure logs.
+   GCE, OCI, and PS4 disk images, and their detached PGP signatures (`.sig`).
 
 ## Quick Start
 
@@ -58,7 +59,8 @@ Non-secret configuration is tracked directly in the repository:
   repository URL, S3 endpoint/region/bucket/access key ID, and `IMAGE_USER`.
 - **`config/profiles`**: Target profiles and their package sets
   (`<repo:profile/path> <package_set ...>`). Used by `bin/build.sh` and the
-  `Build` / `Update` GitHub Actions workflows.
+  `Build`, `Update`, `Build Install`, `Build GCE`, `Build OCI`, and `Build PS4`
+  GitHub Actions workflows.
 - **`config/packages/`**: Plain-text package lists (one atom per line, `#`
   comments supported). `config/packages/pre` is emerged first in a separate
   `emerge` call before the profile's configured sets (`common`, `goldmont-plus`,
@@ -127,7 +129,7 @@ sudo ./bin/build-oci.sh --profile "automatic-journey:arm64/armv8.2-a/gnome"
 # Build PlayStation 4 disk image
 sudo ./bin/build-ps4.sh --profile "automatic-journey:amd64/ps4/gnome"
 
-# Install target system from booted live media
+# Install target system from booted live media (install.sh is on PATH there)
 sudo install.sh \
   --drive /dev/nvme0n1 \
   --encrypt \
@@ -156,15 +158,17 @@ updates your forks on demand in GitHub Actions:
 
 ## CI/CD Workflows (GitHub Actions Only)
 
-The `Build` ([`.github/workflows/build.yml`](.github/workflows/build.yml)) and
+The `Bootstrap` ([`.github/workflows/bootstrap.yml`](.github/workflows/bootstrap.yml)),
+`Build` ([`.github/workflows/build.yml`](.github/workflows/build.yml)), and
 `Update` ([`.github/workflows/update.yml`](.github/workflows/update.yml))
 workflows run on GitHub-hosted runners using the profiles in `config/profiles`
-and package sets in `config/packages/` (no GitHub Actions repository variables
-are used; only repository secrets such as `SIGNING_KEY`, `SECUREBOOT_KEY`,
+and package sets in `config/packages/` (`Build` also supports custom package
+overrides). No GitHub Actions repository variables are used; configuration
+relies only on repository secrets (`SIGNING_KEY`, `SECUREBOOT_KEY`,
 `S3_SECRET_ACCESS_KEY`, `S3_RO_SECRET_ACCESS_KEY`, `STORAGETO_KEY`,
 `IMAGE_SSH_PUBLIC_KEY`, and `SYNC_FORK_PAT`).
 
-Workflows set a 5.5-hour timer (`--timeout="330m"`) by default. When a build
+Those resumable workflows set a 5.5-hour timer (`--timeout="330m"`) by default. When a build
 times out, CRIU (`criu dump` / `criu restore`) saves the running `emerge`
 processes, uploads the intermediate Btrfs image to S3, and resumes on the next
 job (up to 8 attempts for `Build` and `Bootstrap`, and up to 4 attempts for
@@ -186,8 +190,14 @@ To import the image into Google Cloud and run it with Shielded VM Secure Boot:
    gcloud storage cp gce-<profile>-<date>.tar.gz gs://<bucket-name>/
    ```
 
-2. Create the custom image with UEFI and Shielded VM custom Secure Boot (add
-   `--architecture=ARM64` when importing ARM64 images):
+2. Convert `keys/secureboot.pem` to DER format if needed:
+
+   ```bash
+   openssl x509 -in keys/secureboot.pem -outform DER \
+     -out "Secure Boot Certificate.der"
+   ```
+
+   Then create the custom image with UEFI and Shielded VM custom Secure Boot (add `--architecture=ARM64` when importing ARM64 images):
 
    ```bash
    # For x86_64:
@@ -283,7 +293,7 @@ setup and boot file paths, see the
 
 ### `bootargs.txt`
 
-Example `bootargs.txt` (enables PS4 swap, hides post-initramfs boot text, and enables LSMs):
+Example `bootargs.txt` (enables PS4 swap and hides post-initramfs boot text):
 
 ```text
 quiet systemd.show_status=false vt.global_cursor_default=0 rd.swap video=HDMI-A-1:1920x1080@60D
@@ -294,4 +304,8 @@ remove it unless your display needs a forced 1080p60 mode.
 
 ## Attribution
 
-- `bin/build.py` is derived from `targets/stage1/build.py` in [Gentoo Catalyst](https://gitweb.gentoo.org/proj/catalyst.git/) (Copyright 1999-2024 Gentoo Authors) and is licensed under `GPL-2.0-or-later`.
+- Repository code is dedicated to the public domain under [LICENSE](LICENSE) (The Unlicense), except `bin/build.py`, which is derived from `targets/stage1/build.py` in [Gentoo Catalyst](https://gitweb.gentoo.org/proj/catalyst.git/) (Copyright 1999-2024 Gentoo Authors) and licensed under `GPL-2.0-or-later`.
+
+## Architecture & Development
+
+For component contracts, invariants, side effects, and verification workflows, see [EGM.md](./EGM.md).
