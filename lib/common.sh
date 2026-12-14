@@ -360,6 +360,12 @@ validate_chroot_path() {
     local target_root="${1:-}"
     local target_path="${2:-}"
 
+    if [[ "${target_root}" == *[$'\n\r']* || \
+        "${target_path}" == *[$'\n\r']* ]]; then
+        log_error "Refusing chroot path with newline or carriage return"
+        return 1
+    fi
+
     if [[ -z "${target_root}" || ! -d "${target_root}" ]]; then
         log_error "Invalid chroot target root: ${target_root:-<empty>}"
         return 1
@@ -390,7 +396,7 @@ validate_chroot_path() {
     fi
 
     local -a parts=()
-    IFS='/' read -r -a parts <<< "${rel_path}"
+    IFS='/' read -r -d '' -a parts < <(printf '%s\0' "${rel_path}")
     local cur="${real_root}"
     local has_part=0
     local part
@@ -415,12 +421,22 @@ validate_chroot_path() {
         return 1
     fi
 
-    local resolved
+    local resolved resolved_target
     resolved="$(realpath --canonicalize-missing -- "${cur}" 2> /dev/null)" || {
         log_error "Failed to canonicalize chroot path: ${target_path}"
         return 1
     }
     if [[ "${resolved}" != "${real_root}/"* ]]; then
+        log_error "Path '${target_path}' resolves outside '${real_root}'"
+        return 1
+    fi
+
+    resolved_target="$(realpath --canonicalize-missing -- "${target_path}" \
+        2> /dev/null)" || {
+        log_error "Failed to canonicalize chroot path: ${target_path}"
+        return 1
+    }
+    if [[ "${resolved_target}" != "${real_root}/"* ]]; then
         log_error "Path '${target_path}' resolves outside '${real_root}'"
         return 1
     fi
@@ -485,8 +501,14 @@ chroot_validate_tree() {
 }
 
 chroot_create_directory() {
-    local target_root="${1}"
-    local dir_path="${2}"
+    local target_root="${1:-}"
+    local dir_path="${2:-}"
+
+    if [[ "${target_root}" == *[$'\n\r']* || \
+        "${dir_path}" == *[$'\n\r']* ]]; then
+        log_error "Refusing chroot path with newline or carriage return"
+        return 1
+    fi
 
     validate_chroot_path "${target_root}" "${dir_path}" || return 1
 
@@ -503,7 +525,7 @@ chroot_create_directory() {
     fi
 
     local -a parts=()
-    IFS='/' read -r -a parts <<< "${rel_path}"
+    IFS='/' read -r -d '' -a parts < <(printf '%s\0' "${rel_path}")
     local cur="${real_root}"
     local part
     for part in "${parts[@]}"; do

@@ -157,6 +157,14 @@ validate_chroot_path "${STAGE_DIR}" "${STAGE_DIR}/boot/loader/entries"
 for entry_conf in "${STAGE_DIR}"/boot/loader/entries/*.conf; do
     if [[ -e "${entry_conf}" || -L "${entry_conf}" ]]; then
         validate_chroot_path "${STAGE_DIR}" "${entry_conf}"
+        if [[ -L "${entry_conf}" ]]; then
+            log_error "Refusing symlink loader entry: ${entry_conf}"
+            exit 1
+        fi
+        if [[ ! -f "${entry_conf}" ]]; then
+            log_error "Refusing non-regular loader entry: ${entry_conf}"
+            exit 1
+        fi
         sed --in-place 's| /boot/| /|g' "${entry_conf}"
     fi
 done
