@@ -103,6 +103,34 @@ _is_safe_chroot_file() {
     [[ "${real_path}" == "${real_root%/}/"* ]]
 }
 
+_read_chroot_exit_code() {
+    local exit_file="${1}"
+    local LC_ALL=C
+
+    if [[ ! -f "${exit_file}" || -L "${exit_file}" ]] || \
+        [[ ! -r "${exit_file}" ]]; then
+        return 1
+    fi
+
+    local raw_exit_code=""
+    IFS= read -r raw_exit_code < "${exit_file}" || true
+    raw_exit_code="${raw_exit_code%"${raw_exit_code##*[![:space:]]}"}"
+
+    if [[ ! "${raw_exit_code}" =~ ^[0-9]+$ ]]; then
+        return 1
+    fi
+
+    # Strip leading zeros before base-10 range check to avoid octal parsing
+    # and 64-bit integer wraparound in Bash arithmetic.
+    local parsed="${raw_exit_code#"${raw_exit_code%%[!0]*}"}"
+    parsed="${parsed:-0}"
+    if (( ${#parsed} > 3 || 10#${parsed} > 255 )); then
+        return 1
+    fi
+
+    printf '%s\n' "${parsed}"
+}
+
 upload_portage_failure_logs() {
     local exit_code="${1}"
     if (( exit_code == 124 )); then
@@ -165,13 +193,16 @@ upload_portage_failure_logs() {
         elif [[ -e "${emerge_fetch_log}" || -L "${emerge_fetch_log}" ]]; then
             log_warn "Skipping unsafe chroot file: ${emerge_fetch_log}"
         fi
-        local chroot_exit_file="${root}/var/tmp/.fluffy-chroot.exit"
-        if _is_safe_chroot_file "${root}" "${chroot_exit_file}"; then
+        local exit_file="${root}/var/tmp/.fluffy-chroot.exit"
+        if _is_safe_chroot_file "${root}" "${exit_file}"; then
             local chroot_rc
-            chroot_rc="$(<"${chroot_exit_file}")"
-            log_warn "=== Chroot exit code file: ${chroot_rc} ==="
-        elif [[ -e "${chroot_exit_file}" || -L "${chroot_exit_file}" ]]; then
-            log_warn "Skipping unsafe chroot file: ${chroot_exit_file}"
+            if chroot_rc="$(_read_chroot_exit_code "${exit_file}")"; then
+                log_warn "=== Chroot exit code file: ${chroot_rc} ==="
+            else
+                log_warn "=== Chroot exit code file: invalid ==="
+            fi
+        elif [[ -e "${exit_file}" || -L "${exit_file}" ]]; then
+            log_warn "Skipping unsafe chroot file: ${exit_file}"
         fi
         local chroot_log_file="${root}/var/tmp/.fluffy-chroot.log"
         if _is_safe_chroot_file "${root}" "${chroot_log_file}"; then
@@ -1148,48 +1179,7 @@ has_enough_timeout() {
 }
 
 prepare_criu_chroot_filesystem() {
-    local target_root="${1}"
-
-    create_directory "${target_root}/etc"
-    if [[ ! -L "${target_root}/etc/resolv.conf" ]]; then
-        cp --dereference --force "/etc/resolv.conf" \
-            "${target_root}/etc/resolv.conf"
-    fi
-
-    create_directory "${target_root}/proc"
-    create_directory "${target_root}/sys"
-    create_directory "${target_root}/run"
-    create_directory "${target_root}/run/lock"
-    chmod 1777 "${target_root}/run/lock"
-    create_directory "${target_root}/dev"
-    create_directory "${target_root}/dev/pts"
-    create_directory "${target_root}/dev/shm"
-    chmod 1777 "${target_root}/dev/shm"
-    create_directory "${target_root}/var/cache/binpkgs"
-    create_nocow_directory "${target_root}/var/cache/distfiles"
-    create_directory "${target_root}/var/tmp"
-    create_directory "${target_root}/.oldroot"
-
-    [[ -c "${target_root}/dev/null" ]] || \
-        mknod --mode="0666" "${target_root}/dev/null" c 1 3
-    [[ -c "${target_root}/dev/zero" ]] || \
-        mknod --mode="0666" "${target_root}/dev/zero" c 1 5
-    [[ -c "${target_root}/dev/full" ]] || \
-        mknod --mode="0666" "${target_root}/dev/full" c 1 7
-    [[ -c "${target_root}/dev/random" ]] || \
-        mknod --mode="0666" "${target_root}/dev/random" c 1 8
-    [[ -c "${target_root}/dev/urandom" ]] || \
-        mknod --mode="0666" "${target_root}/dev/urandom" c 1 9
-    [[ -c "${target_root}/dev/tty" ]] || \
-        mknod --mode="0666" "${target_root}/dev/tty" c 5 0
-    [[ -c "${target_root}/dev/console" ]] || \
-        mknod --mode="0600" "${target_root}/dev/console" c 5 1
-
-    create_symbolic_link "pts/ptmx" "${target_root}/dev/ptmx"
-    create_symbolic_link "/proc/self/fd" "${target_root}/dev/fd"
-    create_symbolic_link "/proc/self/fd/0" "${target_root}/dev/stdin"
-    create_symbolic_link "/proc/self/fd/1" "${target_root}/dev/stdout"
-    create_symbolic_link "/proc/self/fd/2" "${target_root}/dev/stderr"
+    prepare_chroot_filesystem "${1}"
 }
 
 collect_criu_ext_mount_maps() {
@@ -1573,12 +1563,8 @@ exit \"\${rc}\""
     local exit_code=1
     local exit_file_missing=0
     if _is_safe_chroot_file "${real_target_root}" "${exit_file}"; then
-        local raw_exit_code
-        raw_exit_code="$(<"${exit_file}")"
-        if [[ "${raw_exit_code}" =~ ^(0|[1-9][0-9]{0,2})$ ]] && \
-            (( raw_exit_code <= 255 )); then
-            exit_code="${raw_exit_code}"
-        else
+        if ! exit_code="$(_read_chroot_exit_code "${exit_file}")"; then
+            exit_code=1
             log_warn \
                 "Invalid chroot exit code in ${exit_file}; defaulting to 1"
         fi
@@ -1588,7 +1574,7 @@ exit \"\${rc}\""
         exit_file_missing=1
     fi
 
-    if (( exit_code != 0 )); then
+    if [[ "${exit_code}" != "0" ]]; then
         log_warn "Chroot execution failed with exit code ${exit_code}"
         if (( exit_file_missing == 1 )); then
             log_warn "Exit code file (${exit_file}) not found"

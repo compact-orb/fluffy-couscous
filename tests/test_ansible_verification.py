@@ -267,9 +267,8 @@ run_verified_ansible "{self.target_root}" "file://{repo_dir}" "{key_path}"
         captured_cmd_file = self.tmp / "ansible.cmd"
 
         self._write_mock(
-            "chroot",
+            "unshare",
             f"""
-shift
 cmd="${{@: -1}}"
 printf '%s\\n' "${{cmd}}" > "{captured_cmd_file}"
 env > "{captured_env_file}"
@@ -284,9 +283,8 @@ set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
-mount_chroot_filesystems() {{ :; }}
+prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
-unmount_chroot_filesystems() {{ :; }}
 managed_mount() {{
     printf '%s\\n' "$*" > "{mount_log}"
     local src="${{@: -2:1}}"
@@ -348,7 +346,7 @@ run_verified_ansible "{self.target_root}" "file://{repo_dir}" "{self.trusted_pub
         unmount_log = self.tmp / "unmount-fail.log"
 
         self._write_mock(
-            "chroot",
+            "unshare",
             f"""
 mkdir -p "{self.target_root}/root/.ansible"
 exit 42
@@ -360,9 +358,8 @@ set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
-mount_chroot_filesystems() {{ :; }}
+prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
-unmount_chroot_filesystems() {{ :; }}
 managed_mount() {{ :; }}
 managed_unmount_all() {{
     printf '%s\\n' "$*" > "{unmount_log}"

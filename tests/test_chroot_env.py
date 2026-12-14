@@ -75,11 +75,10 @@ class TestChrootEnvSanitization(unittest.TestCase):
         args_out = self.tmp / "chroot.args"
 
         self._write_mock(
-            "chroot",
+            "unshare",
             f"""
 printf '%s\\n' "$@" > "{args_out}"
-shift
-# Strip /bin/bash --login -e -c and run command directly without /etc/profile
+# Run the chroot command directly without entering namespaces or /etc/profile
 exec /bin/bash -e -c "${{@: -1}}"
 """,
         )
@@ -89,9 +88,8 @@ set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
-mount_chroot_filesystems() {{ :; }}
+prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
-unmount_chroot_filesystems() {{ :; }}
 unset CHROOT_TIMEOUT
 chroot_run "{self.target_root}" "env > '{env_out}'"
 """
@@ -110,17 +108,27 @@ chroot_run "{self.target_root}" "env > '{env_out}'"
         self.assertEqual(captured.get("PATH"), EXPECTED_PATH)
         self.assertEqual(captured.get("TERM"), "xterm-256color")
 
-        args = args_out.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(args[0], str(self.target_root))
-        self.assertEqual(args[1:5], ["/bin/bash", "--login", "-e", "-c"])
+        args_text = args_out.read_text(encoding="utf-8")
+        args = args_text.splitlines()
+        self.assertEqual(
+            args[:7],
+            ["--fork", "--ipc", "--mount", "--pid", "--uts", "/bin/bash", "-c"],
+        )
+        self.assertIn("mount --make-rprivate /", args_text)
+        self.assertIn("pivot_root . .oldroot", args_text)
+        self.assertIn("mount --types proc proc /proc", args_text)
+        self.assertIn("--types devpts devpts /dev/pts", args_text)
+        self.assertIn("--types tmpfs tmpfs /run", args_text)
+        self.assertIn("--types tmpfs tmpfs /dev/shm", args_text)
+        self.assertIn("umount --lazy /.oldroot", args_text)
+        self.assertIn('exec /bin/bash --login -e -c "${cmd}"', args_text)
 
     def test_chroot_run_opt_in_env_passes_only_approved_vars(self) -> None:
         env_out = self.tmp / "optin.env"
 
         self._write_mock(
-            "chroot",
+            "unshare",
             """
-shift
 exec /bin/bash -e -c "${@: -1}"
 """,
         )
@@ -131,9 +139,8 @@ set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
-mount_chroot_filesystems() {{ :; }}
+prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
-unmount_chroot_filesystems() {{ :; }}
 unset CHROOT_TIMEOUT
 chroot_run \\
     --env "IMAGE_SSH_PUBLIC_KEY={ssh_key}" \\
@@ -159,9 +166,8 @@ chroot_run \\
         pw_out = self.tmp / "stdin.pw"
 
         self._write_mock(
-            "chroot",
+            "unshare",
             """
-shift
 exec /bin/bash -e -c "${@: -1}"
 """,
         )
@@ -171,9 +177,8 @@ set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
-mount_chroot_filesystems() {{ :; }}
+prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
-unmount_chroot_filesystems() {{ :; }}
 unset CHROOT_TIMEOUT
 PASSWORD="CANARY_INSTALL_PASSWORD_999"
 USERNAME="alice"
@@ -201,6 +206,47 @@ chroot_run \\
             pw_out.read_text(encoding="utf-8").strip(),
             "CANARY_INSTALL_PASSWORD_999",
         )
+
+    def test_chroot_run_never_bind_mounts_host_run_or_dev(self) -> None:
+        mount_log = self.tmp / "mount.log"
+        self._write_mock(
+            "mount",
+            f'printf "%s\\n" "$*" >> "{mount_log}"',
+        )
+        self._write_mock("mknod", ":")
+        self._write_mock(
+            "unshare",
+            """
+exec /bin/bash -e -c "${@: -1}"
+""",
+        )
+
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+kill_chroot_processes() {{ :; }}
+unset CHROOT_TIMEOUT
+chroot_run "{self.target_root}" "echo inert-chroot-marker"
+"""
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            env=self._base_env(),
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("inert-chroot-marker", proc.stdout)
+        mounts = (
+            mount_log.read_text(encoding="utf-8")
+            if mount_log.exists()
+            else ""
+        )
+        self.assertNotIn(f"--bind /run {self.target_root}/run", mounts)
+        self.assertNotIn(f"--rbind /dev {self.target_root}/dev", mounts)
+        self.assertNotIn(f"--rbind /sys {self.target_root}/sys", mounts)
 
     def test_chroot_run_criu_clears_secrets_and_preserves_tunables(
         self,
@@ -336,9 +382,8 @@ source "{REPO_ROOT}/lib/build.sh"
             f'printf "%s\\n" "$*" > "{criu_called}"\nexit 99\n',
         )
         self._write_mock(
-            "chroot",
+            "unshare",
             """
-shift
 exec /bin/bash -e -c "${@: -1}"
 """,
         )
@@ -349,9 +394,8 @@ IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
 source "{REPO_ROOT}/lib/build.sh"
-mount_chroot_filesystems() {{ :; }}
+prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
-unmount_chroot_filesystems() {{ :; }}
 unset CHROOT_TIMEOUT CHROOT_CRIU_RESUME CRIU_DIR
 chroot_run "{self.target_root}" "echo intended-command"
 """
@@ -520,6 +564,147 @@ prepare_stage_environment "{stage_dir}" "gentoo:amd64" 1 "run-123"
         )
         self.assertNotEqual(resumed.returncode, 0)
         self.assertIn("CRIU checkpoint not found", resumed.stderr)
+
+    def _run_chroot_criu_with_unshare_stub(
+        self, unshare_body: str
+    ) -> subprocess.CompletedProcess[str]:
+        self._write_mock("unshare", unshare_body)
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+prepare_criu_chroot_filesystem() {{ :; }}
+collect_criu_ext_mount_maps() {{ :; }}
+kill_chroot_processes() {{ :; }}
+is_chroot_process() {{ return 0; }}
+CHROOT_TIMEOUT="10s" chroot_run "{self.target_root}" "true"
+"""
+        return subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            env=self._base_env(),
+            text=True,
+            check=False,
+            timeout=15,
+        )
+
+    def test_chroot_run_criu_rejects_arithmetic_injection_in_exit_file(
+        self,
+    ) -> None:
+        exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
+        canary_file = self.tmp / "pwned-canary"
+        proc = self._run_chroot_criu_with_unshare_stub(
+            f'printf \'HOME[$(touch %s)]\\n\' "{canary_file}" > "{exit_file}"'
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertFalse(
+            canary_file.exists(),
+            msg="Host command executed during exit_code evaluation",
+        )
+        self.assertIn("Invalid chroot exit code", proc.stderr)
+        self.assertNotIn("HOME[", proc.stderr)
+
+    def test_chroot_run_criu_rejects_invalid_and_out_of_range_exit_files(
+        self,
+    ) -> None:
+        exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
+        payload_file = self.tmp / "payload"
+        invalid_payloads = [
+            b"",
+            b"   \n",
+            b"256\n",
+            b"-1\n",
+            b"18446744073709551616\n",
+            b"0 extra\n",
+        ]
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                payload_file.write_bytes(payload)
+                proc = self._run_chroot_criu_with_unshare_stub(
+                    f'cp "{payload_file}" "{exit_file}"'
+                )
+                self.assertEqual(proc.returncode, 1, msg=proc.stderr)
+                self.assertIn("Invalid chroot exit code", proc.stderr)
+
+    def test_chroot_run_criu_rejects_symlink_exit_file(self) -> None:
+        exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
+        host_secret = self.tmp / "host-secret"
+        host_secret.write_text("0\n", encoding="utf-8")
+
+        for target in (str(host_secret), "/dev/zero"):
+            with self.subTest(target=target):
+                proc = self._run_chroot_criu_with_unshare_stub(
+                    f'ln --force --symbolic "{target}" "{exit_file}"\n'
+                    "sleep 0.1 &\n"
+                    "wait"
+                )
+                self.assertEqual(proc.returncode, 1, msg=proc.stderr)
+                self.assertIn("Skipping unsafe chroot file:", proc.stderr)
+
+    def test_chroot_run_criu_accepts_valid_exit_code_edge_cases(self) -> None:
+        exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
+        payload_file = self.tmp / "payload"
+        cases = [
+            (b"0\n", 0),
+            (b"0   \r\n", 0),
+            (b"000\n", 0),
+            (b"008\n", 8),
+            (b"42", 42),
+            (b"124\n", 124),
+            (b"255\n", 255),
+        ]
+        for payload, expected_rc in cases:
+            with self.subTest(payload=payload, expected_rc=expected_rc):
+                payload_file.write_bytes(payload)
+                proc = self._run_chroot_criu_with_unshare_stub(
+                    f'cp "{payload_file}" "{exit_file}"'
+                )
+                self.assertEqual(proc.returncode, expected_rc, msg=proc.stderr)
+
+    def test_upload_portage_failure_logs_validates_exit_file(self) -> None:
+        exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
+        host_secret = self.tmp / "host-secret"
+        host_secret.write_text("CANARY_HOST_FILE_LEAK\n", encoding="utf-8")
+
+        def run_upload() -> subprocess.CompletedProcess[str]:
+            script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+STAGE_DIR="{self.target_root}" upload_portage_failure_logs 1
+"""
+            return subprocess.run(
+                ["bash", "-c", script],
+                capture_output=True,
+                env=self._base_env(),
+                text=True,
+                check=False,
+            )
+
+        # Symlink to host file must not leak contents.
+        exit_file.symlink_to(host_secret)
+        proc = run_upload()
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertNotIn("CANARY_HOST_FILE_LEAK", proc.stderr)
+        self.assertIn("Skipping unsafe chroot file:", proc.stderr)
+
+        # Non-numeric content must not be echoed.
+        exit_file.unlink()
+        exit_file.write_text("HOME[$(id)]\n", encoding="utf-8")
+        proc = run_upload()
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertNotIn("HOME[", proc.stderr)
+        self.assertIn("=== Chroot exit code file: invalid ===", proc.stderr)
+
+        # Valid numeric exit code is logged normally.
+        exit_file.write_text("42\n", encoding="utf-8")
+        proc = run_upload()
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("=== Chroot exit code file: 42 ===", proc.stderr)
 
 
 if __name__ == "__main__":
