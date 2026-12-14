@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Tests verifying workflow secret scoping, permissions, and action pinning."""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
+ATTEMPT_ACTION_YML = ACTIONS_DIR / "run-resumable-attempt" / "action.yml"
+
+EXPECTED_WORKFLOWS = (
+    "_resumable-pipeline.yml",
+    "_resumable-profile.yml",
+    "bootstrap.yml",
+    "build-gce.yml",
+    "build-install.yml",
+    "build-oci.yml",
+    "build-ps4.yml",
+    "build.yml",
+    "sync.yml",
+    "update.yml",
+)
+
+TRUSTED_TAG_PREFIXES = ("compact-orb/", "actions/")
+HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+VERSION_TAG_RE = re.compile(r"^v\d+$")
+
+
+def _all_yaml_files() -> list[Path]:
+    workflows = sorted(WORKFLOWS_DIR.glob("*.yml"))
+    actions = sorted(ACTIONS_DIR.glob("*/action.yml"))
+    return [*workflows, *actions]
+
+
+def _collect_block(
+    lines: list[str], start: int, parent_indent: int
+) -> list[str]:
+    block: list[str] = []
+    for line in lines[start:]:
+        if line.strip() == "":
+            block.append("")
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= parent_indent:
+            break
+        block.append(line)
+    return block
+
+
+class TestWorkflowSecurity(unittest.TestCase):
+    def test_all_ten_workflows_declare_least_privilege_permissions(
+        self,
+    ) -> None:
+        workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertEqual(
+            tuple(wf.name for wf in workflow_files), EXPECTED_WORKFLOWS
+        )
+        for wf in workflow_files:
+            with self.subTest(workflow=wf.name):
+                text = wf.read_text(encoding="utf-8")
+                self.assertRegex(
+                    text,
+                    r"(?m)^permissions:\n  contents: read\n",
+                    msg=f"{wf.name} must declare permissions: contents: read",
+                )
+                self.assertNotRegex(
+                    text,
+                    r":\s*write\b",
+                    msg=f"{wf.name} must not grant write permissions",
+                )
+
+    def test_no_secrets_in_workflow_or_job_env(self) -> None:
+        for wf in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            lines = wf.read_text(encoding="utf-8").splitlines()
+            for idx, line in enumerate(lines):
+                # Top-level (indent 0) or job-level (indent 4) env: blocks.
+                match = re.match(r"^(|    )env:\s*$", line)
+                if not match:
+                    continue
+                indent = len(match.group(1))
+                block = "\n".join(_collect_block(lines, idx + 1, indent))
+                with self.subTest(workflow=wf.name, line=idx + 1):
+                    self.assertNotIn(
+                        "secrets.",
+                        block,
+                        msg=(
+                            f"{wf.name}:{idx + 1} exposes secrets in "
+                            "workflow/job env"
+                        ),
+                    )
+
+    def test_no_secrets_inherit(self) -> None:
+        for wf in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            with self.subTest(workflow=wf.name):
+                text = wf.read_text(encoding="utf-8")
+                self.assertNotRegex(text, r"secrets:\s*inherit\b")
+
+    def test_all_checkouts_disable_persist_credentials(self) -> None:
+        for path in _all_yaml_files():
+            lines = path.read_text(encoding="utf-8").splitlines()
+            for idx, line in enumerate(lines):
+                match = re.match(
+                    r"^(\s*)(-\s+)?uses:\s*actions/checkout@", line
+                )
+                if not match:
+                    continue
+                # For "- uses:", siblings like "with:" are indented past "-".
+                # For "  uses:" under "- name:", siblings share "uses:" indent.
+                leading = len(match.group(1))
+                parent_indent = leading if match.group(2) else leading - 2
+                block = "\n".join(
+                    _collect_block(lines, idx + 1, parent_indent)
+                )
+                with self.subTest(file=path.name, line=idx + 1):
+                    self.assertRegex(
+                        block,
+                        r"persist-credentials:\s*false\b",
+                        msg=(
+                            f"{path.name}:{idx + 1} actions/checkout "
+                            "must set persist-credentials: false"
+                        ),
+                    )
+
+    def test_action_pinning_policy(self) -> None:
+        for path in _all_yaml_files():
+            lines = path.read_text(encoding="utf-8").splitlines()
+            for idx, line in enumerate(lines):
+                match = re.match(r"^\s*(?:-\s+)?uses:\s*(\S+)", line)
+                if not match:
+                    continue
+                ref = match.group(1)
+                if ref.startswith("./"):
+                    continue
+                with self.subTest(file=path.name, line=idx + 1, uses=ref):
+                    self.assertIn("@", ref)
+                    action_name, target = ref.split("@", 1)
+                    if action_name.startswith(TRUSTED_TAG_PREFIXES):
+                        self.assertRegex(
+                            target,
+                            VERSION_TAG_RE,
+                            msg=(
+                                f"{ref} must stay on a version tag, "
+                                "not a commit SHA"
+                            ),
+                        )
+                    else:
+                        self.assertRegex(
+                            target,
+                            HEX_SHA_RE,
+                            msg=(
+                                f"Third-party action {ref} must be pinned "
+                                "to a 40-char commit SHA"
+                            ),
+                        )
+
+    def test_resumable_attempt_scopes_secrets_to_execution_steps(
+        self,
+    ) -> None:
+        text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        marker = "    - name: Download & Mount Resume Filesystem"
+        self.assertIn(marker, text)
+        setup_part, exec_part = text.split(marker, 1)
+
+        for secret_input in (
+            "inputs.signing_key",
+            "inputs.s3_secret_access_key",
+            "inputs.secureboot_key",
+            "inputs.storageto_key",
+        ):
+            self.assertNotIn(
+                secret_input,
+                setup_part,
+                msg=f"Setup steps must not reference {secret_input}",
+            )
+
+        run_marker = "    - name: Run ${{ fromJson(inputs.config).mode }}.sh"
+        self.assertIn(run_marker, exec_part)
+        download_part, run_part = exec_part.split(run_marker, 1)
+
+        self.assertIn("inputs.s3_secret_access_key", download_part)
+        self.assertNotIn("inputs.signing_key", download_part)
+        self.assertNotIn("inputs.secureboot_key", download_part)
+        self.assertNotIn("inputs.storageto_key", download_part)
+
+        for secret_input in (
+            "inputs.signing_key",
+            "inputs.s3_secret_access_key",
+            "inputs.secureboot_key",
+            "inputs.storageto_key",
+        ):
+            self.assertIn(secret_input, run_part)
+
+
+if __name__ == "__main__":
+    unittest.main()

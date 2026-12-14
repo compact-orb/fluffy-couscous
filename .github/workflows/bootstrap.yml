@@ -40,6 +40,9 @@ on:
         type: string
         default: "330m"
 
+permissions:
+  contents: read
+
 jobs:
   bootstrap:
     name: Bootstrap
@@ -55,4 +58,8 @@ jobs:
       fix_binhost: ${{ inputs.fix_binhost }}
       no_jobs: ${{ inputs.no_jobs }}
       timeout: ${{ inputs.timeout }}
-    secrets: inherit
+    secrets:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+      SECUREBOOT_KEY: ${{ secrets.SECUREBOOT_KEY }}
+      STORAGETO_KEY: ${{ secrets.STORAGETO_KEY }}
