@@ -213,6 +213,7 @@ chroot_run \\
             "mount",
             f'printf "%s\\n" "$*" >> "{mount_log}"',
         )
+        self._write_mock("chown", ":")
         self._write_mock("mknod", ":")
         self._write_mock(
             "unshare",

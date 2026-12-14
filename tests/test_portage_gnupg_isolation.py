@@ -183,6 +183,7 @@ set -euo pipefail
 IFS=$'\\n\\t'
 source "{REPO_ROOT}/lib/common.sh"
 
+chown() {{ :; }}
 configure_ebuild_repositories() {{ :; }}
 chroot_run() {{
     local root="${{1}}"
@@ -216,6 +217,7 @@ configure_portage "{self.chroot_dir}" \
         trustdb = gnupg_dir / "trustdb.gpg"
         self.assertTrue(pubring.is_file() and not pubring.is_symlink())
         self.assertTrue(trustdb.is_file() and not trustdb.is_symlink())
+        self.assertEqual(stat.S_IMODE(gnupg_dir.stat().st_mode), 0o755)
         self.assertEqual(stat.S_IMODE(pubring.stat().st_mode), 0o644)
         self.assertEqual(stat.S_IMODE(trustdb.stat().st_mode), 0o644)
 
@@ -261,6 +263,7 @@ set -euo pipefail
 IFS=$'\\n\\t'
 source "{REPO_ROOT}/lib/common.sh"
 
+chown() {{ :; }}
 configure_ebuild_repositories() {{ :; }}
 chroot_run() {{
     local root="${{1}}"
@@ -290,6 +293,7 @@ set -euo pipefail
 IFS=$'\\n\\t'
 source "{REPO_ROOT}/lib/common.sh"
 
+chown() {{ :; }}
 configure_ebuild_repositories() {{ :; }}
 chroot_run() {{
     local root="${{1}}"
