@@ -311,7 +311,7 @@ source "{REPO_ROOT}/lib/build.sh"
         self.assertIn('--env "USERNAME=${USERNAME}"', install_sh)
         self.assertIn("< <(printf '%s\\n' \"${PASSWORD}\")", install_sh)
         ansible_pos = install_sh.index("run_verified_ansible")
-        passwd_stdin_pos = install_sh.index('passwd --stdin "${USERNAME}"')
+        passwd_stdin_pos = install_sh.index('passwd --stdin -- "${USERNAME}"')
         split_chroot_pos = install_sh.index('--env "USERNAME=${USERNAME}"')
         self.assertLess(ansible_pos, split_chroot_pos)
         self.assertLess(split_chroot_pos, passwd_stdin_pos)

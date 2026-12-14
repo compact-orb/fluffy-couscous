@@ -555,6 +555,29 @@ validate_path_segment() {
     fi
 }
 
+# Validates a non-negative base-10 integer (e.g. swap size in GiB).
+validate_non_negative_integer() {
+    local value="${1-}"
+    local label="${2:-integer}"
+    local LC_ALL=C
+
+    if [[ ! "${value}" =~ ^[0-9]+$ ]]; then
+        log_error "Invalid ${label}: ${value}"
+        return 1
+    fi
+}
+
+# Validates a Linux standard username (POSIX lowercase, not root).
+validate_username() {
+    local username="${1-}"
+    local LC_ALL=C
+
+    if [[ ! "${username}" =~ ^[a-z_][a-z0-9_-]*$ ]] || \
+        [[ "${username}" == "root" ]]; then
+        return 1
+    fi
+}
+
 # Validates a multi-segment relative path (such as a Portage profile path).
 # Rejects empty values, leading/trailing slashes, empty segments ("//"),
 # "." or ".." segments, and any character outside ASCII [A-Za-z0-9._/-].
@@ -909,6 +932,45 @@ register_failure_hook() {
     _failure_hooks+=("${1}")
 }
 
+_active_secret_temp_files=()
+_active_secret_temp_dirs=()
+
+register_secret_temp_file() {
+    local path="${1:-}"
+    if [[ -n "${path}" ]]; then
+        _active_secret_temp_files+=("${path}")
+    fi
+}
+
+register_secret_temp_dir() {
+    local path="${1:-}"
+    if [[ -n "${path}" ]]; then
+        _active_secret_temp_dirs+=("${path}")
+    fi
+}
+
+cleanup_secret_temp_paths() {
+    local i path
+    for (( i=${#_active_secret_temp_files[@]}-1; i>=0; i-- )); do
+        path="${_active_secret_temp_files[$i]}"
+        if [[ -n "${path}" && -f "${path}" ]]; then
+            shred --remove "${path}" 2> /dev/null || \
+                rm --force "${path}" 2> /dev/null || true
+        fi
+    done
+    _active_secret_temp_files=()
+
+    for (( i=${#_active_secret_temp_dirs[@]}-1; i>=0; i-- )); do
+        path="${_active_secret_temp_dirs[$i]}"
+        if [[ -n "${path}" && -d "${path}" ]]; then
+            find "${path}" -type f -exec shred --remove {} + \
+                2> /dev/null || true
+            force_remove "${path}" 2> /dev/null || true
+        fi
+    done
+    _active_secret_temp_dirs=()
+}
+
 managed_cleanup_all() {
     local exit_code="${?}"
     # Run failure hooks before unmounting so chroot build logs are still
@@ -931,6 +993,7 @@ managed_cleanup_all() {
     managed_losetup_detach_all
     cleanup_ephemeral_gnupghome
     cleanup_ansible_temp_dirs
+    cleanup_secret_temp_paths
     exit "${exit_code}"
 }
 trap managed_cleanup_all "EXIT"
@@ -1940,6 +2003,7 @@ mount_target_subvolumes() {
     local boot_partition="${3}"
     local target_root="${4}"
     local swap_size_gib="${5:-0}"
+    validate_non_negative_integer "${swap_size_gib}" "swap size" || return 1
     log_info "Mounting target subvolumes to ${target_root}"
 
     create_directory "${target_root}"
@@ -2006,7 +2070,7 @@ mount_target_subvolumes() {
         "${target_root}/var/cache/binhost"
     chmod 0755 "${target_root}/var/cache/binhost"
 
-    if (( swap_size_gib > 0 )); then
+    if (( 10#${swap_size_gib} > 0 )); then
         create_directory "${target_root}/swap"
         managed_mount "${array_name}" \
             --options "${SWAP_MOUNT_OPTIONS},subvol=@swap" \
@@ -2024,6 +2088,7 @@ generate_target_fstab() {
     local root_uuid="${2}"
     local boot_uuid="${3}"
     local swap_size_gib="${4:-0}"
+    validate_non_negative_integer "${swap_size_gib}" "swap size" || return 1
     log_info "Generating fstab for ${target_root}"
 
     local fstab_file="${target_root}/etc/fstab"
@@ -2051,7 +2116,7 @@ ${VAR_TMP_MOUNT_OPTIONS},subvol=@var_tmp 0 0"
         "UUID=${root_uuid} /var/cache/binpkgs btrfs ${binpkg_opts} 0 0"
         "UUID=${root_uuid} /var/cache/binhost btrfs ${binhost_opts} 0 0"
     )
-    if (( swap_size_gib > 0 )); then
+    if (( 10#${swap_size_gib} > 0 )); then
         entries+=(
             "UUID=${root_uuid} /swap btrfs \
 ${SWAP_MOUNT_OPTIONS},subvol=@swap 0 0"
