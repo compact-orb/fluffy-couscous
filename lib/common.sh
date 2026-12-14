@@ -1899,6 +1899,11 @@ configure_portage() {
     configure_ebuild_repositories "${target_root}"
 
     create_nocow_directory "${target_root}/var/cache/distfiles"
+    chown 250:250 "${target_root}/var/cache/distfiles"
+    chmod 0775 "${target_root}/var/cache/distfiles"
+    create_directory "${target_root}/var/tmp/portage"
+    chown 250:250 "${target_root}/var/tmp/portage"
+    chmod 0775 "${target_root}/var/tmp/portage"
 
     if [[ -z "${target_root}" ]]; then
         if command -v getuto > /dev/null 2>&1; then
@@ -1917,6 +1922,7 @@ configure_portage() {
         return 1
     fi
     create_directory "${portage_gnupg_dir}"
+    chmod 0755 -- "${portage_gnupg_dir}"
 
     local tmp_gnupg=""
     _create_empty_isolated_gnupghome "fluffy-portage-gnupg" tmp_gnupg
@@ -2053,8 +2059,17 @@ prepare_chroot_filesystem() {
         "${target_root}/var/cache/binpkgs" || return 1
     chroot_create_nocow_directory "${target_root}" \
         "${target_root}/var/cache/distfiles" || return 1
+    chown 250:250 "${target_root}/var/cache/distfiles" || return 1
+    chroot_chmod "${target_root}" 0775 \
+        "${target_root}/var/cache/distfiles" || return 1
     chroot_create_directory "${target_root}" \
         "${target_root}/var/tmp" || return 1
+    chroot_chmod "${target_root}" 1777 "${target_root}/var/tmp" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/var/tmp/portage" || return 1
+    chown 250:250 "${target_root}/var/tmp/portage" || return 1
+    chroot_chmod "${target_root}" 0775 \
+        "${target_root}/var/tmp/portage" || return 1
     chroot_create_directory "${target_root}" \
         "${target_root}/.oldroot" || return 1
 
@@ -2444,6 +2459,7 @@ mount_target_subvolumes() {
         --types "btrfs" \
         "${root_target_dev}" \
         "${target_root}/var/tmp/portage"
+    chown 250:250 "${target_root}/var/tmp/portage"
     chmod 0775 "${target_root}/var/tmp/portage"
 
     create_directory "${target_root}/var/cache/binpkgs"

@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -282,6 +283,7 @@ fi
         unshare_args = self.tmp / "unshare.args"
 
         for name, body in (
+            ("chown", ":"),
             ("mount", f'printf "%s\\n" "$*" >> "{mount_log}"'),
             ("mknod", ":"),
             ("unshare", f'printf "%s\\n" "$@" > "{unshare_args}"'),
@@ -328,6 +330,135 @@ chroot_run "{self.fake_target}" "true"
         self.assertIn(
             "--types tmpfs tmpfs /run",
             unshare_args.read_text(encoding="utf-8"),
+        )
+
+    def test_stage_make_conf_enables_userpriv_and_keeps_criu_flags(
+        self,
+    ) -> None:
+        criu_disabled = {
+            "-cgroup",
+            "-ipc-sandbox",
+            "-mount-sandbox",
+            "-network-sandbox",
+            "-pid-sandbox",
+            "-sandbox",
+            "-usersandbox",
+        }
+        for stage in ("stage1", "stage3"):
+            conf = REPO_ROOT / "portage" / stage / "make.conf"
+            with self.subTest(stage=stage):
+                text = conf.read_text(encoding="utf-8")
+                match = re.search(
+                    r'^FEATURES="([^"]*)"$', text, flags=re.MULTILINE
+                )
+                self.assertIsNotNone(match)
+                assert match is not None
+                flags = match.group(1).split()
+                self.assertEqual(flags, sorted(flags))
+                for forbidden in ("-userpriv", "-userfetch", "-usersync"):
+                    self.assertNotIn(forbidden, flags)
+                for required in criu_disabled:
+                    self.assertIn(required, flags)
+
+    def test_configured_stages_isolate_keys_under_userpriv(self) -> None:
+        for stage in ("stage1", "stage3"):
+            with self.subTest(stage=stage):
+                stage_dir = self.tmp / f"verify-{stage}"
+                stage_dir.mkdir()
+                chown_log = self.tmp / f"chown-{stage}.log"
+                script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+chown() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chown_log}"; }}
+configure_ebuild_repositories() {{ :; }}
+chroot_run() {{ :; }}
+mount() {{ :; }}
+
+configure_portage "{stage_dir}" \\
+    "automatic-journey:default/linux/amd64/23.0/systemd" "{stage}"
+install_portage_gpg_key "{stage_dir}"
+install_secureboot_keys "{stage_dir}"
+"""
+                result = subprocess.run(
+                    ["bash", "-c", script],
+                    capture_output=True,
+                    check=False,
+                    env=self._base_env(),
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+                make_conf = (
+                    stage_dir / "etc" / "portage" / "make.conf"
+                ).read_text(encoding="utf-8")
+                match = re.search(
+                    r'^FEATURES="([^"]*)"$', make_conf, flags=re.MULTILINE
+                )
+                self.assertIsNotNone(match)
+                assert match is not None
+                flags = match.group(1).split()
+                for forbidden in ("-userpriv", "-userfetch", "-usersync"):
+                    self.assertNotIn(forbidden, flags)
+
+                distfiles = stage_dir / "var" / "cache" / "distfiles"
+                portage_tmp = stage_dir / "var" / "tmp" / "portage"
+                gnupg_dir = stage_dir / "etc" / "portage" / "gnupg"
+                self.assertEqual(stat.S_IMODE(distfiles.stat().st_mode), 0o775)
+                self.assertEqual(
+                    stat.S_IMODE(portage_tmp.stat().st_mode), 0o775
+                )
+                self.assertEqual(stat.S_IMODE(gnupg_dir.stat().st_mode), 0o755)
+                self.assertEqual(
+                    stat.S_IMODE((gnupg_dir / "pubring.kbx").stat().st_mode),
+                    0o644,
+                )
+                self.assertEqual(
+                    stat.S_IMODE((gnupg_dir / "trustdb.gpg").stat().st_mode),
+                    0o644,
+                )
+                self.assertEqual(
+                    chown_log.read_text(encoding="utf-8").splitlines(),
+                    [f"250:250 {distfiles}", f"250:250 {portage_tmp}"],
+                )
+
+                sign_dir = stage_dir / "var" / "lib" / "portage" / "gnupg-sign"
+                sb_dir = stage_dir / "var" / "lib" / "portage" / "secureboot"
+                self.assertEqual(stat.S_IMODE(sign_dir.stat().st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(sb_dir.stat().st_mode), 0o700)
+                self.assertEqual(
+                    stat.S_IMODE((sb_dir / "db.key").stat().st_mode), 0o600
+                )
+
+    def test_mount_target_subvolumes_sets_portage_tmp_ownership(self) -> None:
+        target = self.tmp / "install-target"
+        target.mkdir()
+        chown_log = self.tmp / "subvol-chown.log"
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+
+chown() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chown_log}"; }}
+managed_mount() {{ :; }}
+
+mount_target_subvolumes "_mounts" "/dev/null" "" "{target}" "0"
+"""
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env(),
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        portage_tmp = target / "var" / "tmp" / "portage"
+        self.assertEqual(stat.S_IMODE(portage_tmp.stat().st_mode), 0o775)
+        self.assertEqual(
+            chown_log.read_text(encoding="utf-8").splitlines(),
+            [f"250:250 {portage_tmp}"],
         )
 
 

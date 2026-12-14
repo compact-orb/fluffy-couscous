@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -37,12 +38,16 @@ class TestChrootDistfilesDirectory(unittest.TestCase):
     def test_prepare_criu_chroot_filesystem_creates_distfiles_dir(
         self,
     ) -> None:
+        chown_log = self.tmp / "chown.log"
+        distfiles_dir = self.target_root / "var" / "cache" / "distfiles"
+        portage_tmp = self.target_root / "var" / "tmp" / "portage"
         script = f"""
 set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
 source "{REPO_ROOT}/lib/build.sh"
+chown() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chown_log}"; }}
 mknod() {{ :; }}
 prepare_criu_chroot_filesystem "{self.target_root}"
 prepare_criu_chroot_filesystem "{self.target_root}"
@@ -52,32 +57,64 @@ prepare_criu_chroot_filesystem "{self.target_root}"
         self.assertTrue(
             (self.target_root / "var" / "cache" / "binpkgs").is_dir()
         )
-        self.assertTrue(
-            (self.target_root / "var" / "cache" / "distfiles").is_dir()
+        self.assertTrue(distfiles_dir.is_dir())
+        self.assertTrue(portage_tmp.is_dir())
+        self.assertEqual(stat.S_IMODE(distfiles_dir.stat().st_mode), 0o775)
+        self.assertEqual(stat.S_IMODE(portage_tmp.stat().st_mode), 0o775)
+        self.assertEqual(
+            self._read_lines(chown_log),
+            [
+                f"250:250 {distfiles_dir}",
+                f"250:250 {portage_tmp}",
+                f"250:250 {distfiles_dir}",
+                f"250:250 {portage_tmp}",
+            ],
         )
 
     def test_prepare_chroot_filesystem_creates_distfiles_dir(self) -> None:
+        chown_log = self.tmp / "chown.log"
+        distfiles_dir = self.target_root / "var" / "cache" / "distfiles"
+        portage_tmp = self.target_root / "var" / "tmp" / "portage"
         script = f"""
 set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
+chown() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chown_log}"; }}
 mknod() {{ :; }}
 prepare_chroot_filesystem "{self.target_root}"
 prepare_chroot_filesystem "{self.target_root}"
 """
         proc = self._run_bash(script)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-        self.assertTrue(
-            (self.target_root / "var" / "cache" / "distfiles").is_dir()
+        self.assertTrue(distfiles_dir.is_dir())
+        self.assertTrue(portage_tmp.is_dir())
+        self.assertEqual(stat.S_IMODE(distfiles_dir.stat().st_mode), 0o775)
+        self.assertEqual(stat.S_IMODE(portage_tmp.stat().st_mode), 0o775)
+        self.assertEqual(
+            stat.S_IMODE((self.target_root / "var" / "tmp").stat().st_mode),
+            0o1777,
+        )
+        self.assertEqual(
+            self._read_lines(chown_log),
+            [
+                f"250:250 {distfiles_dir}",
+                f"250:250 {portage_tmp}",
+                f"250:250 {distfiles_dir}",
+                f"250:250 {portage_tmp}",
+            ],
         )
 
     def test_configure_portage_creates_distfiles_dir(self) -> None:
+        chown_log = self.tmp / "chown.log"
+        distfiles_dir = self.target_root / "var" / "cache" / "distfiles"
+        portage_tmp = self.target_root / "var" / "tmp" / "portage"
         script = f"""
 set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
+chown() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chown_log}"; }}
 configure_ebuild_repositories() {{ :; }}
 chroot_run() {{ :; }}
 gpg() {{ :; }}
@@ -87,8 +124,13 @@ configure_portage "{self.target_root}" \\
 """
         proc = self._run_bash(script)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-        self.assertTrue(
-            (self.target_root / "var" / "cache" / "distfiles").is_dir()
+        self.assertTrue(distfiles_dir.is_dir())
+        self.assertTrue(portage_tmp.is_dir())
+        self.assertEqual(stat.S_IMODE(distfiles_dir.stat().st_mode), 0o775)
+        self.assertEqual(stat.S_IMODE(portage_tmp.stat().st_mode), 0o775)
+        self.assertEqual(
+            self._read_lines(chown_log),
+            [f"250:250 {distfiles_dir}", f"250:250 {portage_tmp}"],
         )
 
     def _read_lines(self, path: Path) -> list[str]:
@@ -177,6 +219,7 @@ IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
 source "{REPO_ROOT}/lib/build.sh"
+chown() {{ :; }}
 mknod() {{ :; }}
 chattr() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chattr_log}"; }}
 prepare_criu_chroot_filesystem "{self.target_root}"
@@ -198,6 +241,7 @@ set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
+chown() {{ :; }}
 mknod() {{ :; }}
 chattr() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chattr_log}"; }}
 prepare_chroot_filesystem "{self.target_root}"
@@ -217,6 +261,7 @@ set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
+chown() {{ :; }}
 configure_ebuild_repositories() {{ :; }}
 chroot_run() {{ :; }}
 gpg() {{ :; }}

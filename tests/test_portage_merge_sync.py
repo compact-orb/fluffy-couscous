@@ -19,10 +19,7 @@ EXPECTED_BUILD_FEATURES: dict[Path, list[str]] = {
         "-network-sandbox",
         "-pid-sandbox",
         "-sandbox",
-        "-userfetch",
-        "-userpriv",
         "-usersandbox",
-        "-usersync",
     ],
     REPO_ROOT / "portage" / "stage3" / "make.conf": [
         "-cgroup",
@@ -33,10 +30,7 @@ EXPECTED_BUILD_FEATURES: dict[Path, list[str]] = {
         "-network-sandbox",
         "-pid-sandbox",
         "-sandbox",
-        "-userfetch",
-        "-userpriv",
         "-usersandbox",
-        "-usersync",
         "binpkg-signing",
     ],
     REPO_ROOT / "portage" / "install" / "make.conf": [
