@@ -86,6 +86,34 @@ upload_to_storageto() {
     return "${exit_code}"
 }
 
+_read_chroot_exit_code() {
+    local exit_file="${1}"
+    local LC_ALL=C
+
+    if [[ ! -f "${exit_file}" || -L "${exit_file}" ]] || \
+        [[ ! -r "${exit_file}" ]]; then
+        return 1
+    fi
+
+    local raw_exit_code=""
+    IFS= read -r raw_exit_code < "${exit_file}" || true
+    raw_exit_code="${raw_exit_code%"${raw_exit_code##*[![:space:]]}"}"
+
+    if [[ ! "${raw_exit_code}" =~ ^[0-9]+$ ]]; then
+        return 1
+    fi
+
+    # Strip leading zeros before base-10 range check to avoid octal parsing
+    # and 64-bit integer wraparound in Bash arithmetic.
+    local parsed="${raw_exit_code#"${raw_exit_code%%[!0]*}"}"
+    parsed="${parsed:-0}"
+    if (( ${#parsed} > 3 || 10#${parsed} > 255 )); then
+        return 1
+    fi
+
+    printf '%s\n' "${parsed}"
+}
+
 upload_portage_failure_logs() {
     local exit_code="${1}"
     if (( exit_code == 124 )); then
@@ -140,10 +168,14 @@ upload_portage_failure_logs() {
             log_warn "=== Last 50 lines of Portage emerge-fetch.log ==="
             tail --lines=50 "${root}/var/log/emerge-fetch.log" >&2 || true
         fi
-        if [[ -f "${root}/var/tmp/.fluffy-chroot.exit" ]]; then
+        local exit_file="${root}/var/tmp/.fluffy-chroot.exit"
+        if [[ -e "${exit_file}" || -L "${exit_file}" ]]; then
             local chroot_rc
-            chroot_rc="$(<"${root}/var/tmp/.fluffy-chroot.exit")"
-            log_warn "=== Chroot exit code file: ${chroot_rc} ==="
+            if chroot_rc="$(_read_chroot_exit_code "${exit_file}")"; then
+                log_warn "=== Chroot exit code file: ${chroot_rc} ==="
+            else
+                log_warn "=== Chroot exit code file: invalid or symlink ==="
+            fi
         fi
         if [[ -f "${root}/var/tmp/.fluffy-chroot.log" ]]; then
             log_files+=("${root}/var/tmp/.fluffy-chroot.log")
@@ -1473,14 +1505,25 @@ exit \"\${rc}\""
     wait "${tail_pid}" 2> /dev/null || true
 
     local exit_code=1
-    if [[ -f "${exit_file}" ]]; then
-        exit_code="$(<"${exit_file}")"
+    local exit_file_valid=0
+    if exit_code="$(_read_chroot_exit_code "${exit_file}")"; then
+        exit_file_valid=1
+    else
+        exit_code=1
     fi
 
-    if (( exit_code != 0 )); then
+    if [[ "${exit_code}" != "0" ]]; then
         log_warn "Chroot execution failed with exit code ${exit_code}"
-        if [[ ! -f "${exit_file}" ]]; then
-            log_warn "Exit code file (${exit_file}) not found"
+        if (( exit_file_valid == 0 )); then
+            if [[ -L "${exit_file}" ]]; then
+                log_warn \
+                    "Exit code file (${exit_file}) is a symlink; ignoring"
+            elif [[ ! -f "${exit_file}" ]]; then
+                log_warn "Exit code file (${exit_file}) not found"
+            else
+                log_warn \
+                    "Exit code file (${exit_file}) has invalid content"
+            fi
         fi
         log_warn "Kernel dmesg (last 30 lines):"
         dmesg --ctime 2> /dev/null | tail --lines=30 >&2 || true
