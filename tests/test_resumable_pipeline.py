@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -350,6 +351,60 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         self.assertIn('--use-compress-program="zstd"', text)
         self.assertNotIn("zstd --decompress", text)
 
+    def test_composite_action_preserves_host_packages_and_start_time(
+        self,
+    ) -> None:
+        text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        first_step = re.search(
+            r"^  steps:\n    - name: Record Job Start Time\n"
+            r"      shell: bash\n"
+            r"      run: \|\n"
+            r"        printf \"JOB_START_TIME=%s\\n\"",
+            text,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(first_step)
+
+        keep_match = re.search(
+            r"uses:\s*compact-orb/maximize-runner-storage@v4\n"
+            r"      with:\n"
+            r"        create-filesystem:\s*'false'\n"
+            r"        keep-packages:\s*\|\n"
+            r"((?:          [a-z0-9.+-]+\n)+)",
+            text,
+        )
+        self.assertIsNotNone(keep_match)
+        keep_pkgs = [
+            line.strip() for line in keep_match.group(1).splitlines()
+        ]
+
+        install_match = re.search(
+            r"name:\s*Install Host Dependencies\n"
+            r"(?:      #.*\n)*"
+            r"      uses:\s*eclipse-score/apt-install@[^\n]+\n"
+            r"      with:\n"
+            r"        packages:\s*\|\n"
+            r"((?:          [a-z0-9.+-]+\n)+)",
+            text,
+        )
+        self.assertIsNotNone(install_match)
+        install_pkgs = [
+            line.strip() for line in install_match.group(1).splitlines()
+        ]
+
+        self.assertEqual(keep_pkgs, install_pkgs)
+        for required_pkg in (
+            "btrfs-progs",
+            "curl",
+            "fuse3",
+            "gawk",
+            "git",
+            "gnupg",
+            "unzip",
+            "xz-utils",
+        ):
+            self.assertIn(required_pkg, keep_pkgs)
+
 
 class TestSparseImagePackaging(unittest.TestCase):
     def test_publish_resume_stage_uses_sparse_tar_not_raw_zstd(self) -> None:
@@ -384,6 +439,226 @@ class TestSparseImagePackaging(unittest.TestCase):
             'tar --extract --file="linux.img.tar.zst" --sparse', readme
         )
         self.assertIn('--use-compress-program="zstd"', readme)
+
+
+class TestBootstrapStage3InitHandoff(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="bootstrap-handoff-test-"))
+        self.repo_dir = self.tmp / "repo"
+        (self.repo_dir / "bin").mkdir(parents=True)
+        (self.repo_dir / "lib").mkdir(parents=True)
+        (self.repo_dir / "config").mkdir(parents=True)
+        (self.repo_dir / "keys").mkdir(parents=True)
+
+        shutil.copy2(
+            REPO_ROOT / "bin" / "bootstrap.sh",
+            self.repo_dir / "bin" / "bootstrap.sh",
+        )
+        shutil.copy2(
+            REPO_ROOT / "lib" / "common.sh",
+            self.repo_dir / "lib" / "common.sh",
+        )
+        shutil.copy2(
+            REPO_ROOT / "config" / "env",
+            self.repo_dir / "config" / "env",
+        )
+        self.events_log = self.tmp / "events.log"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run_bootstrap(
+        self,
+        *,
+        timeout: str,
+        start_time: int,
+        stage3_exit: int = 0,
+        resume_id: str = "12345",
+    ) -> subprocess.CompletedProcess[str]:
+        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        stubs = f"""
+EVENTS_LOG="{self.events_log}"
+STAGE3_EXIT="{stage3_exit}"
+
+_record() {{
+    local IFS=' '
+    printf '%s\\n' "$*" >> "${{EVENTS_LOG}}"
+}}
+
+check_root() {{ :; }}
+check_required_commands() {{ :; }}
+copy_file() {{ :; }}
+prepare_chroot_environment() {{
+    local target_dir="${{!#}}"
+    mkdir --parents "${{BUILD_DIR}}/seed/tmp/stage/var/cache/edb"
+    _record "prepare_chroot_environment"
+}}
+remove_portage_configuration() {{ :; }}
+configure_portage() {{
+    _record "configure_portage" "$3"
+}}
+install_secureboot_keys() {{ :; }}
+install_portage_gpg_key() {{ :; }}
+mount_repos() {{ :; }}
+unmount_repos() {{ _record "unmount_repos"; }}
+unmount_signing_keys() {{ _record "unmount_signing_keys"; }}
+start_binary_packages_mount() {{ _record "start_binary_packages_mount"; }}
+finish_binary_packages_mount() {{ _record "finish_binary_packages_mount"; }}
+mount_binary_packages() {{ _record "mount_binary_packages"; }}
+chroot_run() {{
+    local target_dir="$1"
+    if [[ "${{target_dir}}" == "${{STAGE_DIR}}" ]]; then
+        _record "chroot_run" "stage3" "${{CHROOT_TIMEOUT:-}}"
+        return "${{STAGE3_EXIT}}"
+    fi
+    mkdir --parents "${{SEED_STAGE_BIND_DIR}}/var/cache/edb"
+    _record "chroot_run" "stage1"
+    return 0
+}}
+publish_resume_stage() {{
+    _record "publish_resume_stage" "$4"
+}}
+clear_resume_stage() {{
+    shift 2
+    _record "clear_resume_stage" "$@"
+}}
+handle_build_timeout() {{
+    _record "handle_build_timeout" "$4"
+    exit 0
+}}
+handle_build_failure() {{
+    _record "handle_build_failure" "$4"
+    exit "$4"
+}}
+finish_stage_build() {{
+    _record "finish_stage_build" "$4"
+}}
+"""
+        (self.repo_dir / "lib" / "build.sh").write_text(
+            build_sh + "\n" + stubs, encoding="utf-8"
+        )
+
+        cmd = [
+            "bash",
+            str(self.repo_dir / "bin" / "bootstrap.sh"),
+            "--profile",
+            "gentoo:default/linux/amd64/23.0",
+            "--seed-stage",
+            "gentoo:default/linux/amd64/23.0",
+            "--timeout",
+            timeout,
+            "--start-time",
+            str(start_time),
+        ]
+        if resume_id:
+            cmd.extend(["--resume-id", resume_id])
+
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+
+    def test_continues_directly_into_stage3_when_over_600s_remain(
+        self,
+    ) -> None:
+        now = int(time.time())
+        result = self._run_bootstrap(
+            timeout="330m",
+            start_time=now - 60,
+            stage3_exit=0,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+        events = self.events_log.read_text(encoding="utf-8").splitlines()
+        self.assertNotIn("publish_resume_stage stage3-init", events)
+        self.assertIn("configure_portage stage3", events)
+        self.assertTrue(
+            any(e.startswith("chroot_run stage3 ") for e in events),
+            msg=events,
+        )
+        self.assertIn("finish_stage_build stage3", events)
+        self.assertIn(
+            "clear_resume_stage stage3-init stage1 seed-ready seed-update",
+            events,
+        )
+        build_dir = self.repo_dir / "build"
+        self.assertFalse((build_dir / "seed").exists())
+        self.assertTrue((build_dir / "stage").is_dir())
+        self.assertFalse(
+            (build_dir / "stage" / "var" / "cache" / "edb").exists()
+        )
+
+    def test_uploads_stage3_init_and_exits_when_600s_or_less_remain(
+        self,
+    ) -> None:
+        now = int(time.time())
+        result = self._run_bootstrap(
+            timeout="10m",
+            start_time=now - 1,
+            stage3_exit=0,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        combined = result.stdout + result.stderr
+        self.assertIn("Stage 1 finished with <= 10m remaining;", combined)
+
+        events = self.events_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("publish_resume_stage stage3-init", events)
+        self.assertIn(
+            "clear_resume_stage stage1 seed-ready seed-update", events
+        )
+        self.assertNotIn("configure_portage stage3", events)
+        self.assertFalse(
+            any(e.startswith("chroot_run stage3 ") for e in events),
+            msg=events,
+        )
+        build_dir = self.repo_dir / "build"
+        self.assertFalse((build_dir / "seed").exists())
+        self.assertTrue((build_dir / "stage").is_dir())
+        self.assertFalse(
+            (build_dir / "stage" / "var" / "cache" / "edb").exists()
+        )
+
+    def test_stage3_timeout_clears_all_prior_snapshots(self) -> None:
+        now = int(time.time())
+        result = self._run_bootstrap(
+            timeout="330m",
+            start_time=now - 60,
+            stage3_exit=124,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+        events = self.events_log.read_text(encoding="utf-8").splitlines()
+        clear_event = (
+            "clear_resume_stage stage3-init stage1 seed-ready seed-update"
+        )
+        self.assertIn(clear_event, events)
+        self.assertIn("handle_build_timeout 12345", events)
+        self.assertLess(
+            events.index(clear_event),
+            events.index("handle_build_timeout 12345"),
+        )
+
+    def test_stage3_failure_clears_all_prior_snapshots(self) -> None:
+        now = int(time.time())
+        result = self._run_bootstrap(
+            timeout="330m",
+            start_time=now - 60,
+            stage3_exit=2,
+        )
+        self.assertEqual(result.returncode, 2, msg=result.stderr)
+
+        events = self.events_log.read_text(encoding="utf-8").splitlines()
+        clear_event = (
+            "clear_resume_stage stage3-init stage1 seed-ready seed-update"
+        )
+        self.assertIn(clear_event, events)
+        self.assertIn("handle_build_failure 2", events)
+        self.assertLess(
+            events.index(clear_event),
+            events.index("handle_build_failure 2"),
+        )
 
 
 if __name__ == "__main__":

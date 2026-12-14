@@ -118,14 +118,20 @@ assert_eq "$(sed --quiet '1p' "${RCLONE_LOG}")" \
 
 # 3. clear_resume_stage deletes the exact same .img.tar.zst and .sig objects
 : > "${RCLONE_LOG}"
+: > "${FILES_FROM_LOG}"
 clear_resume_stage "${PROFILE}" "${RESUME_ID}" "${STAGE_TYPE}"
 delete_call="$(sed --quiet '1p' "${RCLONE_LOG}")"
 if [[ "${delete_call}" != *"delete"* \
-    || "${delete_call}" != *"--include ${EXPECTED_NAME} "* \
-    || "${delete_call}" != *"--include ${EXPECTED_NAME}.sig "* ]]; then
+    || "${delete_call}" != *"--files-from-raw"* \
+    || "${delete_call}" != *"--no-traverse"* \
+    || "${delete_call}" == *"--include"* ]]; then
     printf 'FAIL: unexpected batched delete: %s\n' "${delete_call}" >&2
     exit 1
 fi
+assert_eq "$(sed --quiet '1p' "${FILES_FROM_LOG}")" "${EXPECTED_NAME}" \
+    "batched delete must include .img.tar.zst"
+assert_eq "$(sed --quiet '2p' "${FILES_FROM_LOG}")" "${EXPECTED_NAME}.sig" \
+    "batched delete must include .img.tar.zst.sig"
 
 # 4. package_sparse_image handles PS4 linux.img path cleanly
 PS4_RAW_DIR="${TMP_DIR}/ps4/raw"

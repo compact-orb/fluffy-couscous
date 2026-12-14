@@ -108,6 +108,9 @@ fetch_project_stage "{target_root}" \
 
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(calls), 1)
+        self.assertIn("--multi-thread-streams 16", calls[0])
+        self.assertIn("--s3-chunk-size 32M", calls[0])
+        self.assertIn("--s3-upload-concurrency 8", calls[0])
         self.assertIn("--transfers 16", calls[0])
         self.assertIn(" copy ", calls[0])
         self.assertIn("--files-from-raw", calls[0])
@@ -161,6 +164,9 @@ publish_stage_archive "{target_root}" \
 
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(calls), 1)
+        self.assertIn("--multi-thread-streams 16", calls[0])
+        self.assertIn("--s3-chunk-size 32M", calls[0])
+        self.assertIn("--s3-upload-concurrency 8", calls[0])
         self.assertIn("--transfers 16", calls[0])
         self.assertIn(" copy ", calls[0])
         self.assertIn("--files-from-raw", calls[0])
@@ -196,11 +202,67 @@ clear_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "55555" \
 
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(calls), 1)
+        self.assertIn("--multi-thread-streams 16", calls[0])
+        self.assertIn("--s3-chunk-size 32M", calls[0])
+        self.assertIn("--s3-upload-concurrency 8", calls[0])
+        self.assertIn("--transfers 16", calls[0])
         self.assertIn(" delete ", calls[0])
+        self.assertIn("--files-from-raw", calls[0])
+        self.assertIn("--no-traverse", calls[0])
+        self.assertNotIn("--include", calls[0])
+
+        expected_files: list[str] = []
         for stage in ("stage1", "seed-ready", "seed-update"):
             base = f"{stage}-amd64-x86-64-v3-gnome-resume-55555.img.tar.zst"
-            self.assertIn(f"--include {base}", calls[0])
-            self.assertIn(f"--include {base}.sig", calls[0])
+            expected_files.extend([base, f"{base}.sig"])
+        files = self.files_from_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(files, expected_files)
+
+    def test_s3_rclone_delete_files_cleans_up_temp_file_on_failure(
+        self,
+    ) -> None:
+        list_path_file = self.tmp / "delete-files-list-path.txt"
+        self._write_mock_executable(
+            "rclone",
+            f"""
+prev=""
+for arg in "$@"; do
+    if [[ "${{prev}}" == "--files-from-raw" ]]; then
+        printf '%s\\n' "${{arg}}" > "{list_path_file}"
+    fi
+    prev="${{arg}}"
+done
+exit 7
+""",
+        )
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+
+s3_rclone_delete_files ":s3:${{S3_BUCKET_NAME}}/resumes/" \
+    "stage1-resume-1.img.tar.zst" "stage1-resume-1.img.tar.zst.sig"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 7, msg=res.stderr)
+        recorded = list_path_file.read_text(encoding="utf-8").strip()
+        self.assertTrue(recorded)
+        self.assertFalse(Path(recorded).exists())
+
+    def test_s3_rclone_delete_files_skips_rclone_with_zero_files(
+        self,
+    ) -> None:
+        self._install_mock_rclone()
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+
+s3_rclone_delete_files ":s3:${{S3_BUCKET_NAME}}/resumes/"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertFalse(self.call_log.exists())
 
     def test_resolve_resume_stage_uses_one_lsf_and_exact_priority(
         self,
