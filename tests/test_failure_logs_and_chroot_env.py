@@ -619,6 +619,66 @@ chroot_run_criu "{self.fake_stage}" "echo ignored"
         self.assertFalse(pwn_marker.exists())
         self.assertIn("Invalid chroot exit code", res.stderr)
 
+    def test_upload_failure_logs_collects_host_criu_logs_safely(self) -> None:
+        outside = self.tmp / "host-criu-outside"
+        outside.mkdir()
+        canary = outside / "restore-canary.txt"
+        canary.write_text("CANARY_HOST_CRIU_SYMLINK\n", encoding="utf-8")
+
+        host_criu = self.tmp / ".stage.criu"
+        host_criu.mkdir(mode=0o700)
+        (host_criu / "dump.log").write_text("dump ok\n", encoding="utf-8")
+        (host_criu / "restore.log").symlink_to(canary)
+
+        captured_archive = self.tmp / "uploaded-criu-logs.tar.zst"
+        self._write_stub(
+            "rclone",
+            f"""
+for arg in "$@"; do
+    if [[ "${{arg}}" == *.tar.zst && -f "${{arg}}" ]]; then
+        cp "${{arg}}" "{captured_archive}"
+    fi
+done
+""",
+        )
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env({"S3_SECRET_ACCESS_KEY": "INERT_S3_TEST_KEY"}),
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertNotIn("CANARY_HOST_CRIU_SYMLINK", res.stdout)
+        self.assertNotIn("CANARY_HOST_CRIU_SYMLINK", res.stderr)
+        self.assertIn("Skipping unsafe chroot file:", res.stderr)
+
+        self.assertTrue(captured_archive.is_file())
+        listed = subprocess.run(
+            [
+                "tar",
+                "--file",
+                str(captured_archive),
+                "--list",
+                "--use-compress-program=zstd",
+            ],
+            capture_output=True,
+            check=True,
+            env=self._base_env(),
+            text=True,
+        )
+        self.assertIn(".stage.criu/dump.log", listed.stdout)
+        self.assertNotIn("restore.log", listed.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

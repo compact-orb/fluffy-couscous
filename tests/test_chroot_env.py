@@ -326,6 +326,201 @@ source "{REPO_ROOT}/lib/build.sh"
             )
             self.assertIn('--env "IMAGE_USER=${IMAGE_USER}"', content)
 
+    def test_chroot_run_ignores_untrusted_dot_criu_when_timeout_unset(
+        self,
+    ) -> None:
+        (self.target_root / ".criu").mkdir(parents=True)
+        criu_called = self.tmp / "criu.called"
+        self._write_mock(
+            "criu",
+            f'printf "%s\\n" "$*" > "{criu_called}"\nexit 99\n',
+        )
+        self._write_mock(
+            "chroot",
+            """
+shift
+exec /bin/bash -e -c "${@: -1}"
+""",
+        )
+
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+mount_chroot_filesystems() {{ :; }}
+kill_chroot_processes() {{ :; }}
+unmount_chroot_filesystems() {{ :; }}
+unset CHROOT_TIMEOUT CHROOT_CRIU_RESUME CRIU_DIR
+chroot_run "{self.target_root}" "echo intended-command"
+"""
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            env=self._base_env(),
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("intended-command", proc.stdout)
+        self.assertFalse(criu_called.exists())
+
+    def test_chroot_run_criu_requires_resume_flag_and_uses_sibling_dir(
+        self,
+    ) -> None:
+        sibling_criu = self.tmp / ".rootfs.criu"
+        sibling_criu.mkdir(mode=0o700)
+        (sibling_criu / "stale.img").write_text("stale\n", encoding="utf-8")
+        criu_args = self.tmp / "criu.args"
+        unshare_called = self.tmp / "unshare.called"
+        exit_file = self.target_root / "var" / "tmp" / ".fluffy-chroot.exit"
+
+        self._write_mock(
+            "criu",
+            f"""
+printf '%s\\n' "$@" > "{criu_args}"
+pidfile=""
+while (( $# > 0 )); do
+    if [[ "$1" == "--pidfile" ]]; then
+        pidfile="$2"
+        shift 2
+    else
+        shift
+    fi
+done
+sleep 0.2 &
+printf '%s\\n' "$!" > "${{pidfile}}"
+printf '0\\n' > "{exit_file}"
+""",
+        )
+        self._write_mock(
+            "unshare",
+            f"""
+printf 'called\\n' > "{unshare_called}"
+printf '0\\n' > "{exit_file}"
+""",
+        )
+
+        fresh_script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+prepare_criu_chroot_filesystem() {{ :; }}
+collect_criu_ext_mount_maps() {{ :; }}
+kill_chroot_processes() {{ :; }}
+is_chroot_process() {{ return 1; }}
+unset CHROOT_CRIU_RESUME CRIU_DIR
+CHROOT_TIMEOUT="10s" chroot_run "{self.target_root}" "echo fresh"
+"""
+        fresh = subprocess.run(
+            ["bash", "-c", fresh_script],
+            capture_output=True,
+            env=self._base_env(),
+            text=True,
+            check=False,
+        )
+        self.assertEqual(fresh.returncode, 0, msg=fresh.stderr)
+        self.assertTrue(unshare_called.exists())
+        self.assertFalse(criu_args.exists())
+        self.assertFalse(sibling_criu.exists())
+
+        sibling_criu.mkdir(mode=0o700)
+        resume_script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+prepare_criu_chroot_filesystem() {{ :; }}
+collect_criu_ext_mount_maps() {{ :; }}
+kill_chroot_processes() {{ :; }}
+unset CHROOT_TIMEOUT CRIU_DIR
+CHROOT_CRIU_RESUME=1 chroot_run "{self.target_root}" "echo resumed"
+"""
+        resumed = subprocess.run(
+            ["bash", "-c", resume_script],
+            capture_output=True,
+            env=self._base_env(),
+            text=True,
+            check=False,
+        )
+        self.assertEqual(resumed.returncode, 0, msg=resumed.stderr)
+        args = criu_args.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(args[0], "restore")
+        img_idx = args.index("--images-dir")
+        self.assertEqual(args[img_idx + 1], str(sibling_criu.resolve()))
+
+    def test_chroot_run_criu_rejects_criu_dir_inside_target_root(
+        self,
+    ) -> None:
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+prepare_criu_chroot_filesystem() {{ :; }}
+CRIU_DIR="{self.target_root}/.criu" \\
+    chroot_run_criu "{self.target_root}" "echo bad"
+"""
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            env=self._base_env(),
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("must be outside chroot root", proc.stderr)
+
+    def test_prepare_stage_environment_manages_host_criu_dir(self) -> None:
+        stage_dir = self.tmp / "stage"
+        stage_dir.mkdir()
+        host_criu = self.tmp / ".stage.criu"
+        host_criu.mkdir(mode=0o700)
+        (stage_dir / ".criu").mkdir()
+
+        fresh_script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+prepare_chroot_environment() {{ :; }}
+prepare_stage_environment "{stage_dir}" "gentoo:amd64" 0 ""
+"""
+        fresh = subprocess.run(
+            ["bash", "-c", fresh_script],
+            capture_output=True,
+            env=self._base_env(),
+            text=True,
+            check=False,
+        )
+        self.assertEqual(fresh.returncode, 0, msg=fresh.stderr)
+        self.assertFalse(host_criu.exists())
+
+        resume_script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+has_resume_stage() {{ return 0; }}
+prepare_stage_environment "{stage_dir}" "gentoo:amd64" 1 "run-123"
+"""
+        resumed = subprocess.run(
+            ["bash", "-c", resume_script],
+            capture_output=True,
+            env=self._base_env(),
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(resumed.returncode, 0)
+        self.assertIn("CRIU checkpoint not found", resumed.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
