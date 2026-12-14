@@ -793,7 +793,7 @@ printf 'RC=%s\\n' "${{rc}}"
     ) -> None:
         criu_log = self.tmp / "criu.log"
         kill_log = self.tmp / "kill.log"
-        criu_dir = self.chroot_dir / ".criu"
+        criu_dir = self.chroot_dir.parent / f".{self.chroot_dir.name}.criu"
         criu_dir.mkdir()
         (self.chroot_dir / "var" / "tmp").mkdir(parents=True)
         (self.chroot_dir / "var" / "tmp" / ".fluffy-chroot.log").write_text(
@@ -843,6 +843,7 @@ kill_chroot_processes() {{
     return 0
 }}
 
+CHROOT_CRIU_RESUME=1
 CHROOT_TIMEOUT="1s"
 rc=0
 chroot_run_criu "{self.chroot_dir}" "true" || rc="${{?}}"

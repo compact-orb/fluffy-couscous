@@ -84,6 +84,7 @@ printf -v quoted_usepkg_exclude '%q' "${USEPKG_EXCLUDE}"
 # (--usepkg=n) to fix broken links, then clean unused dependencies.
 # With --clean, remove old binary packages and refresh the binhost index.
 build_exit=0
+CHROOT_CRIU_RESUME="${RESUME}" \
 CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
     chroot_run "${STAGE_DIR}" '
     if (( '"${SKIP_BINHOST_FIX}"' == 0 )) || \
