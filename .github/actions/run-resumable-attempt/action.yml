@@ -148,7 +148,7 @@ runs:
       env:
         MODE: ${{ fromJson(inputs.config).mode }}
         BUILD_TIMEOUT: ${{ fromJson(inputs.config).timeout }}
-        ENABLE_JOBS: ${{ fromJson(inputs.config).jobs }}
+        NO_JOBS: ${{ fromJson(inputs.config).no_jobs }}
         SEED_ARCH: ${{ fromJson(inputs.config).seed_arch }}
         SEED_NAME: ${{ fromJson(inputs.config).seed_name }}
         SEED_STAGE: ${{ fromJson(inputs.config).seed_stage }}
@@ -214,14 +214,14 @@ runs:
           --start-time="${JOB_START_TIME}"
           --timeout="${BUILD_TIMEOUT}"
         )
-        if [[ "${ENABLE_JOBS}" == "true" ]]; then
-          args+=(--jobs)
-        fi
-        if [[ "${FIX_BINHOST}" != "true" ]]; then
-          args+=(--skip-binhost-fix)
+        if [[ "${NO_JOBS}" == "true" ]]; then
+          args+=(--no-jobs)
         fi
         if (( ATTEMPT_NUM > 1 )); then
           args+=(--resume)
+        fi
+        if [[ "${FIX_BINHOST}" != "true" ]]; then
+          args+=(--skip-binhost-fix)
         fi
 
         case "${MODE}" in

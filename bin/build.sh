@@ -35,8 +35,8 @@ cli_define_option "RESUME_ID" "-r|--resume-id" \
     "Unique ID for resume snapshots" 0 ""
 cli_define_flag "RESUME" "-R|--resume" \
     "Resume build from a saved snapshot" 0
-cli_define_flag "JOBS" "-j|--jobs" \
-    "Enable parallel emerge jobs using nproc (defaults to 1)" 0
+cli_define_flag "NO_JOBS" "--no-jobs" \
+    "Disable parallel emerge jobs (force 1 instead of nproc)" 0
 
 cli_parse "${@}"
 validate_package_atoms "${PACKAGES}" "--packages"
@@ -54,11 +54,11 @@ elif (( CLEAN_BINPKGS == 1 )); then
     exit 1
 fi
 readonly PROFILE PACKAGES PRE_PACKAGES USEPKG_EXCLUDE CLEAN_BINPKGS \
-    SKIP_BINHOST_FIX TIMEOUT START_TIME RESUME_ID RESUME JOBS
+    SKIP_BINHOST_FIX TIMEOUT START_TIME RESUME_ID RESUME NO_JOBS
 
 # === Environment Preparation ===
 
-init_stage_build "${JOBS}" "${TIMEOUT}" "${START_TIME}" \
+init_stage_build "${NO_JOBS}" "${TIMEOUT}" "${START_TIME}" \
     "${PROFILE}" "${RESUME}" "${RESUME_ID}"
 
 # === Build Packages ===

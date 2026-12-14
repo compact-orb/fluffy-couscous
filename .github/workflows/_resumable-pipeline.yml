@@ -79,8 +79,8 @@ on:
         required: false
         type: boolean
         default: false
-      jobs:
-        description: Enable parallel emerge jobs using nproc
+      no_jobs:
+        description: Disable parallel emerge jobs (force 1 instead of nproc)
         required: false
         type: boolean
         default: false

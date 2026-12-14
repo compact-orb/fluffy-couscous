@@ -36,8 +36,8 @@ cli_define_option "RESUME_ID" "-r|--resume-id" \
     "Unique ID for resume snapshots" 0 ""
 cli_define_flag "RESUME" "-R|--resume" \
     "Resume build from a saved snapshot" 0
-cli_define_flag "JOBS" "-j|--jobs" \
-    "Enable parallel emerge jobs using nproc (defaults to 1)" 0
+cli_define_flag "NO_JOBS" "--no-jobs" \
+    "Disable parallel emerge jobs (force 1 instead of nproc)" 0
 
 cli_parse "${@}"
 if [[ -z "${SEED_STAGE}" ]]; then
@@ -51,17 +51,9 @@ if [[ -z "${SEED_STAGE}" ]]; then
     fi
 fi
 readonly SEED_ARCH SEED_NAME SEED_STAGE PROFILE WORKAROUND SKIP_BINHOST_FIX \
-    TIMEOUT START_TIME RESUME_ID RESUME JOBS
+    TIMEOUT START_TIME RESUME_ID RESUME NO_JOBS
 init_timeout_deadline "${TIMEOUT}" "${START_TIME}"
-
-emerge_jobs=1
-if (( JOBS == 1 )); then
-    emerge_jobs="$(nproc)"
-fi
-readonly emerge_jobs
-cpus="$(nproc)"
-make_jobs=$(( cpus > 1 ? cpus - 1 : 1 ))
-readonly cpus make_jobs
+init_build_parallelism "${NO_JOBS}"
 
 if [[ -n "${SEED_STAGE}" ]]; then
     if [[ -n "${SEED_ARCH}" || -n "${SEED_NAME}" ]]; then
