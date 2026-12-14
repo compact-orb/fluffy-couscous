@@ -273,6 +273,63 @@ fi
                 body.index('force_remove "${stage_dir}"'),
             )
 
+    def test_chroot_run_isolates_host_run_from_ephemeral_gnupghome(
+        self,
+    ) -> None:
+        mock_bin = self.tmp / "bin"
+        mock_bin.mkdir()
+        mount_log = self.tmp / "mount.log"
+        unshare_args = self.tmp / "unshare.args"
+
+        for name, body in (
+            ("mount", f'printf "%s\\n" "$*" >> "{mount_log}"'),
+            ("mknod", ":"),
+            ("unshare", f'printf "%s\\n" "$@" > "{unshare_args}"'),
+        ):
+            stub = mock_bin / name
+            stub.write_text(
+                f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n",
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+
+        env = self._base_env()
+        env["PATH"] = f"{mock_bin}:{env.get('PATH', '')}"
+
+        script = f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+kill_chroot_processes() {{ :; }}
+unset CHROOT_TIMEOUT
+ensure_ephemeral_gnupghome
+printf '%s\\n' "${{GNUPGHOME}}" > "{self.gnupg_path_file}"
+chroot_run "{self.fake_target}" "true"
+"""
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        ephemeral_dir = Path(
+            self.gnupg_path_file.read_text(encoding="utf-8").strip()
+        )
+        self.assertFalse(ephemeral_dir.exists())
+        self.assertFalse(ephemeral_dir.is_relative_to(self.fake_target))
+
+        mounts = (
+            mount_log.read_text(encoding="utf-8")
+            if mount_log.exists()
+            else ""
+        )
+        self.assertNotIn("--bind /run", mounts)
+        self.assertIn(
+            "--types tmpfs tmpfs /run",
+            unshare_args.read_text(encoding="utf-8"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

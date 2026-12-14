@@ -75,11 +75,10 @@ class TestChrootEnvSanitization(unittest.TestCase):
         args_out = self.tmp / "chroot.args"
 
         self._write_mock(
-            "chroot",
+            "unshare",
             f"""
 printf '%s\\n' "$@" > "{args_out}"
-shift
-# Strip /bin/bash --login -e -c and run command directly without /etc/profile
+# Run the chroot command directly without entering namespaces or /etc/profile
 exec /bin/bash -e -c "${{@: -1}}"
 """,
         )
@@ -89,9 +88,8 @@ set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
-mount_chroot_filesystems() {{ :; }}
+prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
-unmount_chroot_filesystems() {{ :; }}
 unset CHROOT_TIMEOUT
 chroot_run "{self.target_root}" "env > '{env_out}'"
 """
@@ -110,17 +108,27 @@ chroot_run "{self.target_root}" "env > '{env_out}'"
         self.assertEqual(captured.get("PATH"), EXPECTED_PATH)
         self.assertEqual(captured.get("TERM"), "xterm-256color")
 
-        args = args_out.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(args[0], str(self.target_root))
-        self.assertEqual(args[1:5], ["/bin/bash", "--login", "-e", "-c"])
+        args_text = args_out.read_text(encoding="utf-8")
+        args = args_text.splitlines()
+        self.assertEqual(
+            args[:7],
+            ["--fork", "--ipc", "--mount", "--pid", "--uts", "/bin/bash", "-c"],
+        )
+        self.assertIn("mount --make-rprivate /", args_text)
+        self.assertIn("pivot_root . .oldroot", args_text)
+        self.assertIn("mount --types proc proc /proc", args_text)
+        self.assertIn("--types devpts devpts /dev/pts", args_text)
+        self.assertIn("--types tmpfs tmpfs /run", args_text)
+        self.assertIn("--types tmpfs tmpfs /dev/shm", args_text)
+        self.assertIn("umount --lazy /.oldroot", args_text)
+        self.assertIn('exec /bin/bash --login -e -c "${cmd}"', args_text)
 
     def test_chroot_run_opt_in_env_passes_only_approved_vars(self) -> None:
         env_out = self.tmp / "optin.env"
 
         self._write_mock(
-            "chroot",
+            "unshare",
             """
-shift
 exec /bin/bash -e -c "${@: -1}"
 """,
         )
@@ -131,9 +139,8 @@ set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
-mount_chroot_filesystems() {{ :; }}
+prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
-unmount_chroot_filesystems() {{ :; }}
 unset CHROOT_TIMEOUT
 chroot_run \\
     --env "IMAGE_SSH_PUBLIC_KEY={ssh_key}" \\
@@ -159,9 +166,8 @@ chroot_run \\
         pw_out = self.tmp / "stdin.pw"
 
         self._write_mock(
-            "chroot",
+            "unshare",
             """
-shift
 exec /bin/bash -e -c "${@: -1}"
 """,
         )
@@ -171,9 +177,8 @@ set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
-mount_chroot_filesystems() {{ :; }}
+prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
-unmount_chroot_filesystems() {{ :; }}
 unset CHROOT_TIMEOUT
 PASSWORD="CANARY_INSTALL_PASSWORD_999"
 USERNAME="alice"
@@ -201,6 +206,47 @@ chroot_run \\
             pw_out.read_text(encoding="utf-8").strip(),
             "CANARY_INSTALL_PASSWORD_999",
         )
+
+    def test_chroot_run_never_bind_mounts_host_run_or_dev(self) -> None:
+        mount_log = self.tmp / "mount.log"
+        self._write_mock(
+            "mount",
+            f'printf "%s\\n" "$*" >> "{mount_log}"',
+        )
+        self._write_mock("mknod", ":")
+        self._write_mock(
+            "unshare",
+            """
+exec /bin/bash -e -c "${@: -1}"
+""",
+        )
+
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+kill_chroot_processes() {{ :; }}
+unset CHROOT_TIMEOUT
+chroot_run "{self.target_root}" "echo inert-chroot-marker"
+"""
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            env=self._base_env(),
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("inert-chroot-marker", proc.stdout)
+        mounts = (
+            mount_log.read_text(encoding="utf-8")
+            if mount_log.exists()
+            else ""
+        )
+        self.assertNotIn(f"--bind /run {self.target_root}/run", mounts)
+        self.assertNotIn(f"--rbind /dev {self.target_root}/dev", mounts)
+        self.assertNotIn(f"--rbind /sys {self.target_root}/sys", mounts)
 
     def test_chroot_run_criu_clears_secrets_and_preserves_tunables(
         self,
