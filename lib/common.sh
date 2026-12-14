@@ -1197,6 +1197,23 @@ unmount_repos() {
     managed_unmount_all "_active_repo_mounts"
 }
 
+_active_repo_cache_mounts=()
+mount_target_repo_staging() {
+    local staging_dir="${1}"
+
+    create_directory "${staging_dir}"
+    create_directory "${LOCAL_REPOS_DIR}"
+    managed_mount "_active_repo_cache_mounts" --bind \
+        "${staging_dir}" "${LOCAL_REPOS_DIR}"
+}
+
+unmount_target_repo_staging() {
+    local staging_dir="${1}"
+
+    managed_unmount_all "_active_repo_cache_mounts" || return "${?}"
+    remove_directory "${staging_dir}"
+}
+
 # === GPG and Security ===
 
 _ephemeral_gnupghome=""

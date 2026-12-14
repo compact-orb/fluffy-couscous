@@ -445,7 +445,9 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
         self.assertIn("finish_ebuild_repositories_download", install_text)
         self.assertIn("cancel_ebuild_repositories_download", install_text)
         self.assertLess(
-            install_text.index('managed_mount "_active_repo_cache_mounts"'),
+            install_text.index(
+                'mount_target_repo_staging "${REPO_STAGING_DIR}"'
+            ),
             install_text.index("start_ebuild_repositories_download"),
         )
 

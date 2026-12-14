@@ -82,19 +82,21 @@ class TestPersistReposStatic(unittest.TestCase):
             text,
         )
         self.assertNotIn("var/" + "tmp/repos", text)
-        self.assertIn(
+        subvol_pos = text.index("mount_target_subvolumes")
+        stage_pos = text.index(
+            'mount_target_repo_staging "${REPO_STAGING_DIR}"'
+        )
+        finalize_call = (
             'finalize_target_portage "${INSTALL_MOUNT_DIR}" "${PROFILE}"'
-            ' "move" \\\n    "${REPO_STAGING_DIR}"',
-            text,
+            ' "move" \\\n    "${REPO_STAGING_DIR}"'
         )
-        self.assertIn('remove_directory "${REPO_STAGING_DIR}"', text)
-        finalize_pos = text.index("finalize_target_portage")
+        finalize_pos = text.index(finalize_call)
         unmount_pos = text.index(
-            'managed_unmount_all "_active_repo_cache_mounts"'
+            'unmount_target_repo_staging "${REPO_STAGING_DIR}"'
         )
-        remove_pos = text.index('remove_directory "${REPO_STAGING_DIR}"')
+        self.assertLess(subvol_pos, stage_pos)
+        self.assertLess(stage_pos, finalize_pos)
         self.assertLess(finalize_pos, unmount_pos)
-        self.assertLess(unmount_pos, remove_pos)
 
     def test_callers_preserve_call_order(self) -> None:
         common_text = COMMON_SH.read_text(encoding="utf-8")
@@ -119,22 +121,57 @@ class TestPersistReposStatic(unittest.TestCase):
         )
 
         for script_path in (BUILD_GCE_SH, BUILD_OCI_SH):
-            text = script_path.read_text(encoding="utf-8")
-            self.assertIn(
-                'finalize_target_portage "${TARGET_ROOT}" "${PROFILE}"', text
-            )
+            with self.subTest(script=script_path.name):
+                text = script_path.read_text(encoding="utf-8")
+                self.assertIn(
+                    'readonly REPO_STAGING_DIR='
+                    '"${TARGET_ROOT}/var/db/.repos-tmp"',
+                    text,
+                )
+                subvol_pos = text.index("mount_target_subvolumes")
+                stage_pos = text.index(
+                    'mount_target_repo_staging "${REPO_STAGING_DIR}"'
+                )
+                prep_pos = text.index("prepare_chroot_environment")
+                finalize_pos = text.index(
+                    'finalize_target_portage "${TARGET_ROOT}" "${PROFILE}"'
+                    ' "move" \\\n    "${REPO_STAGING_DIR}"'
+                )
+                unmount_pos = text.index(
+                    'unmount_target_repo_staging "${REPO_STAGING_DIR}"'
+                )
+                self.assertLess(subvol_pos, stage_pos)
+                self.assertLess(stage_pos, prep_pos)
+                self.assertLess(prep_pos, finalize_pos)
+                self.assertLess(finalize_pos, unmount_pos)
 
         ps4_text = BUILD_PS4_SH.read_text(encoding="utf-8")
-        self.assertLess(
-            ps4_text.index("unmount_repos"),
-            ps4_text.index('persist_ebuild_repositories "${TARGET_ROOT}"'),
+        self.assertIn(
+            'readonly REPO_STAGING_DIR="${TARGET_ROOT}/var/db/.repos-tmp"',
+            ps4_text,
         )
-        self.assertLess(
-            ps4_text.index('persist_ebuild_repositories "${TARGET_ROOT}"'),
-            ps4_text.index(
-                'create_empty_file "${TARGET_ROOT}/etc/portage/make.conf"'
-            ),
+        ps4_subvol_pos = ps4_text.index("mount_target_subvolumes")
+        ps4_stage_pos = ps4_text.index(
+            'mount_target_repo_staging "${REPO_STAGING_DIR}"'
         )
+        ps4_prep_pos = ps4_text.index("prepare_chroot_environment")
+        ps4_unmount_repos_pos = ps4_text.index("unmount_repos")
+        ps4_persist_pos = ps4_text.index(
+            'persist_ebuild_repositories "${TARGET_ROOT}" "move"'
+            ' "${REPO_STAGING_DIR}"'
+        )
+        ps4_unmount_stage_pos = ps4_text.index(
+            'unmount_target_repo_staging "${REPO_STAGING_DIR}"'
+        )
+        ps4_make_conf_pos = ps4_text.index(
+            'create_empty_file "${TARGET_ROOT}/etc/portage/make.conf"'
+        )
+        self.assertLess(ps4_subvol_pos, ps4_stage_pos)
+        self.assertLess(ps4_stage_pos, ps4_prep_pos)
+        self.assertLess(ps4_prep_pos, ps4_unmount_repos_pos)
+        self.assertLess(ps4_unmount_repos_pos, ps4_persist_pos)
+        self.assertLess(ps4_persist_pos, ps4_unmount_stage_pos)
+        self.assertLess(ps4_unmount_stage_pos, ps4_make_conf_pos)
 
 
 class TestPersistReposBehavior(unittest.TestCase):
@@ -400,6 +437,122 @@ REPO_PERSIST_JOBS=3 persist_ebuild_repositories "{target_root}" "copy" "{src}"
             self.assertIn("Failed to persist repository fast-fail", res.stderr)
             completed = set(done_log.read_text(encoding="utf-8").splitlines())
             self.assertEqual(completed, {"slow-ok", "third-ok"})
+
+    def test_target_repo_staging_mount_and_unmount_helpers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staging_dir = root / "target" / "var" / "db" / ".repos-tmp"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            created_log = root / "created.log"
+            mount_log = root / "mount.log"
+            umount_log = root / "umount.log"
+            expected_local_repos = REPO_ROOT / "build" / "repos"
+
+            script = f"""
+required_commands=()
+source "{COMMON_SH}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+create_directory() {{
+    printf "%s\\n" "${{1}}" >> "{created_log}"
+    if [[ "${{1}}" != "${{LOCAL_REPOS_DIR}}" ]]; then
+        mkdir --parents "${{1}}"
+    fi
+}}
+mount() {{
+    printf "%s\\n" "$*" >> "{mount_log}"
+    printf "src %s none rw 0 0\\n" "${{@: -1}}" >> "{proc_mounts}"
+}}
+umount() {{
+    printf "%s\\n" "$*" >> "{umount_log}"
+}}
+mount_target_repo_staging "{staging_dir}"
+test -d "{staging_dir}"
+unmount_target_repo_staging "{staging_dir}"
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertEqual(
+                created_log.read_text(encoding="utf-8").splitlines(),
+                [str(staging_dir), str(expected_local_repos)],
+            )
+            self.assertEqual(
+                mount_log.read_text(encoding="utf-8").splitlines(),
+                [f"--bind {staging_dir} {expected_local_repos}"],
+            )
+            self.assertEqual(
+                umount_log.read_text(encoding="utf-8").splitlines(),
+                [f"--recursive {expected_local_repos}"],
+            )
+            self.assertFalse(staging_dir.exists())
+
+    def test_unmount_target_repo_staging_fails_when_nonempty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staging_dir = root / "target" / "var" / "db" / ".repos-tmp"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+
+            script = f"""
+required_commands=()
+source "{COMMON_SH}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+create_directory() {{
+    if [[ "${{1}}" != "${{LOCAL_REPOS_DIR}}" ]]; then
+        mkdir --parents "${{1}}"
+    fi
+}}
+mount() {{
+    printf "src %s none rw 0 0\\n" "${{@: -1}}" >> "{proc_mounts}"
+}}
+umount() {{ :; }}
+mount_target_repo_staging "{staging_dir}"
+printf "leftover\\n" > "{staging_dir}/stray"
+unmount_target_repo_staging "{staging_dir}"
+"""
+            res = _run_bash(script)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertTrue((staging_dir / "stray").is_file())
+
+    def test_staging_mount_unmounts_before_target_subvolumes_on_exit(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target_root = root / "target"
+            staging_dir = target_root / "var" / "db" / ".repos-tmp"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            umount_log = root / "umount.log"
+            expected_local_repos = REPO_ROOT / "build" / "repos"
+
+            script = f"""
+required_commands=()
+source "{COMMON_SH}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+create_directory() {{
+    if [[ "${{1}}" != "${{LOCAL_REPOS_DIR}}" ]]; then
+        mkdir --parents "${{1}}"
+    fi
+}}
+mount() {{
+    printf "src %s none rw 0 0\\n" "${{@: -1}}" >> "{proc_mounts}"
+}}
+umount() {{
+    printf "%s\\n" "${{@: -1}}" >> "{umount_log}"
+}}
+_active_target_mounts=()
+managed_mount "_active_target_mounts" --types "btrfs" /dev/loop0p2 \\
+    "{target_root}"
+mount_target_repo_staging "{staging_dir}"
+exit 1
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 1)
+            self.assertEqual(
+                umount_log.read_text(encoding="utf-8").splitlines(),
+                [str(expected_local_repos), str(target_root)],
+            )
 
 
 if __name__ == "__main__":

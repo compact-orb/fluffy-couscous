@@ -92,6 +92,9 @@ _active_gce_mounts=()
 mount_target_subvolumes "_active_gce_mounts" "${ROOT_PARTITION}" \
     "${BOOT_PARTITION}" "${TARGET_ROOT}" "${SWAP_SIZE_GIB}"
 
+readonly REPO_STAGING_DIR="${TARGET_ROOT}/var/db/.repos-tmp"
+mount_target_repo_staging "${REPO_STAGING_DIR}"
+
 # === Install and Configure Gentoo ===
 
 prepare_chroot_environment \
@@ -136,7 +139,9 @@ generate_target_fstab "${TARGET_ROOT}" "${ROOT_UUID}" "${BOOT_UUID}" \
 
 install_secureboot_cert "${TARGET_ROOT}"
 
-finalize_target_portage "${TARGET_ROOT}" "${PROFILE}"
+finalize_target_portage "${TARGET_ROOT}" "${PROFILE}" "move" \
+    "${REPO_STAGING_DIR}"
+unmount_target_repo_staging "${REPO_STAGING_DIR}"
 
 unmount_binary_packages
 
