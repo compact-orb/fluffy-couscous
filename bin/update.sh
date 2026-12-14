@@ -63,6 +63,7 @@ printf -v quoted_usepkg_exclude '%q' "${USEPKG_EXCLUDE}"
 # --skip-system is set. Run @preserved-rebuild for library soname changes
 # before the final depclean.
 build_exit=0
+CHROOT_CRIU_RESUME="${RESUME}" \
 CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
     chroot_run "${STAGE_DIR}" '
     if (( '"${SKIP_BINHOST_FIX}"' == 0 )) || \
