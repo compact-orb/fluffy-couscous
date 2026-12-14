@@ -18,6 +18,19 @@ inputs:
   github_hosted:
     description: Whether to use GitHub-hosted runner setup and Btrfs resume
     required: true
+  signing_key:
+    description: GPG private key for signing stages and binary packages
+    required: true
+  s3_secret_access_key:
+    description: Read-write S3 secret access key
+    required: true
+  secureboot_key:
+    description: Secure Boot signing private key
+    required: true
+  storageto_key:
+    description: Optional storage.to API key for artifact uploads
+    required: false
+    default: ""
 
 outputs:
   has_resume:
@@ -107,6 +120,8 @@ runs:
     - name: Checkout Repository
       if: ${{ inputs.attempt == '1' }}
       uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - uses: ./.github/actions/setup-tools
 
@@ -114,11 +129,10 @@ runs:
       if: ${{ inputs.attempt != '1' }}
       shell: bash
       env:
+        S3_SECRET_ACCESS_KEY: ${{ inputs.s3_secret_access_key }}
         TARGET_PROFILE: ${{ inputs.profile }}
         RESUME_STAGE: ${{ inputs.resume_stage }}
-        SUDO_PRESERVE_ENV: "\
-          SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,STORAGETO_KEY,\
-          CRIU_CPU_CLAMP,RESUME_STAGE_FILE"
+        SUDO_PRESERVE_ENV: "S3_SECRET_ACCESS_KEY"
       run: |
         for var in ${SUDO_PRESERVE_ENV//,/ }; do
           declare -n ref="${var}"
@@ -161,6 +175,10 @@ runs:
       id: run
       shell: bash
       env:
+        SIGNING_KEY: ${{ inputs.signing_key }}
+        S3_SECRET_ACCESS_KEY: ${{ inputs.s3_secret_access_key }}
+        SECUREBOOT_KEY: ${{ inputs.secureboot_key }}
+        STORAGETO_KEY: ${{ inputs.storageto_key }}
         MODE: ${{ fromJson(inputs.config).mode }}
         BUILD_TIMEOUT: ${{ fromJson(inputs.config).timeout }}
         NO_JOBS: ${{ fromJson(inputs.config).no_jobs }}

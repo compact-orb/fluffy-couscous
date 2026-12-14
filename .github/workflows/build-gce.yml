@@ -8,15 +8,13 @@ on:
         required: true
         type: string
 
+permissions:
+  contents: read
+
 env:
   SUDO_PRESERVE_ENV: "\
     SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,STORAGETO_KEY,\
     IMAGE_SSH_PUBLIC_KEY"
-  SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-  S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
-  SECUREBOOT_KEY: ${{ secrets.SECUREBOOT_KEY }}
-  STORAGETO_KEY: ${{ secrets.STORAGETO_KEY }}
-  IMAGE_SSH_PUBLIC_KEY: ${{ secrets.IMAGE_SSH_PUBLIC_KEY }}
 
 jobs:
   build-gce:
@@ -30,6 +28,8 @@ jobs:
       - uses: compact-orb/switch-runner-mirror@v1
 
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-tools
 
@@ -46,6 +46,11 @@ jobs:
       - name: Run build-gce.sh
         env:
           TARGET_PROFILE: ${{ inputs.profile }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          SECUREBOOT_KEY: ${{ secrets.SECUREBOOT_KEY }}
+          STORAGETO_KEY: ${{ secrets.STORAGETO_KEY }}
+          IMAGE_SSH_PUBLIC_KEY: ${{ secrets.IMAGE_SSH_PUBLIC_KEY }}
         run: |
           # Workaround for stripping carriage return characters from GitHub
           # Actions environment variables set via the web interface.
