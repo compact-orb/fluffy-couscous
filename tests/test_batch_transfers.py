@@ -136,6 +136,298 @@ fetch_project_stage "{target_root}" \
             ],
         )
 
+    def _install_mock_df(
+        self, avail_output: str, *, exit_code: int = 0
+    ) -> Path:
+        df_log = self.tmp / "df.log"
+        self._write_mock_executable(
+            "df",
+            f"""
+printf '%s\\n' "$*" >> "{df_log}"
+if (( {exit_code} != 0 )); then
+    exit {exit_code}
+fi
+printf 'Avail\\n%s\\n' "{avail_output}"
+""",
+        )
+        return df_log
+
+    def _install_mock_chattr(self, *, exit_code: int = 0) -> Path:
+        chattr_log = self.tmp / "chattr.log"
+        self._write_mock_executable(
+            "chattr",
+            f"""
+printf '%s\\n' "$*" >> "{chattr_log}"
+printf 'chattr\\n' >> "{self.order_log}"
+exit {exit_code}
+""",
+        )
+        return chattr_log
+
+    def _install_mock_rclone_stage(
+        self, *, exit_code: int = 0
+    ) -> Path:
+        dst_log = self.tmp / "rclone-dst.log"
+        self._write_mock_executable(
+            "rclone",
+            f"""
+printf '%s\\n' "$*" >> "{self.call_log}"
+printf 'rclone\\n' >> "{self.order_log}"
+dst="${{@: -1}}"
+printf '%s\\n' "${{dst}}" >> "{dst_log}"
+prev=""
+for arg in "$@"; do
+    if [[ "${{prev}}" == "--files-from-raw" ]]; then
+        while IFS= read -r fname; do
+            printf 'dummy' > "${{dst}}/${{fname}}"
+        done < "${{arg}}"
+    fi
+    prev="${{arg}}"
+done
+exit {exit_code}
+""",
+        )
+        return dst_log
+
+    def _reset_logs(self) -> None:
+        for name in (
+            "calls.log",
+            "order.log",
+            "files-from.log",
+            "df.log",
+            "chattr.log",
+            "rclone-dst.log",
+        ):
+            log_path = self.tmp / name
+            if log_path.exists():
+                log_path.unlink()
+
+    def test_fetch_project_stage_uses_host_tmp_and_chattr_when_space_ok(
+        self,
+    ) -> None:
+        host_tmp = self.tmp / "host-tmp"
+        host_tmp.mkdir()
+        target_root = self.tmp / "stage-host"
+
+        df_log = self._install_mock_df("4294967296")
+        chattr_log = self._install_mock_chattr(exit_code=0)
+        dst_log = self._install_mock_rclone_stage(exit_code=0)
+
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+
+verify_file() {{
+    printf 'verify:%s:%s\\n' "$(basename "$1")" "$(basename "$2")" \
+        >> "{self.order_log}"
+}}
+tar_extract() {{
+    printf 'extract:%s\\n' "$(basename "$1")" >> "{self.order_log}"
+}}
+
+fetch_project_stage "{target_root}" \
+    "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
+"""
+        res = self._run_bash(script, extra_env={"TMPDIR": str(host_tmp)})
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        df_calls = df_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(df_calls), 1)
+        self.assertIn("--block-size=1 --output=avail", df_calls[0])
+        self.assertIn(str(host_tmp), df_calls[0])
+
+        dst_dir = Path(dst_log.read_text(encoding="utf-8").strip())
+        self.assertEqual(dst_dir.parent, host_tmp)
+        self.assertFalse(dst_dir.exists())
+        self.assertEqual(list(host_tmp.iterdir()), [])
+        self.assertFalse((target_root / "var" / "tmp").exists())
+
+        chattr_calls = chattr_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(chattr_calls, [f"+C {dst_dir}"])
+
+        order = self.order_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            order,
+            [
+                "chattr",
+                "rclone",
+                "verify:stage3-amd64-x86-64-v3-gnome.tar.zst.sig:"
+                "stage3-amd64-x86-64-v3-gnome.tar.zst",
+                "extract:stage3-amd64-x86-64-v3-gnome.tar.zst",
+            ],
+        )
+
+    def test_fetch_project_stage_falls_back_to_target_var_tmp(self) -> None:
+        cases = [
+            ("low_space", "4294967295", 0),
+            ("empty_df", "", 0),
+            ("non_numeric_df", "invalid", 0),
+            ("df_error", "8589934592", 1),
+        ]
+        for label, avail, df_rc in cases:
+            with self.subTest(case=label):
+                self._reset_logs()
+                host_tmp = self.tmp / f"host-{label}"
+                host_tmp.mkdir()
+                target_root = self.tmp / f"stage-{label}"
+
+                self._install_mock_df(avail, exit_code=df_rc)
+                chattr_log = self._install_mock_chattr(exit_code=0)
+                dst_log = self._install_mock_rclone_stage(exit_code=0)
+
+                script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+
+verify_file() {{
+    printf 'verify\\n' >> "{self.order_log}"
+}}
+tar_extract() {{
+    printf 'extract\\n' >> "{self.order_log}"
+}}
+
+fetch_project_stage "{target_root}" \
+    "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
+"""
+                res = self._run_bash(
+                    script, extra_env={"TMPDIR": str(host_tmp)}
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+                dst_dir = Path(dst_log.read_text(encoding="utf-8").strip())
+                self.assertEqual(dst_dir.parent, target_root / "var" / "tmp")
+                self.assertFalse(dst_dir.exists())
+                self.assertEqual(list(host_tmp.iterdir()), [])
+
+                chattr_calls = chattr_log.read_text(
+                    encoding="utf-8"
+                ).splitlines()
+                self.assertEqual(chattr_calls, [f"+C {dst_dir}"])
+
+                order = self.order_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(
+                    order, ["chattr", "rclone", "verify", "extract"]
+                )
+
+    def test_fetch_project_stage_ignores_chattr_failure_on_non_btrfs(
+        self,
+    ) -> None:
+        host_tmp = self.tmp / "host-non-btrfs"
+        host_tmp.mkdir()
+        target_root = self.tmp / "stage-non-btrfs"
+
+        self._install_mock_df("8589934592")
+        chattr_log = self._install_mock_chattr(exit_code=1)
+        dst_log = self._install_mock_rclone_stage(exit_code=0)
+
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+
+verify_file() {{
+    printf 'verify\\n' >> "{self.order_log}"
+}}
+tar_extract() {{
+    printf 'extract\\n' >> "{self.order_log}"
+}}
+
+fetch_project_stage "{target_root}" \
+    "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
+"""
+        res = self._run_bash(script, extra_env={"TMPDIR": str(host_tmp)})
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        dst_dir = Path(dst_log.read_text(encoding="utf-8").strip())
+        self.assertEqual(dst_dir.parent, host_tmp)
+        self.assertFalse(dst_dir.exists())
+        chattr_calls = chattr_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(chattr_calls, [f"+C {dst_dir}"])
+        order = self.order_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(order, ["chattr", "rclone", "verify", "extract"])
+
+    def test_fetch_project_stage_cleans_up_download_dir_on_failure(
+        self,
+    ) -> None:
+        cases = [
+            ("rclone_host_tmp", "8589934592", 23, 0, 0, ["chattr", "rclone"]),
+            (
+                "verify_host_tmp",
+                "8589934592",
+                0,
+                17,
+                0,
+                ["chattr", "rclone", "verify"],
+            ),
+            (
+                "extract_fallback",
+                "1024",
+                0,
+                0,
+                19,
+                ["chattr", "rclone", "verify", "extract"],
+            ),
+        ]
+        for (
+            label,
+            avail,
+            rclone_rc,
+            verify_rc,
+            extract_rc,
+            expected_order,
+        ) in cases:
+            with self.subTest(case=label):
+                self._reset_logs()
+                host_tmp = self.tmp / f"host-{label}"
+                host_tmp.mkdir()
+                target_root = self.tmp / f"stage-{label}"
+
+                self._install_mock_df(avail)
+                self._install_mock_chattr(exit_code=0)
+                dst_log = self._install_mock_rclone_stage(exit_code=rclone_rc)
+
+                expected_rc = rclone_rc or verify_rc or extract_rc
+                script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+
+verify_file() {{
+    printf 'verify\\n' >> "{self.order_log}"
+    return {verify_rc}
+}}
+tar_extract() {{
+    printf 'extract\\n' >> "{self.order_log}"
+    return {extract_rc}
+}}
+
+fetch_project_stage "{target_root}" \
+    "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
+"""
+                res = self._run_bash(
+                    script, extra_env={"TMPDIR": str(host_tmp)}
+                )
+                self.assertEqual(res.returncode, expected_rc)
+
+                dst_dir = Path(dst_log.read_text(encoding="utf-8").strip())
+                self.assertFalse(dst_dir.exists())
+                order = self.order_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(order, expected_order)
+
+    def test_common_required_commands_includes_df_sorted(self) -> None:
+        common_text = (REPO_ROOT / "lib" / "common.sh").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(
+            r"required_commands\+=\(\n(.*?)\n\)", common_text, flags=re.DOTALL
+        )
+        self.assertIsNotNone(match)
+        commands = re.findall(r'"([^"]+)"', match.group(1))
+        self.assertIn("df", commands)
+        self.assertEqual(commands, sorted(commands))
+
     def test_publish_stage_archive_signs_then_batches_upload(self) -> None:
         self._install_mock_rclone()
         target_root = self.tmp / "stage"
