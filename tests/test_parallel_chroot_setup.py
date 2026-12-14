@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Unit and behavioral tests for split-phase host prefetch and chroot setup."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+COMMON_SH = REPO_ROOT / "lib" / "common.sh"
+BUILD_SH = REPO_ROOT / "lib" / "build.sh"
+BIN_BUILD_SH = REPO_ROOT / "bin" / "build.sh"
+BIN_UPDATE_SH = REPO_ROOT / "bin" / "update.sh"
+BIN_BOOTSTRAP_SH = REPO_ROOT / "bin" / "bootstrap.sh"
+BIN_INSTALL_SH = REPO_ROOT / "bin" / "install.sh"
+IMAGE_BUILDERS = (
+    REPO_ROOT / "bin" / "build-gce.sh",
+    REPO_ROOT / "bin" / "build-install.sh",
+    REPO_ROOT / "bin" / "build-oci.sh",
+    REPO_ROOT / "bin" / "build-ps4.sh",
+)
+
+
+def _run_bash(
+    script: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Execute a bash snippet with strict mode enabled."""
+    run_env = os.environ.copy()
+    if env:
+        run_env.update(env)
+    return subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        capture_output=True,
+        env=run_env,
+        text=True,
+    )
+
+
+def _prepare_isolated_workdir(root: Path) -> tuple[Path, Path, Path]:
+    """Create an isolated WORK_DIR so BUILD_DIR stays inside root."""
+    work_dir = root / "work"
+    lib_dir = work_dir / "lib"
+    lib_dir.mkdir(parents=True)
+    common_copy = lib_dir / "common.sh"
+    build_copy = lib_dir / "build.sh"
+    shutil.copy2(COMMON_SH, common_copy)
+    shutil.copy2(BUILD_SH, build_copy)
+    for subdir in ("config", "keys", "portage"):
+        os.symlink(REPO_ROOT / subdir, work_dir / subdir)
+    return work_dir / "build", common_copy, build_copy
+
+
+class TestParallelChrootSetupBehavior(unittest.TestCase):
+    def test_concurrent_phases_overlap_and_preserve_parent_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            target_root = build_dir / "stage"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            events_log = root / "events.log"
+            state_log = root / "state.log"
+
+            phase_sleep = 0.35
+            script = f"""
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+_repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
+readonly _ebuild_repositories_loaded=1
+
+rclone() {{
+    if [[ "${{1:-}}" == "rc" ]]; then
+        printf "start vfs_refresh\\n" >> "{events_log}"
+        sleep {phase_sleep}
+        printf "end vfs_refresh\\n" >> "{events_log}"
+        return 0
+    fi
+    # s3_rclone mount passes --transfers 16 --verbose mount ... <lowerdir>
+    local target="${{*: -1}}"
+    printf "rclone %s fuse.rclone ro 0 0\\n" "${{target}}" >> "{proc_mounts}"
+    return 0
+}}
+
+mount() {{
+    local target="${{*: -1}}"
+    printf "mount %s\\n" "${{target}}" >> "{events_log}"
+    printf "overlay %s overlay rw 0 0\\n" "${{target}}" >> "{proc_mounts}"
+}}
+
+umount() {{
+    local target="${{*: -1}}"
+    printf "umount %s\\n" "${{target}}" >> "{events_log}"
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+}}
+
+download_ebuild_repositories() {{
+    if [[ -v _ebuild_repositories_downloaded ]]; then
+        printf "repo_download_skipped\\n" >> "{events_log}"
+        return 0
+    fi
+    printf "start repo_download\\n" >> "{events_log}"
+    sleep {phase_sleep}
+    printf "end repo_download\\n" >> "{events_log}"
+    readonly _ebuild_repositories_downloaded=1
+}}
+
+fetch_project_stage() {{
+    printf "start stage_fetch\\n" >> "{events_log}"
+    sleep {phase_sleep}
+    create_directory "${{1}}"
+    printf "end stage_fetch\\n" >> "{events_log}"
+}}
+
+configure_portage() {{
+    printf "configure_portage\\n" >> "{events_log}"
+    download_ebuild_repositories
+}}
+
+mount_repos() {{
+    printf "mount_repos\\n" >> "{events_log}"
+}}
+
+install_portage_gpg_key() {{
+    printf "install_gpg_key\\n" >> "{events_log}"
+}}
+
+install_secureboot_keys() {{
+    printf "install_secureboot\\n" >> "{events_log}"
+}}
+
+prepare_chroot_environment \\
+    --gpg-key \\
+    --portage-conf "stage3" \\
+    --secureboot-keys \\
+    "{target_root}" "automatic-journey:amd64/x86-64-v3/gnome"
+
+printf "downloaded=%s\\n" "${{_ebuild_repositories_downloaded:-0}}" \\
+    >> "{state_log}"
+printf "binpkg_mounts=%s\\n" "${{_active_binpkg_mounts[*]}}" >> "{state_log}"
+printf "registered=%s\\n" "${{_registered_mount_arrays[*]}}" >> "{state_log}"
+"""
+            start = time.monotonic()
+            res = _run_bash(script)
+            elapsed = time.monotonic() - start
+
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+            # Three 0.35s phases sequentially would take >= 1.05s.
+            # Concurrent execution must complete strictly faster than the sum.
+            self.assertLess(
+                elapsed,
+                phase_sleep * 2.5,
+                msg=(
+                    f"Expected concurrent setup (< {phase_sleep * 2.5:.2f}s), "
+                    f"got {elapsed:.2f}s"
+                ),
+            )
+
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            # Verify download_ebuild_repositories was not re-run inside
+            # configure_portage because parent shell set the guard variable.
+            self.assertEqual(events.count("start repo_download"), 1)
+            self.assertIn("repo_download_skipped", events)
+
+            # Verify target-side ordering after stage extraction.
+            end_stage = events.index("end stage_fetch")
+            cfg_idx = events.index("configure_portage")
+            repos_idx = events.index("mount_repos")
+            gpg_idx = events.index("install_gpg_key")
+            sb_idx = events.index("install_secureboot")
+            overlay_mount = f"mount {target_root}/var/cache/binpkgs"
+            overlay_idx = events.index(overlay_mount)
+            self.assertLess(end_stage, cfg_idx)
+            self.assertLess(cfg_idx, repos_idx)
+            self.assertLess(repos_idx, gpg_idx)
+            self.assertLess(gpg_idx, sb_idx)
+            self.assertLess(sb_idx, overlay_idx)
+
+            state = state_log.read_text(encoding="utf-8")
+            lowerdir = f"{build_dir}/binpkgs/lower"
+            binpkgs_dir = f"{target_root}/var/cache/binpkgs"
+            self.assertIn("downloaded=1", state)
+            self.assertIn(lowerdir, state)
+            self.assertIn(binpkgs_dir, state)
+            self.assertIn("_active_binpkg_mounts", state)
+
+            # managed_cleanup_all on EXIT should have unmounted both layers.
+            self.assertIn(f"umount {binpkgs_dir}", events)
+            self.assertIn(f"umount {lowerdir}", events)
+            self.assertLess(
+                events.index(f"umount {binpkgs_dir}"),
+                events.index(f"umount {lowerdir}"),
+            )
+
+    def test_stage_failure_cancels_workers_and_unmounts_lowerdir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            target_root = build_dir / "stage"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            pid_log = root / "pids.log"
+            unmount_log = root / "unmounts.log"
+
+            script = f"""
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+_repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
+readonly _ebuild_repositories_loaded=1
+
+rclone() {{
+    if [[ "${{1:-}}" == "rc" ]]; then
+        printf "vfs %s\\n" "${{BASHPID}}" >> "{pid_log}"
+        sleep 30
+        return 0
+    fi
+    local target="${{*: -1}}"
+    printf "rclone %s fuse.rclone ro 0 0\\n" "${{target}}" >> "{proc_mounts}"
+    return 0
+}}
+
+umount() {{
+    local target="${{*: -1}}"
+    printf "%s\\n" "${{target}}" >> "{unmount_log}"
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+}}
+
+download_ebuild_repositories() {{
+    printf "repo %s\\n" "${{BASHPID}}" >> "{pid_log}"
+    sleep 30
+}}
+
+fetch_project_stage() {{
+    sleep 0.15
+    return 1
+}}
+
+prepare_chroot_environment \\
+    --portage-conf "stage3" \\
+    "{target_root}" "automatic-journey:amd64/x86-64-v3/gnome"
+"""
+            start = time.monotonic()
+            res = _run_bash(script)
+            elapsed = time.monotonic() - start
+
+            self.assertNotEqual(res.returncode, 0)
+            # Must fail fast rather than waiting for the 30s background sleeps.
+            self.assertLess(elapsed, 5.0, msg=f"Hung for {elapsed:.2f}s")
+
+            # Verify both background workers were spawned and terminated.
+            pid_lines = pid_log.read_text(encoding="utf-8").splitlines()
+            kinds = {line.split()[0] for line in pid_lines}
+            self.assertEqual(kinds, {"vfs", "repo"})
+            for line in pid_lines:
+                pid = int(line.split()[1])
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+
+            # Verify lowerdir was unmounted via managed_cleanup_all.
+            lowerdir = f"{build_dir}/binpkgs/lower"
+            unmounts = unmount_log.read_text(encoding="utf-8").splitlines()
+            self.assertIn(lowerdir, unmounts)
+            self.assertEqual(proc_mounts.read_text(encoding="utf-8"), "")
+
+    def test_repo_worker_cleans_isolated_gnupghome_without_parent_leak(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parent_gpg = root / "parent-gnupg"
+            parent_gpg.mkdir()
+            worker_gpg_record = root / "worker_gpg.txt"
+
+            script = f"""
+required_commands=()
+source "{COMMON_SH}"
+_repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
+readonly _ebuild_repositories_loaded=1
+_ephemeral_gnupghome="{parent_gpg}"
+
+download_ebuild_repositories() {{
+    local iso_dir
+    iso_dir="$(mktemp --directory --tmpdir="{root}" "iso-gpg.XXXXXX")"
+    _active_isolated_gnupghomes+=("${{iso_dir}}")
+    printf "%s\\n" "${{iso_dir}}" > "{worker_gpg_record}"
+    return 1
+}}
+
+start_ebuild_repositories_download
+rc=0
+finish_ebuild_repositories_download || rc="${{?}}"
+if (( rc == 0 )); then
+    exit 99
+fi
+if [[ ! -d "{parent_gpg}" ]]; then
+    exit 98
+fi
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            worker_gpg = Path(
+                worker_gpg_record.read_text(encoding="utf-8").strip()
+            )
+            self.assertFalse(worker_gpg.exists())
+
+    def test_bootstrap_seed_mode_and_mount_binary_packages_wrapper(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            seed_dir = build_dir / "seed"
+            stage_dir = build_dir / "stage"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            events_log = root / "events.log"
+
+            script = f"""
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+_repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
+readonly _ebuild_repositories_loaded=1
+
+rclone() {{
+    if [[ "${{1:-}}" == "rc" ]]; then
+        printf "vfs_refresh\\n" >> "{events_log}"
+        return 0
+    fi
+    local target="${{*: -1}}"
+    printf "rclone %s fuse.rclone ro 0 0\\n" "${{target}}" >> "{proc_mounts}"
+    return 0
+}}
+
+mount() {{
+    local target="${{*: -1}}"
+    printf "mount %s\\n" "${{target}}" >> "{events_log}"
+    printf "overlay %s overlay rw 0 0\\n" "${{target}}" >> "{proc_mounts}"
+}}
+
+umount() {{
+    local target="${{*: -1}}"
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+}}
+
+download_ebuild_repositories() {{
+    printf "download_repos\\n" >> "{events_log}"
+}}
+
+fetch_seed_stage() {{
+    printf "fetch_seed %s %s\\n" "${{2}}" "${{3}}" >> "{events_log}"
+    create_directory "${{1}}"
+}}
+
+configure_ebuild_repositories() {{
+    printf "configure_repos %s\\n" "${{1}}" >> "{events_log}"
+}}
+
+mount_repos() {{
+    printf "mount_repos %s\\n" "${{1}}" >> "{events_log}"
+}}
+
+prepare_chroot_environment \\
+    --no-binpkgs \\
+    --portage-conf "" \\
+    --seed-arch "amd64" \\
+    --seed-name "stage3-amd64-systemd" \\
+    "{seed_dir}" "automatic-journey:amd64/x86-64-v3/gnome"
+
+mount_binary_packages "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome"
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            self.assertIn("fetch_seed amd64 stage3-amd64-systemd", events)
+            self.assertIn("download_repos", events)
+            self.assertIn(f"configure_repos {seed_dir}", events)
+            self.assertIn(f"mount_repos {seed_dir}", events)
+            self.assertIn("vfs_refresh", events)
+            self.assertIn(f"mount {stage_dir}/var/cache/binpkgs", events)
+
+
+class TestParallelChrootSetupStatic(unittest.TestCase):
+    def test_all_workflows_use_concurrent_prefetch_helpers(self) -> None:
+        build_lib_text = BUILD_SH.read_text(encoding="utf-8")
+        self.assertIn("prepare_chroot_environment \\", build_lib_text)
+        self.assertIn("start_binary_packages_mount()", build_lib_text)
+        self.assertIn("finish_binary_packages_mount()", build_lib_text)
+
+        # bin/build.sh and bin/update.sh both use init_stage_build ->
+        # prepare_stage_environment -> prepare_chroot_environment.
+        for script_path in (BIN_BUILD_SH, BIN_UPDATE_SH):
+            text = script_path.read_text(encoding="utf-8")
+            self.assertIn("init_stage_build", text)
+
+        # All four image builders use prepare_chroot_environment.
+        for script_path in IMAGE_BUILDERS:
+            text = script_path.read_text(encoding="utf-8")
+            self.assertIn("prepare_chroot_environment", text)
+            self.assertNotIn("fetch_project_stage", text)
+
+        # bin/bootstrap.sh uses prepare_chroot_environment in Phase 1 and
+        # split-phase binpkg mount in Phase 3 while preserving stage3 resume.
+        bootstrap_text = BIN_BOOTSTRAP_SH.read_text(encoding="utf-8")
+        self.assertIn("prepare_chroot_environment", bootstrap_text)
+        self.assertIn("start_binary_packages_mount", bootstrap_text)
+        self.assertIn("finish_binary_packages_mount", bootstrap_text)
+        self.assertIn('if [[ "${resume_phase}" == "stage3" ]]; then',
+                      bootstrap_text)
+
+        # bin/install.sh preserves REPO_STAGING_DIR bind mount before overlap.
+        install_text = BIN_INSTALL_SH.read_text(encoding="utf-8")
+        self.assertIn("start_ebuild_repositories_download", install_text)
+        self.assertIn("finish_ebuild_repositories_download", install_text)
+        self.assertIn("cancel_ebuild_repositories_download", install_text)
+        self.assertLess(
+            install_text.index('managed_mount "_active_repo_cache_mounts"'),
+            install_text.index("start_ebuild_repositories_download"),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

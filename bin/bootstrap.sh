@@ -127,14 +127,19 @@ if [[ "${resume_phase}" != "stage3" && \
             ;;
         "")
             if [[ -n "${SEED_STAGE}" ]]; then
-                fetch_project_stage "${SEED_DIR}" "${SEED_STAGE}" "stage3"
+                prepare_chroot_environment \
+                    --no-binpkgs \
+                    --portage-conf "" \
+                    --stage-profile "${SEED_STAGE}" \
+                    "${SEED_DIR}" "${PROFILE}"
             else
-                fetch_seed_stage "${SEED_DIR}" \
-                    "${SEED_ARCH}" "${SEED_NAME}"
+                prepare_chroot_environment \
+                    --no-binpkgs \
+                    --portage-conf "" \
+                    --seed-arch "${SEED_ARCH}" \
+                    --seed-name "${SEED_NAME}" \
+                    "${SEED_DIR}" "${PROFILE}"
             fi
-
-            configure_ebuild_repositories "${SEED_DIR}"
-            mount_repos "${SEED_DIR}"
 
             if (( WORKAROUND )); then
                 source "${WORK_DIR}/lib/workaround.sh"
@@ -279,17 +284,22 @@ if [[ "${resume_phase}" == "stage3" ]]; then
         exit 1
     fi
     log_info "Resuming stage3 on mounted filesystem for ${PROFILE}"
+    mount_repos "${STAGE_DIR}"
+    install_portage_gpg_key "${STAGE_DIR}"
+    install_secureboot_keys "${STAGE_DIR}"
+    mount_binary_packages "${STAGE_DIR}" "${PROFILE}"
 else
     if [[ "${resume_phase}" == "stage3-init" ]]; then
         log_info "Resuming stage3-init on mounted filesystem for ${PROFILE}"
     fi
+    start_binary_packages_mount "${PROFILE}"
     create_directory "${STAGE_DIR}/etc/portage"
     configure_portage "${STAGE_DIR}" "${PROFILE}" "stage3"
+    mount_repos "${STAGE_DIR}"
+    install_portage_gpg_key "${STAGE_DIR}"
+    install_secureboot_keys "${STAGE_DIR}"
+    finish_binary_packages_mount "${STAGE_DIR}"
 fi
-mount_repos "${STAGE_DIR}"
-install_portage_gpg_key "${STAGE_DIR}"
-install_secureboot_keys "${STAGE_DIR}"
-mount_binary_packages "${STAGE_DIR}" "${PROFILE}"
 
 stage3_exit=0
 CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \

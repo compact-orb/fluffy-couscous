@@ -745,6 +745,14 @@ resolve_pre_packages() {
 _registered_mount_arrays=()
 declare -A _registered_mount_arrays_seen=()
 
+register_mount_array() {
+    local array_name="${1}"
+    if [[ ! -v _registered_mount_arrays_seen["${array_name}"] ]]; then
+        _registered_mount_arrays_seen["${array_name}"]=1
+        _registered_mount_arrays+=("${array_name}")
+    fi
+}
+
 managed_mount() {
     local array_name="${1}"
     declare -n mounts_array_name="${array_name}"
@@ -757,15 +765,13 @@ managed_mount() {
     mount "${@}"
 
     mounts_array_name+=("${target}")
-    if [[ ! -v _registered_mount_arrays_seen["${array_name}"] ]]; then
-        _registered_mount_arrays_seen["${array_name}"]=1
-        _registered_mount_arrays+=("${array_name}")
-    fi
+    register_mount_array "${array_name}"
 }
 
 managed_unmount_all() {
     declare -n mounts_array_name="${1}"
 
+    local proc_mounts="${_PROC_MOUNTS_FILE:-/proc/mounts}"
     local exit_code="0"
     local remaining_mounts=()
     local i
@@ -774,7 +780,7 @@ managed_unmount_all() {
         local m="${mounts_array_name[$i]}"
         # Check space-delimited target in /proc/mounts directly to avoid
         # requiring util-linux mountpoint(1).
-        if [[ "$(</proc/mounts)" == *" ${m} "* ]]; then
+        if [[ "$(<"${proc_mounts}")" == *" ${m} "* ]]; then
             log_debug "Unmounting ${m}"
             if ! umount --recursive "${m}"; then
                 exit_code="${?}"
@@ -903,6 +909,10 @@ managed_cleanup_all() {
         for hook in "${_failure_hooks[@]}"; do
             "${hook}" "${exit_code}" || true
         done
+    fi
+    cancel_ebuild_repositories_download
+    if declare -F cancel_binary_packages_mount > /dev/null 2>&1; then
+        cancel_binary_packages_mount
     fi
     local i
     for (( i=${#_registered_mount_arrays[@]}-1; i>=0; i-- )); do
@@ -1035,6 +1045,88 @@ download_ebuild_repositories() {
     done
 
     readonly _ebuild_repositories_downloaded=1
+}
+
+_terminate_background_worker() {
+    local pid="${1:-}"
+    if [[ -z "${pid}" ]]; then
+        return 0
+    fi
+    if kill -0 "${pid}" 2> /dev/null; then
+        local -a child_pids=()
+        if [[ -r "/proc/${pid}/task/${pid}/children" ]]; then
+            local children=""
+            children="$(<"/proc/${pid}/task/${pid}/children")" || true
+            if [[ -n "${children}" ]]; then
+                IFS=" " read -r -a child_pids <<< "${children}"
+            fi
+        fi
+        kill "${pid}" 2> /dev/null || true
+        local child_pid
+        for child_pid in "${child_pids[@]}"; do
+            if [[ -n "${child_pid}" ]]; then
+                kill "${child_pid}" 2> /dev/null || true
+            fi
+        done
+    fi
+    wait "${pid}" 2> /dev/null || true
+}
+
+_cleanup_repo_worker() {
+    local child_pid
+    while IFS= read -r child_pid; do
+        if [[ -n "${child_pid}" ]]; then
+            kill "${child_pid}" 2> /dev/null || true
+        fi
+    done < <(jobs -p 2> /dev/null || true)
+    cleanup_ephemeral_gnupghome
+}
+
+_ebuild_repositories_download_pid=""
+
+start_ebuild_repositories_download() {
+    load_ebuild_repositories
+    _ebuild_repositories_download_pid=""
+    if [[ -v _ebuild_repositories_downloaded ]]; then
+        return 0
+    fi
+
+    (
+        _ephemeral_gnupghome=""
+        _active_isolated_gnupghomes=()
+        trap '_cleanup_repo_worker' EXIT
+        trap 'exit 143' INT TERM
+        download_ebuild_repositories
+    ) &
+    _ebuild_repositories_download_pid="${!}"
+}
+
+finish_ebuild_repositories_download() {
+    if [[ -z "${_ebuild_repositories_download_pid}" ]]; then
+        return 0
+    fi
+
+    local pid="${_ebuild_repositories_download_pid}"
+    _ebuild_repositories_download_pid=""
+
+    if ! wait "${pid}"; then
+        log_error "Background ebuild repository download failed"
+        return 1
+    fi
+
+    if [[ ! -v _ebuild_repositories_downloaded ]]; then
+        readonly _ebuild_repositories_downloaded=1
+    fi
+}
+
+cancel_ebuild_repositories_download() {
+    if [[ -z "${_ebuild_repositories_download_pid}" ]]; then
+        return 0
+    fi
+
+    local pid="${_ebuild_repositories_download_pid}"
+    _ebuild_repositories_download_pid=""
+    _terminate_background_worker "${pid}"
 }
 
 # Normalizes "/" or empty root to "" so path concatenations like
