@@ -275,6 +275,104 @@ validate_chroot_read_path "{self.target_root}" "{boot_dir}/vmlinuz-current"
         )
         self.assertNotEqual(res_outside.returncode, 0)
 
+    def test_validate_chroot_path_rejects_newline_symlink_and_preserves_canary(
+        self,
+    ) -> None:
+        entries_dir = self.target_root / "boot" / "loader" / "entries"
+        entries_dir.mkdir(parents=True)
+        canary = self.host_outside / "host-canary.conf"
+        canary.write_text("linux /boot/vmlinuz\n", encoding="utf-8")
+        symlink_path = entries_dir / "a\nb.conf"
+        symlink_path.symlink_to(canary)
+
+        res = self._run_bash(
+            f"""
+symlink_name=$'a\\nb.conf'
+entry_link="{entries_dir}/${{symlink_name}}"
+if validate_chroot_path "{self.target_root}" "${{entry_link}}"; then
+    sed --in-place 's| /boot/| /|g' "${{entry_link}}"
+    exit 42
+fi
+"""
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertEqual(
+            canary.read_text(encoding="utf-8"),
+            "linux /boot/vmlinuz\n",
+        )
+
+    def test_validate_chroot_path_rejects_newline_and_cr_paths(self) -> None:
+        cases = (
+            ("newline_regular", f'"{self.target_root}/boot/a"$\'\\n\'"b.conf"'),
+            (
+                "newline_dotdot",
+                f'"{self.target_root}/a"$\'\\n\'"/../../outside"',
+            ),
+            ("cr_regular", f'"{self.target_root}/boot/a"$\'\\r\'"b.conf"'),
+        )
+        for name, bash_expr in cases:
+            with self.subTest(case=name):
+                res = self._run_bash(
+                    f'validate_chroot_path "{self.target_root}" {bash_expr}\n'
+                )
+                self.assertNotEqual(res.returncode, 0)
+
+        res_root_nl = self._run_bash(
+            f'validate_chroot_path "{self.target_root}"$\'\\n\'"x"'
+            f' "{self.target_root}/boot/file"\n'
+        )
+        self.assertNotEqual(res_root_nl.returncode, 0)
+
+    def test_chroot_create_directory_rejects_newline_and_cr(self) -> None:
+        cases = (
+            ("newline", f'"{self.target_root}/dir_a"$\'\\n\'"/sub"'),
+            ("cr", f'"{self.target_root}/dir_b"$\'\\r\'"/sub"'),
+        )
+        for name, bash_expr in cases:
+            with self.subTest(case=name):
+                res = self._run_bash(
+                    f'chroot_create_directory "{self.target_root}"'
+                    f" {bash_expr}\n"
+                )
+                self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(list(self.target_root.iterdir()), [])
+
+    def test_chroot_path_helpers_allow_spaces_dots_and_repeated_slashes(
+        self,
+    ) -> None:
+        res = self._run_bash(
+            f"""
+chroot_create_directory "{self.target_root}" \
+    "{self.target_root}//boot///loader/entries/dir with spaces"
+validate_chroot_path "{self.target_root}" \
+    "{self.target_root}//boot//loader/entries/linux-6.12.conf"
+validate_chroot_path "{self.target_root}" \
+    "{self.target_root}/boot/loader/entries/..not-dotdot.conf"
+"""
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        created = (
+            self.target_root
+            / "boot"
+            / "loader"
+            / "entries"
+            / "dir with spaces"
+        )
+        self.assertTrue(created.is_dir())
+
+    def test_build_install_rejects_symlink_and_non_regular_loader_entries(
+        self,
+    ) -> None:
+        build_install = (
+            REPO_ROOT / "bin" / "build-install.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn('if [[ -L "${entry_conf}" ]]; then', build_install)
+        self.assertIn('if [[ ! -f "${entry_conf}" ]]; then', build_install)
+        self.assertLess(
+            build_install.index('if [[ ! -f "${entry_conf}" ]]; then'),
+            build_install.index("sed --in-place 's| /boot/| /|g'"),
+        )
+
     def test_configure_portage_overlay_masks_rejects_symlinks(self) -> None:
         (self.target_root / "etc" / "portage" / "package.mask").mkdir(
             parents=True
