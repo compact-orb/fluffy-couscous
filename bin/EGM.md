@@ -44,7 +44,7 @@
   - Standalone script (does not source `lib/*.sh`; requires `git`, `gh`, `awk`, `sort`).
   - Required options: `--overlay <name>`, `--fork <owner/repo>`, `--upstream <owner/repo>`.
   - Optional options: `--branch <branch>` (default `master`), `--unmask-file <path>` (default `${REPO_ROOT}/portage/stage3/package.unmask/overlays`), `--fork-url <url>`, `--upstream-url <url>`, `--help`.
-  - Extracts `<cat>/<pkg>` matching `::<overlay>` from `--unmask-file` (`parse_sensitive_prefixes`, stripping operators/slots/USE flags and always adding `eclass` and `profiles` since shared eclasses/profiles affect unmasked packages). Diffs `fork/<branch>..upstream/<branch>`: pushes `fork/<branch>` with `--force-with-lease` when no allowlisted paths changed, or pushes `sync/upstream-<branch>` and creates/updates a GitHub PR (`gh pr create`/`gh pr edit`) listing up to 50 matched paths.
+  - Extracts `<cat>/<pkg>` matching `::<overlay>` from `--unmask-file` (`parse_sensitive_prefixes`, stripping operators/slots/USE flags and always adding `eclass`, `metadata`, and `profiles` since shared eclasses/metadata/profiles affect unmasked packages). Diffs `fork/<branch>..upstream/<branch>`: pushes `fork/<branch>` with `--force-with-lease` when no allowlisted paths changed, or pushes `sync/upstream-<branch>` and creates/updates a GitHub PR (`gh pr create`/`gh pr edit`) listing up to 50 matched paths.
 
 ## Invariants
 - All `bin/*.sh` scripts using `lib/common.sh` reject unknown options and unexpected positional arguments (`cli_parse`), validate package atoms via `validate_package_atoms`, and pass atoms safely via `printf -v ... '%q'` or positional args to `chroot_run`.

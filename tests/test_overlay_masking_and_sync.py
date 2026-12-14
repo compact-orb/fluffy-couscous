@@ -455,6 +455,58 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         self.assertEqual(calls[1][:2], ["pr", "create"])
         self.assertIn("profiles/package.mask", " ".join(calls[1]))
 
+    def test_metadata_layout_conf_and_md5_cache_open_then_update_pr(
+        self,
+    ) -> None:
+        sha1 = _commit_file(
+            self.work,
+            "metadata/layout.conf",
+            "masters = gentoo\nthin-manifests = true\n",
+            "update layout.conf",
+        )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+
+        self._run_sync("guru")
+
+        fork_head = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+        sync_head = _git(
+            self.fork_bare, "rev-parse", "refs/heads/sync/upstream-master"
+        )
+        self.assertEqual(fork_head, self.base_sha)
+        self.assertEqual(sync_head, sha1)
+
+        calls = self._gh_calls()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][:2], ["pr", "list"])
+        self.assertEqual(calls[1][:2], ["pr", "create"])
+        self.assertIn("metadata/layout.conf", " ".join(calls[1]))
+
+        sha2 = _commit_file(
+            self.work,
+            "metadata/md5-cache/dev-python/icoextract-0.1.5",
+            "DESCRIPTION=test\n",
+            "update md5-cache",
+        )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+
+        self._run_sync("guru")
+
+        fork_head = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+        sync_head = _git(
+            self.fork_bare, "rev-parse", "refs/heads/sync/upstream-master"
+        )
+        self.assertEqual(fork_head, self.base_sha)
+        self.assertEqual(sync_head, sha2)
+
+        calls = self._gh_calls()
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(calls[2][:2], ["pr", "list"])
+        self.assertEqual(calls[3][:3], ["pr", "edit", "42"])
+        self.assertIn(
+            "metadata/md5-cache/dev-python/icoextract-0.1.5",
+            " ".join(calls[3]),
+        )
+
 
 class SyncWorkflowParallelTests(unittest.TestCase):
     """Verify concurrent execution and failure propagation in sync.yml."""
