@@ -142,6 +142,34 @@ is_sensitive_path() {
     return 1
 }
 
+resolve_remote_sha() {
+    local remote_url="${1}"
+    local line
+    line="$(git ls-remote --heads "${remote_url}" "refs/heads/${BRANCH}")"
+    printf '%s\n' "${line%%[[:space:]]*}"
+}
+
+FORK_SHA="$(resolve_remote_sha "${FORK_URL}")"
+UPSTREAM_SHA="$(resolve_remote_sha "${UPSTREAM_URL}")"
+
+if [[ -z "${FORK_SHA}" ]]; then
+    printf 'Error: branch %s not found on %s.\n' \
+        "${BRANCH}" "${FORK_REPO}" >&2
+    exit 1
+fi
+
+if [[ -z "${UPSTREAM_SHA}" ]]; then
+    printf 'Error: branch %s not found on %s.\n' \
+        "${BRANCH}" "${UPSTREAM_REPO}" >&2
+    exit 1
+fi
+
+if [[ "${FORK_SHA}" == "${UPSTREAM_SHA}" ]]; then
+    printf '%s (%s) is already up to date at %s.\n' \
+        "${FORK_REPO}" "${BRANCH}" "${FORK_SHA}"
+    exit 0
+fi
+
 TMP_DIR="$(mktemp --directory)"
 cleanup() {
     rm --force --recursive "${TMP_DIR}"
@@ -156,7 +184,7 @@ git remote add upstream "${UPSTREAM_URL}"
 
 printf 'Fetching %s (%s) and %s (%s)...\n' \
     "${FORK_REPO}" "${BRANCH}" "${UPSTREAM_REPO}" "${BRANCH}"
-git fetch --no-tags --quiet fork "${BRANCH}"
+git fetch --filter=blob:none --no-tags --quiet fork "${BRANCH}"
 git fetch --no-tags --quiet upstream "${BRANCH}"
 
 FORK_SHA="$(git rev-parse "refs/remotes/fork/${BRANCH}")"
@@ -173,7 +201,7 @@ while IFS= read -r changed_path; do
     if [[ -n "${changed_path}" ]] && is_sensitive_path "${changed_path}"; then
         MATCHED_PATHS+=("${changed_path}")
     fi
-done < <(git diff --name-only "${FORK_SHA}" "${UPSTREAM_SHA}")
+done < <(git diff --name-only --no-renames "${FORK_SHA}" "${UPSTREAM_SHA}")
 
 if (( ${#MATCHED_PATHS[@]} == 0 )); then
     printf 'No allowlisted, eclass/, or profiles/ changes in %s; syncing.\n' \
