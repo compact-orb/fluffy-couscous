@@ -351,6 +351,60 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         self.assertIn('--use-compress-program="zstd"', text)
         self.assertNotIn("zstd --decompress", text)
 
+    def test_composite_action_preserves_host_packages_and_start_time(
+        self,
+    ) -> None:
+        text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        first_step = re.search(
+            r"^  steps:\n    - name: Record Job Start Time\n"
+            r"      shell: bash\n"
+            r"      run: \|\n"
+            r"        printf \"JOB_START_TIME=%s\\n\"",
+            text,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(first_step)
+
+        keep_match = re.search(
+            r"uses:\s*compact-orb/maximize-runner-storage@v4\n"
+            r"      with:\n"
+            r"        create-filesystem:\s*'false'\n"
+            r"        keep-packages:\s*\|\n"
+            r"((?:          [a-z0-9.+-]+\n)+)",
+            text,
+        )
+        self.assertIsNotNone(keep_match)
+        keep_pkgs = [
+            line.strip() for line in keep_match.group(1).splitlines()
+        ]
+
+        install_match = re.search(
+            r"name:\s*Install Host Dependencies\n"
+            r"(?:      #.*\n)*"
+            r"      uses:\s*eclipse-score/apt-install@[^\n]+\n"
+            r"      with:\n"
+            r"        packages:\s*\|\n"
+            r"((?:          [a-z0-9.+-]+\n)+)",
+            text,
+        )
+        self.assertIsNotNone(install_match)
+        install_pkgs = [
+            line.strip() for line in install_match.group(1).splitlines()
+        ]
+
+        self.assertEqual(keep_pkgs, install_pkgs)
+        for required_pkg in (
+            "btrfs-progs",
+            "curl",
+            "fuse3",
+            "gawk",
+            "git",
+            "gnupg",
+            "unzip",
+            "xz-utils",
+        ):
+            self.assertIn(required_pkg, keep_pkgs)
+
 
 class TestSparseImagePackaging(unittest.TestCase):
     def test_publish_resume_stage_uses_sparse_tar_not_raw_zstd(self) -> None:
