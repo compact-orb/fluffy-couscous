@@ -64,7 +64,7 @@ flowchart TD
 - **External interface contracts**:
   - **Repo signing**: `gentoo-mirror` (`stable`), `automatic-journey`, and `potential-memory` must carry GPG-signed `HEAD` commits matching `keys/` (non-verified overlays require explicit `no-verify` in `config/env`).
   - **OverlayFS binpkg uploads**: New/updated archives are uploaded before the `Packages` index (preventing broken client fetches), switching to `s3_rclone sync` when OverlayFS whiteouts or opaque directories exist.
-  - **Overlay sync PR gating**: `sync-overlay.sh` opens or updates a Pull Request instead of pushing `<branch>` whenever upstream changes touch `eclass/`, `profiles/`, or that overlay's entries in `portage/stage3/package.unmask/overlays`.
+  - **Overlay sync PR gating**: `sync-overlay.sh` opens or updates a Pull Request instead of pushing `<branch>` whenever upstream changes touch `eclass/`, `metadata/`, `profiles/`, or that overlay's entries in `portage/stage3/package.unmask/overlays`.
 
 ## Global Side Effects
 - Creates and cleans `build/` staging trees, ephemeral `/run/fluffy-*` GnuPG directories, loop devices, LUKS2 `/dev/mapper/root`, Btrfs/FAT32/OverlayFS/rclone FUSE mounts, and `/btrfs.img` + `/mnt/btrfs` resume images.
