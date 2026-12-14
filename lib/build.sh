@@ -1335,7 +1335,7 @@ chroot_run_criu() {
     real_target_root="$(realpath "${1}")"
     shift
 
-    prepare_criu_chroot_filesystem "${real_target_root}"
+    prepare_criu_chroot_filesystem "${real_target_root}" || return 1
 
     local criu_dir="${real_target_root}/.criu"
     local log_file="${real_target_root}/var/tmp/.fluffy-chroot.log"
@@ -1364,6 +1364,12 @@ chroot_run_criu() {
     local ns_init_pid=""
     local unshare_pid=""
 
+    validate_chroot_path "${real_target_root}" "${criu_dir}" || return 1
+    validate_chroot_path "${real_target_root}" \
+        "${real_target_root}/var/tmp" || return 1
+    validate_chroot_path "${real_target_root}" "${log_file}" || return 1
+    validate_chroot_path "${real_target_root}" "${cmd_file}" || return 1
+
     if [[ -d "${criu_dir}" ]]; then
         log_info "Restoring CRIU checkpoint for ${real_target_root}"
         rm --force "${exit_file}"
@@ -1372,6 +1378,7 @@ chroot_run_criu() {
             "${real_target_root}${PORTAGE_GPG_DIR}/S."* 2> /dev/null || true
 
         local pidfile="${criu_dir}/restore.pid"
+        validate_chroot_path "${real_target_root}" "${pidfile}" || return 1
         rm --force "${pidfile}"
         if ! criu restore \
             --cpu-cap="none" \
@@ -1399,9 +1406,9 @@ chroot_run_criu() {
         log_info "Restored CRIU process tree (PID ${ns_init_pid})"
     else
         rm --force "${exit_file}" "${log_file}"
-        create_empty_file "${log_file}"
+        chroot_create_empty_file "${real_target_root}" "${log_file}" || return 1
 
-        create_file "${cmd_file}" "#!/bin/bash
+        chroot_create_file "${real_target_root}" "${cmd_file}" "#!/bin/bash
 export TERM=\"dumb\"
 ${tunables_export}
 exec < /dev/null >> /var/tmp/.fluffy-chroot.log 2>&1
@@ -1413,8 +1420,7 @@ set +e
 )
 rc=\$?
 printf \"%s\n\" \"\${rc}\" > /var/tmp/.fluffy-chroot.exit
-exit \"\${rc}\""
-        chmod 0755 "${cmd_file}"
+exit \"\${rc}\"" "0755" || return 1
 
         local -a criu_env=(
             "HOME=/root"
@@ -1515,8 +1521,9 @@ exit \"\${rc}\""
                 wait "${tail_pid}" 2> /dev/null || true
             fi
 
+            validate_chroot_path "${real_target_root}" "${criu_dir}" || return 1
             force_remove "${criu_dir}"
-            create_directory "${criu_dir}"
+            chroot_create_directory "${real_target_root}" "${criu_dir}"
 
             if ! criu dump \
                 --file-locks \

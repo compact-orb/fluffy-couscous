@@ -51,22 +51,23 @@ prepare_chroot_environment \
     --portage-conf "install" \
     "${STAGE_DIR}" "${PROFILE}"
 
-create_directory "${STAGE_DIR}/boot/loader/entries"
-create_empty_file "${STAGE_DIR}/etc/machine-id"
+chroot_create_directory "${STAGE_DIR}" "${STAGE_DIR}/boot/loader/entries"
+chroot_create_empty_file "${STAGE_DIR}" "${STAGE_DIR}/etc/machine-id"
 
 # Configure dracut for live booting with dmsquash-live module to mount the
 # SquashFS root filesystem from CD/USB media.
-create_directory "${STAGE_DIR}/etc/dracut.conf.d"
-create_file "${STAGE_DIR}/etc/dracut.conf.d/install.conf" \
+chroot_create_directory "${STAGE_DIR}" "${STAGE_DIR}/etc/dracut.conf.d"
+chroot_create_file "${STAGE_DIR}" \
+    "${STAGE_DIR}/etc/dracut.conf.d/install.conf" \
     'hostonly="no"
 add_dracutmodules+=" dmsquash-live "'
 
 # Configure live kernel command line: specify CDLABEL to locate live media,
 # enable writable overlayfs, and security LSM order.
-create_directory "${STAGE_DIR}/etc/kernel"
+chroot_create_directory "${STAGE_DIR}" "${STAGE_DIR}/etc/kernel"
 cmdline="root=live:CDLABEL=${ISO_VOLID} rd.live.overlay.overlayfs=1"
 cmdline="${cmdline} lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality"
-create_file "${STAGE_DIR}/etc/kernel/cmdline" "${cmdline}"
+chroot_create_file "${STAGE_DIR}" "${STAGE_DIR}/etc/kernel/cmdline" "${cmdline}"
 
 # === Build Install ===
 
@@ -112,6 +113,7 @@ chroot_run "${STAGE_DIR}" '
 IFS=$'\n\t'
 
 # Point resolv.conf to systemd-resolved stub listener for DNS resolution.
+validate_chroot_path "${STAGE_DIR}" "${STAGE_DIR}/etc"
 force_remove "${STAGE_DIR}/etc/resolv.conf"
 create_symbolic_link "/run/systemd/resolve/stub-resolv.conf" \
     "${STAGE_DIR}/etc/resolv.conf"
@@ -135,23 +137,35 @@ shim_dir="${STAGE_DIR}/usr/share/shim"
 systemd_boot_efi=\
 "${STAGE_DIR}/usr/lib/systemd/boot/efi/systemd-boot${EFI_ARCH}.efi.signed"
 
-create_directory "${esp_boot_dir}"
+chroot_create_directory "${STAGE_DIR}" "${esp_boot_dir}"
 
-copy_file "${shim_dir}/BOOT${EFI_ARCH^^}.EFI" \
+validate_chroot_read_path "${STAGE_DIR}" "${shim_dir}/BOOT${EFI_ARCH^^}.EFI"
+chroot_install_file "${STAGE_DIR}" "${shim_dir}/BOOT${EFI_ARCH^^}.EFI" \
     "${esp_boot_dir}/BOOT${EFI_ARCH^^}.EFI"
 if [[ -f "${shim_dir}/mm${EFI_ARCH}.efi" ]]; then
-    copy_file "${shim_dir}/mm${EFI_ARCH}.efi" \
+    validate_chroot_read_path "${STAGE_DIR}" "${shim_dir}/mm${EFI_ARCH}.efi"
+    chroot_install_file "${STAGE_DIR}" "${shim_dir}/mm${EFI_ARCH}.efi" \
         "${esp_boot_dir}/mm${EFI_ARCH}.efi"
 fi
-copy_file "${systemd_boot_efi}" "${esp_boot_dir}/grub${EFI_ARCH}.efi"
+validate_chroot_read_path "${STAGE_DIR}" "${systemd_boot_efi}"
+chroot_install_file "${STAGE_DIR}" "${systemd_boot_efi}" \
+    "${esp_boot_dir}/grub${EFI_ARCH}.efi"
 unset esp_boot_dir shim_dir systemd_boot_efi
 
 # systemd-boot loader entry paths are relative to the ESP root, not /boot.
-sed --in-place 's| /boot/| /|g' "${STAGE_DIR}"/boot/loader/entries/*.conf
+validate_chroot_path "${STAGE_DIR}" "${STAGE_DIR}/boot/loader/entries"
+for entry_conf in "${STAGE_DIR}"/boot/loader/entries/*.conf; do
+    if [[ -e "${entry_conf}" || -L "${entry_conf}" ]]; then
+        validate_chroot_path "${STAGE_DIR}" "${entry_conf}"
+        sed --in-place 's| /boot/| /|g' "${entry_conf}"
+    fi
+done
+unset entry_conf
 
 install_secureboot_cert "${STAGE_DIR}"
 
 # Calculate required ESP FAT32 size with 3% headroom, enforcing 35MB minimum.
+chroot_validate_tree "${STAGE_DIR}" "${STAGE_DIR}/boot"
 esp_size_mb=$(du --summarize --block-size="1M" "${STAGE_DIR}/boot" | \
     awk '{
         size = int($1 * 1.03) + 2
@@ -172,24 +186,23 @@ force_remove "${ESP_MOUNT_DIR}"
 
 log_info "Bundling installer into image"
 readonly INSTALLER_TARGET_DIR="${STAGE_DIR}/opt/fluffy-couscous"
-create_directory "${INSTALLER_TARGET_DIR}"
+chroot_create_directory "${STAGE_DIR}" "${INSTALLER_TARGET_DIR}"
 for dir in "bin" "config" "lib" "keys" "portage"; do
     if [[ -d "${WORK_DIR}/${dir}" ]]; then
-        create_directory "${INSTALLER_TARGET_DIR}/${dir}"
+        chroot_create_directory "${STAGE_DIR}" "${INSTALLER_TARGET_DIR}/${dir}"
         recursive_copy "${WORK_DIR}/${dir}/." "${INSTALLER_TARGET_DIR}/${dir}"
     fi
 done
 
 # Create symlink so user can run install.sh directly from PATH
-create_directory "${STAGE_DIR}/usr/local/bin"
+chroot_create_directory "${STAGE_DIR}" "${STAGE_DIR}/usr/local/bin"
 create_symbolic_link "/opt/fluffy-couscous/bin/install.sh" \
     "${STAGE_DIR}/usr/local/bin/install.sh"
 
 # Write a stripped .env with only the read-only S3 secret. All non-secret
 # settings and public keys/certificates are bundled from config/ and keys/.
-create_file "${INSTALLER_TARGET_DIR}/.env" \
-    "S3_RO_SECRET_ACCESS_KEY=\"${S3_RO_SECRET_ACCESS_KEY:-}\""
-chmod 0600 "${INSTALLER_TARGET_DIR}/.env"
+chroot_create_file "${STAGE_DIR}" "${INSTALLER_TARGET_DIR}/.env" \
+    "S3_RO_SECRET_ACCESS_KEY=\"${S3_RO_SECRET_ACCESS_KEY:-}\"" "0600"
 
 # === Build SquashFS Image ===
 
