@@ -639,6 +639,174 @@ chroot_install_file() {
     fi
 }
 
+chroot_append_file() {
+    local target_root="${1}"
+    local file_path="${2}"
+    local content="${3}"
+    local mode="${4:-}"
+
+    validate_chroot_path "${target_root}" "${file_path}" || return 1
+    if [[ ! -f "${file_path}" || -L "${file_path}" ]]; then
+        log_error "Refusing to append to non-regular chroot file: ${file_path}"
+        return 1
+    fi
+    local parent_dir
+    parent_dir="$(dirname "${file_path}")"
+    if [[ ! -d "${parent_dir}" || -L "${parent_dir}" ]]; then
+        log_error "Invalid parent directory for chroot file: ${parent_dir}"
+        return 1
+    fi
+    if [[ -z "${mode}" ]]; then
+        mode="$(stat --format="%a" "${file_path}")" || return 1
+    fi
+
+    log_debug "Appending to file ${file_path}"
+    local tmp_file
+    tmp_file="$(mktemp --tmpdir="${parent_dir}" ".fluffy-tmp.XXXXXX")" || \
+        return 1
+    if ! cat -- "${file_path}" > "${tmp_file}" || \
+        ! printf "%s\n" "${content}" >> "${tmp_file}" || \
+        ! chmod "${mode}" "${tmp_file}" || \
+        ! mv --no-target-directory "${tmp_file}" "${file_path}"; then
+        rm --force "${tmp_file}"
+        return 1
+    fi
+}
+
+_resolve_chroot_parent_and_leaf() {
+    local target_root="${1:-}"
+    local target_path="${2:-}"
+    local -n out_parent="${3}"
+    local -n out_target="${4}"
+
+    if [[ -z "${target_root}" || ! -d "${target_root}" ]]; then
+        log_error "Invalid chroot target root: ${target_root:-<empty>}"
+        return 1
+    fi
+
+    local real_root
+    real_root="$(realpath --canonicalize-existing -- "${target_root}" \
+        2> /dev/null)" || {
+        log_error "Failed to resolve chroot target root: ${target_root}"
+        return 1
+    }
+    real_root="${real_root%/}"
+    if [[ -z "${real_root}" ]]; then
+        log_error "Refusing filesystem root '/' as chroot target root"
+        return 1
+    fi
+
+    local root_clean="${target_root%/}"
+    local path_clean="${target_path%/}"
+    local rel_path=""
+    if [[ "${path_clean}" == "${root_clean}/"* ]]; then
+        rel_path="${path_clean#"${root_clean}/"}"
+    elif [[ "${path_clean}" == "${real_root}/"* ]]; then
+        rel_path="${path_clean#"${real_root}/"}"
+    else
+        log_error "Path '${target_path}' is outside '${target_root}'"
+        return 1
+    fi
+
+    local -a raw_parts=()
+    local -a parts=()
+    IFS='/' read -r -a raw_parts <<< "${rel_path}"
+    local part
+    for part in "${raw_parts[@]}"; do
+        if [[ -z "${part}" ]]; then
+            continue
+        fi
+        if [[ "${part}" == "." || "${part}" == ".." ]]; then
+            log_error "Unsafe path component '${part}' in '${target_path}'"
+            return 1
+        fi
+        parts+=("${part}")
+    done
+
+    local count="${#parts[@]}"
+    if (( count == 0 )); then
+        log_error "Empty relative chroot path: ${target_path}"
+        return 1
+    fi
+
+    local _resolved_parent="${real_root}"
+    local idx
+    for (( idx = 0; idx < count - 1; idx++ )); do
+        _resolved_parent="${_resolved_parent}/${parts[idx]}"
+    done
+
+    if (( count > 1 )); then
+        validate_chroot_path "${target_root}" "${_resolved_parent}" || return 1
+    fi
+
+    out_parent="${_resolved_parent}"
+    out_target="${_resolved_parent}/${parts[count - 1]}"
+}
+
+chroot_remove() {
+    local target_root="${1}"
+    local target_path="${2}"
+
+    local parent_path="" target_clean=""
+    _resolve_chroot_parent_and_leaf "${target_root}" "${target_path}" \
+        parent_path target_clean || return 1
+
+    if [[ ! -e "${target_clean}" && ! -L "${target_clean}" ]]; then
+        return 0
+    fi
+
+    log_debug "Removing chroot path ${target_clean}"
+    if [[ -L "${target_clean}" ]]; then
+        rm --force -- "${target_clean}"
+        return "${?}"
+    fi
+
+    validate_chroot_path "${target_root}" "${target_clean}" || return 1
+    rm --force --recursive -- "${target_clean}"
+}
+
+chroot_managed_mount() {
+    local target_root="${1}"
+    local array_name="${2}"
+    shift 2
+
+    if (( $# < 2 )); then
+        log_error "chroot_managed_mount requires mount arguments"
+        return 1
+    fi
+
+    local mount_target="${*: -1}"
+    validate_chroot_path "${target_root}" "${mount_target}" || return 1
+    if [[ ! -d "${mount_target}" || -L "${mount_target}" ]]; then
+        log_error "Chroot mountpoint is not a directory: ${mount_target}"
+        return 1
+    fi
+
+    managed_mount "${array_name}" "${@}"
+}
+
+chroot_create_symlink() {
+    local target_root="${1}"
+    local link_target="${2}"
+    local link_path="${3}"
+
+    local parent_path="" target_clean=""
+    _resolve_chroot_parent_and_leaf "${target_root}" "${link_path}" \
+        parent_path target_clean || return 1
+
+    if [[ ! -d "${parent_path}" || -L "${parent_path}" ]]; then
+        log_error "Invalid parent directory for chroot symlink: ${parent_path}"
+        return 1
+    fi
+    if [[ -d "${target_clean}" && ! -L "${target_clean}" ]]; then
+        log_error \
+            "Refusing to overwrite directory with symlink: ${target_clean}"
+        return 1
+    fi
+
+    create_symbolic_link "${link_target}" "${target_clean}"
+}
+
 verify_file() {
     local sig_file="${1:-}"
     local file="${2:-}"
@@ -1594,16 +1762,27 @@ configure_ebuild_repositories() {
     download_ebuild_repositories
 
     local repos_conf_dir="${target_root}/etc/portage/repos.conf"
-    create_directory "${repos_conf_dir}"
+    if [[ -n "${target_root}" ]]; then
+        chroot_create_directory "${target_root}" "${repos_conf_dir}" || return 1
+    else
+        create_directory "${repos_conf_dir}"
+    fi
 
     for repo_entry in "${_repo_entries[@]}"; do
         local repo_name repo_url
         IFS=" " read -r repo_name repo_url _ <<< "${repo_entry}"
 
-        create_file "${repos_conf_dir}/${repo_name}.conf" "[${repo_name}]
+        local repo_conf="[${repo_name}]
 location = /var/db/repos/${repo_name}
 sync-type = git
 sync-uri = ${repo_url}"
+        if [[ -n "${target_root}" ]]; then
+            chroot_create_file "${target_root}" \
+                "${repos_conf_dir}/${repo_name}.conf" "${repo_conf}" \
+                || return 1
+        else
+            create_file "${repos_conf_dir}/${repo_name}.conf" "${repo_conf}"
+        fi
     done
 }
 
@@ -1616,7 +1795,11 @@ mount_repos() {
     load_ebuild_repositories
 
     local repos_dir="${target_root}/var/db/repos"
-    create_directory "${repos_dir}"
+    if [[ -n "${target_root}" ]]; then
+        chroot_create_directory "${target_root}" "${repos_dir}" || return 1
+    else
+        create_directory "${repos_dir}"
+    fi
 
     for repo_entry in "${_repo_entries[@]}"; do
         local repo_name
@@ -1625,11 +1808,19 @@ mount_repos() {
         local source_repo_dir="${LOCAL_REPOS_DIR}/${repo_name}"
         local target_repo_dir="${repos_dir}/${repo_name}"
 
-        create_directory "${target_repo_dir}"
-
-        log_debug "Mounting ${source_repo_dir} to ${target_repo_dir}"
-        managed_mount "_active_repo_mounts" --bind --options "ro" \
-            "${source_repo_dir}" "${target_repo_dir}"
+        if [[ -n "${target_root}" ]]; then
+            chroot_create_directory "${target_root}" "${target_repo_dir}" \
+                || return 1
+            log_debug "Mounting ${source_repo_dir} to ${target_repo_dir}"
+            chroot_managed_mount "${target_root}" "_active_repo_mounts" \
+                --bind --options "ro" \
+                "${source_repo_dir}" "${target_repo_dir}" || return 1
+        else
+            create_directory "${target_repo_dir}"
+            log_debug "Mounting ${source_repo_dir} to ${target_repo_dir}"
+            managed_mount "_active_repo_mounts" --bind --options "ro" \
+                "${source_repo_dir}" "${target_repo_dir}"
+        fi
     done
 }
 
@@ -1924,7 +2115,12 @@ remove_portage_configuration() {
     normalize_target_root "${1-}" target_root target_display
     log_info "Removing Portage configuration for ${target_display}"
 
-    find "${target_root}/etc/portage" -mindepth 1 -maxdepth 1 -exec rm --force \
+    local portage_conf_dir="${target_root}/etc/portage"
+    if [[ -n "${target_root}" ]]; then
+        validate_chroot_path "${target_root}" "${portage_conf_dir}" || return 1
+    fi
+
+    find "${portage_conf_dir}" -mindepth 1 -maxdepth 1 -exec rm --force \
         --recursive {} +
 }
 
@@ -1942,13 +2138,19 @@ configure_portage_profile() {
     log_info "Configuring Portage profile for ${target_display}"
 
     local portage_conf_dir="${target_root}/etc/portage"
-    create_directory "${portage_conf_dir}"
-
     local portage_conf_profile_dir="${portage_conf_dir}/make.profile"
     local relative_repo_profile_dir=\
 "../../var/db/repos/${repo}/profiles/${repo_profile}"
-    create_symbolic_link "${relative_repo_profile_dir}" \
-        "${portage_conf_profile_dir}"
+    if [[ -n "${target_root}" ]]; then
+        chroot_create_directory "${target_root}" "${portage_conf_dir}" \
+            || return 1
+        chroot_create_symlink "${target_root}" "${relative_repo_profile_dir}" \
+            "${portage_conf_profile_dir}" || return 1
+    else
+        create_directory "${portage_conf_dir}"
+        create_symbolic_link "${relative_repo_profile_dir}" \
+            "${portage_conf_profile_dir}"
+    fi
 }
 
 configure_portage_overlay_masks() {
@@ -1957,14 +2159,27 @@ configure_portage_overlay_masks() {
     log_info "Configuring Portage overlay masks for ${target_display}"
 
     local portage_conf_dir="${target_root}/etc/portage"
-    create_directory "${portage_conf_dir}/package.mask"
-    create_directory "${portage_conf_dir}/package.unmask"
-    cp --dereference --force \
-        "${WORK_DIR}/portage/stage3/package.mask/overlays" \
-        "${portage_conf_dir}/package.mask/overlays"
-    cp --dereference --force \
-        "${WORK_DIR}/portage/stage3/package.unmask/overlays" \
-        "${portage_conf_dir}/package.unmask/overlays"
+    if [[ -n "${target_root}" ]]; then
+        chroot_create_directory "${target_root}" \
+            "${portage_conf_dir}/package.mask" || return 1
+        chroot_create_directory "${target_root}" \
+            "${portage_conf_dir}/package.unmask" || return 1
+        chroot_install_file "${target_root}" \
+            "${WORK_DIR}/portage/stage3/package.mask/overlays" \
+            "${portage_conf_dir}/package.mask/overlays" || return 1
+        chroot_install_file "${target_root}" \
+            "${WORK_DIR}/portage/stage3/package.unmask/overlays" \
+            "${portage_conf_dir}/package.unmask/overlays" || return 1
+    else
+        create_directory "${portage_conf_dir}/package.mask"
+        create_directory "${portage_conf_dir}/package.unmask"
+        cp --dereference --force \
+            "${WORK_DIR}/portage/stage3/package.mask/overlays" \
+            "${portage_conf_dir}/package.mask/overlays"
+        cp --dereference --force \
+            "${WORK_DIR}/portage/stage3/package.unmask/overlays" \
+            "${portage_conf_dir}/package.unmask/overlays"
+    fi
 }
 
 configure_portage() {
@@ -1974,20 +2189,53 @@ configure_portage() {
     local portage_conf_name="${3}"
     log_info "Applying Portage configuration for ${target_display}"
 
-    configure_portage_profile "${target_root}" "${profile}"
+    configure_portage_profile "${target_root}" "${profile}" || return 1
 
     local portage_conf_dir="${target_root}/etc/portage"
-    cp --dereference --recursive --remove-destination \
-        "${WORK_DIR}/portage/${portage_conf_name}/." "${portage_conf_dir}"
+    local src_conf_dir="${WORK_DIR}/portage/${portage_conf_name}"
+    if [[ -n "${target_root}" ]]; then
+        chroot_create_directory "${target_root}" "${portage_conf_dir}" \
+            || return 1
+        local rel_path
+        while IFS= read -r -d '' rel_path; do
+            rel_path="${rel_path#./}"
+            chroot_create_directory "${target_root}" \
+                "${portage_conf_dir}/${rel_path}" || return 1
+        done < <(cd "${src_conf_dir}" && \
+            find -L . -mindepth 1 -type d -print0)
+        while IFS= read -r -d '' rel_path; do
+            rel_path="${rel_path#./}"
+            chroot_install_file "${target_root}" \
+                "${src_conf_dir}/${rel_path}" \
+                "${portage_conf_dir}/${rel_path}" || return 1
+        done < <(cd "${src_conf_dir}" && \
+            find -L . -mindepth 1 -type f -print0)
+    else
+        cp --dereference --recursive --remove-destination \
+            "${src_conf_dir}/." "${portage_conf_dir}"
+    fi
 
-    configure_ebuild_repositories "${target_root}"
+    configure_ebuild_repositories "${target_root}" || return 1
 
-    create_nocow_directory "${target_root}/var/cache/distfiles"
-    chown 250:250 "${target_root}/var/cache/distfiles"
-    chmod 0775 "${target_root}/var/cache/distfiles"
-    create_directory "${target_root}/var/tmp/portage"
-    chown 250:250 "${target_root}/var/tmp/portage"
-    chmod 0775 "${target_root}/var/tmp/portage"
+    if [[ -n "${target_root}" ]]; then
+        chroot_create_nocow_directory "${target_root}" \
+            "${target_root}/var/cache/distfiles" || return 1
+        chown 250:250 "${target_root}/var/cache/distfiles"
+        chroot_chmod "${target_root}" 0775 \
+            "${target_root}/var/cache/distfiles" || return 1
+        chroot_create_directory "${target_root}" \
+            "${target_root}/var/tmp/portage" || return 1
+        chown 250:250 "${target_root}/var/tmp/portage"
+        chroot_chmod "${target_root}" 0775 \
+            "${target_root}/var/tmp/portage" || return 1
+    else
+        create_nocow_directory "${target_root}/var/cache/distfiles"
+        chown 250:250 "${target_root}/var/cache/distfiles"
+        chmod 0775 "${target_root}/var/cache/distfiles"
+        create_directory "${target_root}/var/tmp/portage"
+        chown 250:250 "${target_root}/var/tmp/portage"
+        chmod 0775 "${target_root}/var/tmp/portage"
+    fi
 
     if [[ -z "${target_root}" ]]; then
         if command -v getuto > /dev/null 2>&1; then
@@ -2005,8 +2253,14 @@ configure_portage() {
             "Refusing symlink for Portage GnuPG dir: ${portage_gnupg_dir}"
         return 1
     fi
-    create_directory "${portage_gnupg_dir}"
-    chmod 0755 -- "${portage_gnupg_dir}"
+    if [[ -n "${target_root}" ]]; then
+        chroot_create_directory "${target_root}" "${portage_gnupg_dir}" \
+            || return 1
+        chroot_chmod "${target_root}" 0755 "${portage_gnupg_dir}" || return 1
+    else
+        create_directory "${portage_gnupg_dir}"
+        chmod 0755 -- "${portage_gnupg_dir}"
+    fi
 
     local tmp_gnupg=""
     _create_empty_isolated_gnupghome "fluffy-portage-gnupg" tmp_gnupg
@@ -2017,6 +2271,11 @@ configure_portage() {
         if [[ -L "${src_file}" ]]; then
             cleanup_isolated_gnupghome "${tmp_gnupg}"
             log_error "Refusing symlink in Portage GnuPG dir: ${src_file}"
+            return 1
+        fi
+        if [[ -n "${target_root}" ]] && \
+            ! validate_chroot_path "${target_root}" "${src_file}"; then
+            cleanup_isolated_gnupghome "${tmp_gnupg}"
             return 1
         fi
         if [[ -f "${src_file}" ]]; then
@@ -2056,17 +2315,33 @@ configure_portage() {
             log_error "Refusing symlink in Portage GnuPG dir: ${dst_file}"
             return 1
         fi
-        rm --force -- "${dst_file}"
-        cp -- "${tmp_gnupg}/${keyring_file}" "${dst_file}"
-        chmod 0644 -- "${dst_file}"
+        if [[ -n "${target_root}" ]]; then
+            if ! chroot_install_file "${target_root}" \
+                "${tmp_gnupg}/${keyring_file}" "${dst_file}" "0644"; then
+                cleanup_isolated_gnupghome "${tmp_gnupg}"
+                return 1
+            fi
+        else
+            rm --force -- "${dst_file}"
+            cp -- "${tmp_gnupg}/${keyring_file}" "${dst_file}"
+            chmod 0644 -- "${dst_file}"
+        fi
     done
 
     cleanup_isolated_gnupghome "${tmp_gnupg}"
 
     # Mask check-chroot plugin to allow kernel-install in chroot
-    create_directory "${target_root}/etc/kernel/install.d"
-    create_symbolic_link "/dev/null" \
-        "${target_root}/etc/kernel/install.d/05-check-chroot.install"
+    if [[ -n "${target_root}" ]]; then
+        chroot_create_directory "${target_root}" \
+            "${target_root}/etc/kernel/install.d" || return 1
+        chroot_create_symlink "${target_root}" "/dev/null" \
+            "${target_root}/etc/kernel/install.d/05-check-chroot.install" \
+            || return 1
+    else
+        create_directory "${target_root}/etc/kernel/install.d"
+        create_symbolic_link "/dev/null" \
+            "${target_root}/etc/kernel/install.d/05-check-chroot.install"
+    fi
 }
 
 _binpkg_repo_entries=()
@@ -2101,7 +2376,11 @@ configure_portage_binary_packages() {
     load_binpkg_repositories
 
     local repo_dir="${target_root}/etc/portage/binrepos.conf"
-    create_directory "${repo_dir}"
+    if [[ -n "${target_root}" ]]; then
+        chroot_create_directory "${target_root}" "${repo_dir}" || return 1
+    else
+        create_directory "${repo_dir}"
+    fi
 
     local repo_entry
     for repo_entry in "${_binpkg_repo_entries[@]}"; do
@@ -2109,8 +2388,14 @@ configure_portage_binary_packages() {
         IFS=" " read -r repo_name repo_url <<< "${repo_entry}"
 
         local binpkg_repo_conf_file="${repo_dir}/${repo_name}.conf"
-        create_file "${binpkg_repo_conf_file}" "[${repo_name}]
+        local binpkg_repo_conf="[${repo_name}]
 sync-uri = ${repo_url}/${repo_profile}"
+        if [[ -n "${target_root}" ]]; then
+            chroot_create_file "${target_root}" "${binpkg_repo_conf_file}" \
+                "${binpkg_repo_conf}" || return 1
+        else
+            create_file "${binpkg_repo_conf_file}" "${binpkg_repo_conf}"
+        fi
     done
 }
 
@@ -2406,7 +2691,10 @@ run_verified_ansible() {
     fi
 
     local target_var_tmp="${target_root}/var/tmp"
-    create_directory "${target_var_tmp}"
+    if ! chroot_create_directory "${target_root}" "${target_var_tmp}"; then
+        cleanup_ansible_temp_dirs
+        return 1
+    fi
 
     local chroot_mount_dir chroot_pull_dir
     chroot_mount_dir="$(mktemp --directory --tmpdir="${target_var_tmp}" \
@@ -2420,8 +2708,8 @@ run_verified_ansible() {
 
     local exit_code=0
     local unmount_rc=0
-    if managed_mount "_active_ansible_mounts" --bind --options "ro" \
-        "${host_repo_dir}" "${chroot_mount_dir}"; then
+    if chroot_managed_mount "${target_root}" "_active_ansible_mounts" \
+        --bind --options "ro" "${host_repo_dir}" "${chroot_mount_dir}"; then
         chroot_run "${target_root}" \
             "ansible-pull --directory='${chroot_pull_rel}' --purge --url='file://${chroot_mount_rel}'" \
             || exit_code="${?}"
@@ -2434,10 +2722,10 @@ run_verified_ansible() {
     fi
 
     if (( unmount_rc == 0 )); then
-        force_remove "${chroot_mount_dir}"
+        chroot_remove "${target_root}" "${chroot_mount_dir}"
     fi
-    force_remove "${chroot_pull_dir}"
-    force_remove "${target_root}/root/.ansible"
+    chroot_remove "${target_root}" "${chroot_pull_dir}"
+    chroot_remove "${target_root}" "${target_root}/root/.ansible"
     force_remove "${host_repo_dir}"
     _active_ansible_tmp_dirs=()
 
@@ -2655,8 +2943,11 @@ _persist_ebuild_repository() {
     local source_repos_dir="${2}"
     local target_repos_dir="${3}"
     local transfer_mode="${4}"
+    local target_root="${5:-}"
     local source_repo_dir="${source_repos_dir}/${repo_name}"
     local target_repo_dir="${target_repos_dir}/${repo_name}"
+
+    validate_chroot_path "${target_root}" "${target_repo_dir}" || return 1
 
     case "${transfer_mode}" in
         move)
@@ -2666,14 +2957,16 @@ _persist_ebuild_repository() {
             ;;
         copy-reflink)
             log_info "Copying ${repo_name} repository to target"
-            create_directory "${target_repo_dir}"
+            chroot_create_directory "${target_root}" "${target_repo_dir}" \
+                || return 1
             cp --archive --reflink=auto "${source_repo_dir}/." \
                 "${target_repo_dir}"
             chown --recursive 250:250 "${target_repo_dir}"
             ;;
         copy-tar)
             log_info "Streaming ${repo_name} repository to target"
-            create_directory "${target_repo_dir}"
+            chroot_create_directory "${target_root}" "${target_repo_dir}" \
+                || return 1
             tar --create \
                 --directory="${source_repo_dir}" \
                 --file=- \
@@ -2753,7 +3046,7 @@ persist_ebuild_repositories() {
 
         (
             _persist_ebuild_repository "${repo_name}" "${source_repos_dir}" \
-                "${target_repos_dir}" "${transfer_mode}"
+                "${target_repos_dir}" "${transfer_mode}" "${target_root}"
         ) &
         worker_pids+=("${!}")
         worker_repos+=("${repo_name}")

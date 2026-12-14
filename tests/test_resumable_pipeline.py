@@ -601,6 +601,7 @@ _record() {{
 check_root() {{ :; }}
 check_required_commands() {{ :; }}
 copy_file() {{ :; }}
+chroot_install_file() {{ :; }}
 prepare_chroot_environment() {{
     local target_dir="${{!#}}"
     mkdir --parents "${{BUILD_DIR}}/seed/tmp/stage/var/cache/edb"
