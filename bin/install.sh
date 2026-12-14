@@ -300,8 +300,10 @@ mount_repos "${INSTALL_MOUNT_DIR}"
 
 configure_portage_binary_packages "${INSTALL_MOUNT_DIR}" "${PROFILE}"
 
-create_directory "${INSTALL_MOUNT_DIR}/etc/kernel"
-create_file "${INSTALL_MOUNT_DIR}/etc/kernel/cmdline" \
+chroot_create_directory "${INSTALL_MOUNT_DIR}" \
+    "${INSTALL_MOUNT_DIR}/etc/kernel"
+chroot_create_file "${INSTALL_MOUNT_DIR}" \
+    "${INSTALL_MOUNT_DIR}/etc/kernel/cmdline" \
     "rw lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality quiet splash rd.systemd.show_status=false vt.global_cursor_default=0"
 
 install_packages=(

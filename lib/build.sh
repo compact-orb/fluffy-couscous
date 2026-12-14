@@ -1145,40 +1145,49 @@ has_enough_timeout() {
 prepare_criu_chroot_filesystem() {
     local target_root="${1}"
 
-    create_directory "${target_root}/etc"
+    chroot_create_directory "${target_root}" "${target_root}/etc" || return 1
     if [[ ! -L "${target_root}/etc/resolv.conf" ]]; then
-        cp --dereference --force "/etc/resolv.conf" \
-            "${target_root}/etc/resolv.conf"
+        chroot_install_file "${target_root}" "/etc/resolv.conf" \
+            "${target_root}/etc/resolv.conf" || return 1
     fi
 
-    create_directory "${target_root}/proc"
-    create_directory "${target_root}/sys"
-    create_directory "${target_root}/run"
-    create_directory "${target_root}/run/lock"
-    chmod 1777 "${target_root}/run/lock"
-    create_directory "${target_root}/dev"
-    create_directory "${target_root}/dev/pts"
-    create_directory "${target_root}/dev/shm"
-    chmod 1777 "${target_root}/dev/shm"
-    create_directory "${target_root}/var/cache/binpkgs"
-    create_nocow_directory "${target_root}/var/cache/distfiles"
-    create_directory "${target_root}/var/tmp"
-    create_directory "${target_root}/.oldroot"
+    chroot_create_directory "${target_root}" "${target_root}/proc" || return 1
+    chroot_create_directory "${target_root}" "${target_root}/sys" || return 1
+    chroot_create_directory "${target_root}" "${target_root}/run" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/run/lock" || return 1
+    chroot_chmod "${target_root}" 1777 "${target_root}/run/lock" || return 1
+    chroot_create_directory "${target_root}" "${target_root}/dev" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/dev/pts" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/dev/shm" || return 1
+    chroot_chmod "${target_root}" 1777 "${target_root}/dev/shm" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/var/cache/binpkgs" || return 1
+    chroot_create_nocow_directory "${target_root}" \
+        "${target_root}/var/cache/distfiles" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/var/tmp" || return 1
+    chroot_create_directory "${target_root}" \
+        "${target_root}/.oldroot" || return 1
 
-    [[ -c "${target_root}/dev/null" ]] || \
-        mknod --mode="0666" "${target_root}/dev/null" c 1 3
-    [[ -c "${target_root}/dev/zero" ]] || \
-        mknod --mode="0666" "${target_root}/dev/zero" c 1 5
-    [[ -c "${target_root}/dev/full" ]] || \
-        mknod --mode="0666" "${target_root}/dev/full" c 1 7
-    [[ -c "${target_root}/dev/random" ]] || \
-        mknod --mode="0666" "${target_root}/dev/random" c 1 8
-    [[ -c "${target_root}/dev/urandom" ]] || \
-        mknod --mode="0666" "${target_root}/dev/urandom" c 1 9
-    [[ -c "${target_root}/dev/tty" ]] || \
-        mknod --mode="0666" "${target_root}/dev/tty" c 5 0
-    [[ -c "${target_root}/dev/console" ]] || \
-        mknod --mode="0600" "${target_root}/dev/console" c 5 1
+    local dev_spec dev_name dev_mode dev_major dev_minor dev_node
+    for dev_spec in \
+        "null 0666 1 3" \
+        "zero 0666 1 5" \
+        "full 0666 1 7" \
+        "random 0666 1 8" \
+        "urandom 0666 1 9" \
+        "tty 0666 5 0" \
+        "console 0600 5 1"; do
+        IFS=" " read -r dev_name dev_mode dev_major dev_minor <<< "${dev_spec}"
+        dev_node="${target_root}/dev/${dev_name}"
+        validate_chroot_path "${target_root}" "${dev_node}" || return 1
+        [[ -c "${dev_node}" ]] || \
+            mknod --mode="${dev_mode}" "${dev_node}" c \
+                "${dev_major}" "${dev_minor}" || return 1
+    done
 
     create_symbolic_link "pts/ptmx" "${target_root}/dev/ptmx"
     create_symbolic_link "/proc/self/fd" "${target_root}/dev/fd"
@@ -1300,7 +1309,7 @@ chroot_run_criu() {
     real_target_root="$(realpath "${1}")"
     shift
 
-    prepare_criu_chroot_filesystem "${real_target_root}"
+    prepare_criu_chroot_filesystem "${real_target_root}" || return 1
 
     local criu_dir="${real_target_root}/.criu"
     local log_file="${real_target_root}/var/tmp/.fluffy-chroot.log"
@@ -1329,6 +1338,13 @@ chroot_run_criu() {
     local ns_init_pid=""
     local unshare_pid=""
 
+    validate_chroot_path "${real_target_root}" "${criu_dir}" || return 1
+    validate_chroot_path "${real_target_root}" \
+        "${real_target_root}/var/tmp" || return 1
+    validate_chroot_path "${real_target_root}" "${exit_file}" || return 1
+    validate_chroot_path "${real_target_root}" "${log_file}" || return 1
+    validate_chroot_path "${real_target_root}" "${cmd_file}" || return 1
+
     if [[ -d "${criu_dir}" ]]; then
         log_info "Restoring CRIU checkpoint for ${real_target_root}"
         rm --force "${exit_file}"
@@ -1337,6 +1353,7 @@ chroot_run_criu() {
             "${real_target_root}${PORTAGE_GPG_DIR}/S."* 2> /dev/null || true
 
         local pidfile="${criu_dir}/restore.pid"
+        validate_chroot_path "${real_target_root}" "${pidfile}" || return 1
         rm --force "${pidfile}"
         if ! criu restore \
             --cpu-cap="none" \
@@ -1364,9 +1381,9 @@ chroot_run_criu() {
         log_info "Restored CRIU process tree (PID ${ns_init_pid})"
     else
         rm --force "${exit_file}" "${log_file}"
-        create_empty_file "${log_file}"
+        chroot_create_empty_file "${real_target_root}" "${log_file}" || return 1
 
-        create_file "${cmd_file}" "#!/bin/bash
+        chroot_create_file "${real_target_root}" "${cmd_file}" "#!/bin/bash
 export TERM=\"dumb\"
 ${tunables_export}
 exec < /dev/null >> /var/tmp/.fluffy-chroot.log 2>&1
@@ -1378,8 +1395,7 @@ set +e
 )
 rc=\$?
 printf \"%s\n\" \"\${rc}\" > /var/tmp/.fluffy-chroot.exit
-exit \"\${rc}\""
-        chmod 0755 "${cmd_file}"
+exit \"\${rc}\"" "0755" || return 1
 
         local -a criu_env=(
             "HOME=/root"
@@ -1480,8 +1496,9 @@ exit \"\${rc}\""
                 wait "${tail_pid}" 2> /dev/null || true
             fi
 
+            validate_chroot_path "${real_target_root}" "${criu_dir}" || return 1
             force_remove "${criu_dir}"
-            create_directory "${criu_dir}"
+            chroot_create_directory "${real_target_root}" "${criu_dir}"
 
             if ! criu dump \
                 --file-locks \

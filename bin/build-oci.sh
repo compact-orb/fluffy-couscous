@@ -115,8 +115,8 @@ case "${TARGET_ARCH}" in
         ;;
 esac
 
-create_directory "${TARGET_ROOT}/etc/kernel"
-create_file "${TARGET_ROOT}/etc/kernel/cmdline" \
+chroot_create_directory "${TARGET_ROOT}" "${TARGET_ROOT}/etc/kernel"
+chroot_create_file "${TARGET_ROOT}" "${TARGET_ROOT}/etc/kernel/cmdline" \
     "rw console=tty0 console=${serial_console} lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality"
 
 install_packages=(
@@ -185,7 +185,7 @@ unset IMAGE_SSH_PUBLIC_KEY
 
 # Remove machine-specific files so the image can be reused.
 log_info "Removing machine-specific identifiers from image"
-create_empty_file "${TARGET_ROOT}/etc/machine-id"
+chroot_create_empty_file "${TARGET_ROOT}" "${TARGET_ROOT}/etc/machine-id"
 force_remove "${TARGET_ROOT}/var/lib/dbus/machine-id"
 force_remove "${TARGET_ROOT}/etc/hostname"
 force_remove "${TARGET_ROOT}/root/.ansible"
