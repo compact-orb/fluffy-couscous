@@ -20,13 +20,31 @@ PROFILE="automatic-journey:amd64/x86-64-v3/gnome"
 EXPECTED_REMOTE=":s3:${S3_BUCKET_NAME}/binpkgs/amd64/x86-64-v3/gnome"
 
 CALL_LOG="${TMP_DIR}/rclone_calls.log"
+MANIFEST_DIR="${TMP_DIR}/manifests"
+mkdir --parents "${MANIFEST_DIR}"
+CALL_COUNT=0
+LAST_MANIFEST_PATH=""
 s3_rclone() {
     local IFS=' '
+    CALL_COUNT=$(( CALL_COUNT + 1 ))
     printf '%s\n' "$*" >> "${CALL_LOG}"
+    local prev="" arg
+    for arg in "$@"; do
+        if [[ "${prev}" == "--files-from-raw" ]]; then
+            LAST_MANIFEST_PATH="${arg}"
+            if [[ -f "${arg}" ]]; then
+                cp "${arg}" "${MANIFEST_DIR}/call_${CALL_COUNT}.txt"
+            fi
+        fi
+        prev="${arg}"
+    done
 }
 
 reset_log() {
     : > "${CALL_LOG}"
+    CALL_COUNT=0
+    LAST_MANIFEST_PATH=""
+    rm --force "${MANIFEST_DIR}"/call_*.txt
 }
 
 assert_eq() {
@@ -111,27 +129,24 @@ assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
     "copy --no-traverse ${UPPER_PKGS}/Packages ${EXPECTED_REMOTE}" \
     "Packages-only upperdir must copy Packages directly"
 
-# 6. Whiteout upperdir (0,0 char device) -> fallback to sync on merged mount
-UPPER_WHITEOUT="${TMP_DIR}/upper_whiteout"
-mkdir --parents "${UPPER_WHITEOUT}/app-misc"
-printf 'PACKAGES\n' > "${UPPER_WHITEOUT}/Packages"
-WHITEOUT_PATH="${UPPER_WHITEOUT}/app-misc/old-1.0-1.gpkg.tar"
+# Whiteout helper: uses real mknod when CAP_MKNOD is available, otherwise
+# simulates (0,0) char devices via a PYTHONPATH sitecustomize.py wrapper.
+MOCK_PY="${TMP_DIR}/mock_whiteout_py"
 whiteout_pypath=""
-if mknod "${WHITEOUT_PATH}" c 0 0 2> /dev/null || \
-    sudo -n mknod "${WHITEOUT_PATH}" c 0 0 2> /dev/null; then
-    :
-else
-    # Containers without CAP_MKNOD cannot create char devices; simulate a
-    # 0,0 char device via os.lstat for the designated whiteout path so the
-    # real _inspect_binpkg_upperdir logic runs end-to-end.
-    printf '' > "${WHITEOUT_PATH}"
-    MOCK_PY="${TMP_DIR}/mock_whiteout_py"
+ensure_whiteout_mock() {
+    if [[ -n "${whiteout_pypath}" ]]; then
+        return 0
+    fi
     mkdir --parents "${MOCK_PY}"
     cat > "${MOCK_PY}/sitecustomize.py" <<'PYEOF'
 import os
 import stat
 
-_target = os.environ.get("TEST_WHITEOUT_PATH", "")
+_targets = {
+    os.path.normpath(p)
+    for p in os.environ.get("TEST_WHITEOUT_PATH", "").split(":")
+    if p
+}
 _orig_lstat = os.lstat
 
 
@@ -144,7 +159,7 @@ class _WhiteoutStat:
 
 def _patched_lstat(path, *args, **kwargs):
     st = _orig_lstat(path, *args, **kwargs)
-    if _target and os.path.normpath(path) == os.path.normpath(_target):
+    if os.path.normpath(path) in _targets:
         return _WhiteoutStat(st)
     return st
 
@@ -152,23 +167,155 @@ def _patched_lstat(path, *args, **kwargs):
 os.lstat = _patched_lstat
 PYEOF
     whiteout_pypath="${MOCK_PY}"
-fi
+}
+
+make_whiteout() {
+    local target="${1}"
+    if mknod "${target}" c 0 0 2> /dev/null || \
+        sudo -n mknod "${target}" c 0 0 2> /dev/null; then
+        return 0
+    fi
+    printf '' > "${target}"
+    ensure_whiteout_mock
+}
+
+run_with_whiteouts() {
+    local whiteout_paths="${1}"
+    shift
+    if [[ -n "${whiteout_pypath}" ]]; then
+        PYTHONPATH="${whiteout_pypath}" \
+            TEST_WHITEOUT_PATH="${whiteout_paths}" \
+            upload_mounted_binary_packages "$@"
+    else
+        upload_mounted_binary_packages "$@"
+    fi
+}
+
+# 6. File whiteout + Packages -> copy Packages then targeted delete, never sync
+UPPER_WHITEOUT="${TMP_DIR}/upper_whiteout"
+mkdir --parents "${UPPER_WHITEOUT}/app-misc"
+printf 'PACKAGES\n' > "${UPPER_WHITEOUT}/Packages"
+WHITEOUT_PATH="${UPPER_WHITEOUT}/app-misc/old-1.0-1.gpkg.tar"
+make_whiteout "${WHITEOUT_PATH}"
 reset_log
-if [[ -n "${whiteout_pypath}" ]]; then
-    PYTHONPATH="${whiteout_pypath}" TEST_WHITEOUT_PATH="${WHITEOUT_PATH}" \
-        upload_mounted_binary_packages "${TARGET_ROOT}" "${PROFILE}" \
-        "${UPPER_WHITEOUT}"
-else
-    upload_mounted_binary_packages "${TARGET_ROOT}" "${PROFILE}" \
-        "${UPPER_WHITEOUT}"
+run_with_whiteouts "${WHITEOUT_PATH}" \
+    "${TARGET_ROOT}" "${PROFILE}" "${UPPER_WHITEOUT}"
+assert_no_sync "file whiteout + Packages"
+assert_eq "$(wc --lines < "${CALL_LOG}")" "2" \
+    "file whiteout + Packages must make 2 calls"
+assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
+    "copy --no-traverse ${UPPER_WHITEOUT}/Packages ${EXPECTED_REMOTE}" \
+    "first call must upload Packages index"
+call2="$(sed --quiet '2p' "${CALL_LOG}")"
+if [[ "${call2}" != \
+    "delete --files-from-raw "*" --no-traverse ${EXPECTED_REMOTE}" ]]; then
+    printf 'FAIL: second call must run targeted delete\n  actual: %s\n' \
+        "${call2}" >&2
+    exit 1
 fi
+assert_eq "$(cat "${MANIFEST_DIR}/call_2.txt")" \
+    "app-misc/old-1.0-1.gpkg.tar" \
+    "delete manifest must contain whiteout relative path"
+if [[ -e "${LAST_MANIFEST_PATH}" ]]; then
+    printf 'FAIL: temp manifest not removed: %s\n' \
+        "${LAST_MANIFEST_PATH}" >&2
+    exit 1
+fi
+
+# 7. Whiteouts with new archives + Packages -> copy archives, copy Packages,
+#    then delete whiteouts, never sync
+UPPER_MIXED="${TMP_DIR}/upper_mixed"
+mkdir --parents "${UPPER_MIXED}/app-misc" "${UPPER_MIXED}/sys-libs"
+printf 'newpkg\n' > "${UPPER_MIXED}/sys-libs/new-2.0-1.gpkg.tar"
+printf 'PACKAGES\n' > "${UPPER_MIXED}/Packages"
+MIXED_WHITEOUT="${UPPER_MIXED}/app-misc/old-1.0-1.gpkg.tar"
+make_whiteout "${MIXED_WHITEOUT}"
+reset_log
+run_with_whiteouts "${MIXED_WHITEOUT}" \
+    "${TARGET_ROOT}" "${PROFILE}" "${UPPER_MIXED}"
+assert_no_sync "whiteouts with new archives + Packages"
+assert_eq "$(wc --lines < "${CALL_LOG}")" "3" \
+    "whiteout + new archives + Packages must make 3 calls"
+call1="$(sed --quiet '1p' "${CALL_LOG}")"
+copy_suffix="--no-traverse ${UPPER_MIXED} ${EXPECTED_REMOTE}"
+if [[ "${call1}" != "copy --files-from-raw "*" ${copy_suffix}" ]]; then
+    printf 'FAIL: first call must copy upload manifest\n  actual: %s\n' \
+        "${call1}" >&2
+    exit 1
+fi
+assert_eq "$(cat "${MANIFEST_DIR}/call_1.txt")" \
+    "sys-libs/new-2.0-1.gpkg.tar" \
+    "upload manifest must contain only new archive"
+assert_eq "$(sed --quiet '2p' "${CALL_LOG}")" \
+    "copy --no-traverse ${UPPER_MIXED}/Packages ${EXPECTED_REMOTE}" \
+    "second call must upload Packages index"
+call3="$(sed --quiet '3p' "${CALL_LOG}")"
+if [[ "${call3}" != \
+    "delete --files-from-raw "*" --no-traverse ${EXPECTED_REMOTE}" ]]; then
+    printf 'FAIL: third call must run targeted delete\n  actual: %s\n' \
+        "${call3}" >&2
+    exit 1
+fi
+assert_eq "$(cat "${MANIFEST_DIR}/call_3.txt")" \
+    "app-misc/old-1.0-1.gpkg.tar" \
+    "delete manifest must contain whiteout relative path"
+
+# 8. Whiteouts only (no archives, no Packages) -> single targeted delete
+UPPER_DEL_ONLY="${TMP_DIR}/upper_del_only"
+mkdir --parents "${UPPER_DEL_ONLY}/app-misc"
+DEL_ONLY_WHITEOUT="${UPPER_DEL_ONLY}/app-misc/pruned-1.0-1.gpkg.tar"
+make_whiteout "${DEL_ONLY_WHITEOUT}"
+reset_log
+run_with_whiteouts "${DEL_ONLY_WHITEOUT}" \
+    "${TARGET_ROOT}" "${PROFILE}" "${UPPER_DEL_ONLY}"
+assert_no_sync "whiteouts only"
 assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
-    "whiteout upperdir must make 1 sync call"
+    "whiteouts-only upperdir must make 1 delete call"
+call1="$(sed --quiet '1p' "${CALL_LOG}")"
+if [[ "${call1}" != \
+    "delete --files-from-raw "*" --no-traverse ${EXPECTED_REMOTE}" ]]; then
+    printf 'FAIL: whiteouts-only call must run targeted delete\n'\
+'  actual: %s\n' "${call1}" >&2
+    exit 1
+fi
+assert_eq "$(cat "${MANIFEST_DIR}/call_1.txt")" \
+    "app-misc/pruned-1.0-1.gpkg.tar" \
+    "whiteouts-only delete manifest must contain whiteout path"
+
+# 9. Directory whiteout backed by lowerdir -> expands lowerdir descendants
+LOWER_DIR="${TMP_DIR}/lower_dir"
+mkdir --parents "${LOWER_DIR}/app-misc/oldcat/sub"
+printf 'a\n' > "${LOWER_DIR}/app-misc/oldcat/a-1.0-1.gpkg.tar"
+printf 'b\n' > "${LOWER_DIR}/app-misc/oldcat/sub/b-2.0-1.gpkg.tar"
+UPPER_DIR_WO="${TMP_DIR}/upper_dir_wo"
+mkdir --parents "${UPPER_DIR_WO}/app-misc"
+DIR_WHITEOUT="${UPPER_DIR_WO}/app-misc/oldcat"
+make_whiteout "${DIR_WHITEOUT}"
+reset_log
+run_with_whiteouts "${DIR_WHITEOUT}" \
+    "${TARGET_ROOT}" "${PROFILE}" "${UPPER_DIR_WO}" "${LOWER_DIR}"
+assert_no_sync "directory whiteout backed by lowerdir"
+assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
+    "directory whiteout must make 1 delete call"
+expected_dir_deletes="$(printf '%s\n%s' \
+    "app-misc/oldcat/a-1.0-1.gpkg.tar" \
+    "app-misc/oldcat/sub/b-2.0-1.gpkg.tar")"
+assert_eq "$(cat "${MANIFEST_DIR}/call_1.txt")" "${expected_dir_deletes}" \
+    "directory whiteout must expand all lowerdir descendant files"
+
+# 10. Unsafe path (newline in filename) -> fallback to sync
+UPPER_UNSAFE="${TMP_DIR}/upper_unsafe"
+mkdir --parents "${UPPER_UNSAFE}/app-misc"
+printf 'bad\n' > "${UPPER_UNSAFE}/app-misc/bad"$'\n'"name.gpkg.tar"
+reset_log
+upload_mounted_binary_packages "${TARGET_ROOT}" "${PROFILE}" "${UPPER_UNSAFE}"
+assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
+    "unsafe path must make 1 sync call"
 assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
     "sync ${TARGET_ROOT}/var/cache/binpkgs ${EXPECTED_REMOTE}" \
-    "whiteout upperdir must fall back to s3_rclone sync on merged mount"
+    "unsafe path must fall back to s3_rclone sync on merged mount"
 
-# 7. Opaque directory upperdir (trusted.overlay.opaque=y) -> fallback to sync
+# 11. Opaque directory upperdir (trusted.overlay.opaque=y) -> fallback to sync
 UPPER_OPAQUE="${TMP_DIR}/upper_opaque"
 mkdir --parents "${UPPER_OPAQUE}/app-misc"
 SETXATTR_PY='import os, sys; os.setxattr(sys.argv[1], sys.argv[2], b"y")'

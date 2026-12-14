@@ -737,22 +737,38 @@ unmount_binary_packages() {
 # Inspects the OverlayFS upperdir for whiteout character devices (0,0), opaque
 # directories (trusted.overlay.opaque / user.overlay.opaque), and regular files
 # so upload_mounted_binary_packages can choose between skipping, delta copying,
-# or falling back to a full merged sync.
+# targeted whiteout deletion, or falling back to a full merged sync.
 _inspect_binpkg_upperdir() {
     local upperdir="${1}"
-    python3 - "${upperdir}" <<'EOF'
+    local lowerdir="${2:-}"
+    local upload_list="${3:-}"
+    local delete_list="${4:-}"
+    python3 - "${upperdir}" "${lowerdir}" "${upload_list}" \
+        "${delete_list}" <<'EOF'
 import os
 import stat
 import sys
 
 upperdir = os.path.normpath(sys.argv[1])
+lowerdir = os.path.normpath(sys.argv[2]) if sys.argv[2] else ""
+upload_list_path = sys.argv[3]
+delete_list_path = sys.argv[4]
+
 if not os.path.isdir(upperdir):
     print("empty")
     sys.exit(0)
 
 has_packages = False
-has_other_files = False
+has_whiteouts = False
+upload_paths = []
+delete_paths = []
 opaque_attrs = ("trusted.overlay.opaque", "user.overlay.opaque")
+has_lowerdir = bool(lowerdir) and os.path.isdir(lowerdir)
+
+
+def fallback_sync():
+    print("sync")
+    sys.exit(0)
 
 
 def is_opaque(path):
@@ -773,38 +789,108 @@ def is_whiteout(st):
     )
 
 
+def is_unsafe_path(relpath):
+    return "\n" in relpath or "\r" in relpath
+
+
+def raise_oserror(err):
+    raise err
+
+
+def record_whiteout(relpath):
+    global has_whiteouts
+    has_whiteouts = True
+    if has_lowerdir:
+        lower_entry = os.path.join(lowerdir, relpath)
+        try:
+            lower_st = os.lstat(lower_entry)
+        except FileNotFoundError:
+            delete_paths.append(relpath)
+            return
+        except OSError:
+            fallback_sync()
+        if stat.S_ISDIR(lower_st.st_mode):
+            try:
+                for ldirpath, ldirnames, lfilenames in os.walk(
+                    lower_entry, followlinks=False, onerror=raise_oserror
+                ):
+                    for lname in ldirnames:
+                        lentry = os.path.join(ldirpath, lname)
+                        try:
+                            lst = os.lstat(lentry)
+                        except FileNotFoundError:
+                            continue
+                        if stat.S_ISLNK(lst.st_mode):
+                            lrel = os.path.relpath(lentry, lowerdir)
+                            if is_unsafe_path(lrel):
+                                fallback_sync()
+                            delete_paths.append(lrel)
+                    for lname in lfilenames:
+                        lentry = os.path.join(ldirpath, lname)
+                        lrel = os.path.relpath(lentry, lowerdir)
+                        if is_unsafe_path(lrel):
+                            fallback_sync()
+                        delete_paths.append(lrel)
+            except OSError:
+                fallback_sync()
+            return
+    delete_paths.append(relpath)
+
+
 for dirpath, dirnames, filenames in os.walk(upperdir, followlinks=False):
     if is_opaque(dirpath):
-        print("sync")
-        sys.exit(0)
+        fallback_sync()
+    kept_dirnames = []
     for name in dirnames:
         entry = os.path.join(dirpath, name)
         try:
             st = os.lstat(entry)
         except FileNotFoundError:
             continue
+        relpath = os.path.relpath(entry, upperdir)
+        if is_unsafe_path(relpath):
+            fallback_sync()
         if is_whiteout(st):
-            print("sync")
-            sys.exit(0)
+            record_whiteout(relpath)
+            continue
         if stat.S_ISLNK(st.st_mode):
-            has_other_files = True
+            if dirpath == upperdir and name == "Packages":
+                has_packages = True
+            else:
+                upload_paths.append(relpath)
+        kept_dirnames.append(name)
+    dirnames[:] = kept_dirnames
     for name in filenames:
         entry = os.path.join(dirpath, name)
         try:
             st = os.lstat(entry)
         except FileNotFoundError:
             continue
+        relpath = os.path.relpath(entry, upperdir)
+        if is_unsafe_path(relpath):
+            fallback_sync()
         if is_whiteout(st):
-            print("sync")
-            sys.exit(0)
-        if dirpath == upperdir and name == "Packages":
+            record_whiteout(relpath)
+        elif dirpath == upperdir and name == "Packages":
             has_packages = True
         else:
-            has_other_files = True
+            upload_paths.append(relpath)
 
-if has_other_files and has_packages:
+if upload_list_path:
+    with open(upload_list_path, "w", encoding="utf-8") as fh:
+        for path in sorted(set(upload_paths)):
+            fh.write(f"{path}\n")
+
+if delete_list_path:
+    with open(delete_list_path, "w", encoding="utf-8") as fh:
+        for path in sorted(set(delete_paths)):
+            fh.write(f"{path}\n")
+
+if has_whiteouts:
+    print("delta_delete")
+elif upload_paths and has_packages:
     print("copy_both")
-elif has_other_files:
+elif upload_paths:
     print("copy_files_only")
 elif has_packages:
     print("copy_packages_only")
@@ -817,6 +903,7 @@ upload_mounted_binary_packages() {
     local target_root="${1}"
     local profile="${2}"
     local upperdir="${3:-${BUILD_DIR}/binpkgs/upper}"
+    local lowerdir="${4:-${BUILD_DIR}/binpkgs/lower}"
 
     local parsed_profile repo repo_profile
     parsed_profile="$(parse_profile "${profile}")" || return 1
@@ -826,44 +913,82 @@ upload_mounted_binary_packages() {
     local binpkgs_dir="${target_root}/var/cache/binpkgs"
     local remote=":s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}"
 
-    local upload_mode
-    upload_mode="$(_inspect_binpkg_upperdir "${upperdir}")"
+    local upload_list delete_list
+    upload_list="$(mktemp)"
+    delete_list="$(mktemp)"
 
+    local upload_mode
+    if ! upload_mode="$(_inspect_binpkg_upperdir "${upperdir}" "${lowerdir}" \
+        "${upload_list}" "${delete_list}")"; then
+        force_remove "${upload_list}"
+        force_remove "${delete_list}"
+        return 1
+    fi
+
+    local exit_code=0
     case "${upload_mode}" in
         empty)
             log_info "No binary package changes in ${upperdir};" \
                 "skipping upload"
-            return 0
             ;;
         sync)
-            log_info "Whiteouts or opaque directories detected in" \
+            log_info "Opaque directories or unsafe paths detected in" \
                 "${upperdir}; syncing ${binpkgs_dir}"
             # Sync the merged OverlayFS mount so newly built packages are
             # uploaded and any packages removed or replaced in the upper layer
             # are pruned on S3.
-            s3_rclone sync "${binpkgs_dir}" "${remote}"
+            s3_rclone sync "${binpkgs_dir}" "${remote}" || exit_code="${?}"
+            ;;
+        delta_delete)
+            log_info "Applying delta binary package changes from ${upperdir}"
+            # Upload binary package archives before the Packages index, then
+            # delete obsolete objects so clients never read broken entries.
+            if [[ -s "${upload_list}" ]]; then
+                s3_rclone copy --files-from-raw "${upload_list}" \
+                    --no-traverse "${upperdir}" "${remote}" \
+                    || exit_code="${?}"
+            fi
+            if (( exit_code == 0 )) && [[ -f "${upperdir}/Packages" ]] \
+                && ! grep --fixed-strings --line-regexp --quiet \
+                "Packages" "${delete_list}"; then
+                s3_rclone copy --no-traverse "${upperdir}/Packages" \
+                    "${remote}" || exit_code="${?}"
+            fi
+            if (( exit_code == 0 )) && [[ -s "${delete_list}" ]]; then
+                s3_rclone delete --files-from-raw "${delete_list}" \
+                    --no-traverse "${remote}" || exit_code="${?}"
+            fi
             ;;
         copy_both)
             log_info "Uploading changed binary packages from ${upperdir}"
             # Upload binary package archives before the Packages index so an
             # interrupted upload does not publish broken index entries.
             s3_rclone copy --exclude "/Packages" --no-traverse \
-                "${upperdir}" "${remote}"
-            s3_rclone copy --no-traverse "${upperdir}/Packages" "${remote}"
+                "${upperdir}" "${remote}" || exit_code="${?}"
+            if (( exit_code == 0 )); then
+                s3_rclone copy --no-traverse "${upperdir}/Packages" \
+                    "${remote}" || exit_code="${?}"
+            fi
             ;;
         copy_files_only)
             log_info "Uploading changed binary packages from ${upperdir}"
-            s3_rclone copy --no-traverse "${upperdir}" "${remote}"
+            s3_rclone copy --no-traverse "${upperdir}" "${remote}" \
+                || exit_code="${?}"
             ;;
         copy_packages_only)
             log_info "Uploading updated Packages index from ${upperdir}"
-            s3_rclone copy --no-traverse "${upperdir}/Packages" "${remote}"
+            s3_rclone copy --no-traverse "${upperdir}/Packages" "${remote}" \
+                || exit_code="${?}"
             ;;
         *)
             log_error "Unexpected binpkg upload mode: ${upload_mode}"
-            return 1
+            exit_code=1
             ;;
     esac
+
+    force_remove "${upload_list}"
+    force_remove "${delete_list}"
+    return "${exit_code}"
 }
 
 # === CRIU Chroot & Resumption Execution ===
