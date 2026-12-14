@@ -266,6 +266,11 @@ install_portage_gpg_key() {
     import_signing_key
 
     local portage_gnupg_signing_dir="${target_root}${PORTAGE_GPG_DIR}"
+    if [[ -L "${portage_gnupg_signing_dir}" ]]; then
+        log_error \
+            "Refusing symlink for signing dir: ${portage_gnupg_signing_dir}"
+        return 1
+    fi
     create_directory "${portage_gnupg_signing_dir}"
     chmod 0700 "${portage_gnupg_signing_dir}"
     if [[ "$(</proc/mounts)" != *" ${portage_gnupg_signing_dir} "* ]]; then
@@ -274,10 +279,47 @@ install_portage_gpg_key() {
             "tmpfs" "${portage_gnupg_signing_dir}"
     fi
 
-    gpg --batch --export-secret-keys "${_signing_key_fingerprint}" | \
-        gpg --batch --homedir "${portage_gnupg_signing_dir}" --import
-    gpgconf --homedir "${portage_gnupg_signing_dir}" --kill all \
-        2> /dev/null || true
+    local tmp_gnupg=""
+    _create_empty_isolated_gnupghome "fluffy-portage-sign" tmp_gnupg
+
+    if ! gpg --batch --export-secret-keys --no-options \
+        "${_signing_key_fingerprint}" | \
+        gpg --batch --homedir "${tmp_gnupg}" --import --no-options; then
+        cleanup_isolated_gnupghome "${tmp_gnupg}"
+        return 1
+    fi
+    gpgconf --homedir "${tmp_gnupg}" --kill all 2> /dev/null || true
+
+    local keyring_file dst_file
+    for keyring_file in pubring.kbx pubring.gpg secring.gpg trustdb.gpg; do
+        if [[ ! -f "${tmp_gnupg}/${keyring_file}" ]]; then
+            continue
+        fi
+        dst_file="${portage_gnupg_signing_dir}/${keyring_file}"
+        if [[ -L "${dst_file}" ]]; then
+            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            log_error "Refusing symlink in signing dir: ${dst_file}"
+            return 1
+        fi
+        rm --force -- "${dst_file}"
+        cp -- "${tmp_gnupg}/${keyring_file}" "${dst_file}"
+        chmod 0600 -- "${dst_file}"
+    done
+
+    if [[ -d "${tmp_gnupg}/private-keys-v1.d" ]]; then
+        local dst_priv_dir="${portage_gnupg_signing_dir}/private-keys-v1.d"
+        if [[ -L "${dst_priv_dir}" ]]; then
+            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            log_error "Refusing symlink in signing dir: ${dst_priv_dir}"
+            return 1
+        fi
+        rm --force --recursive -- "${dst_priv_dir}"
+        cp --recursive -- "${tmp_gnupg}/private-keys-v1.d" "${dst_priv_dir}"
+        chmod 0700 -- "${dst_priv_dir}"
+        find "${dst_priv_dir}" -type f -exec chmod 0600 {} +
+    fi
+
+    cleanup_isolated_gnupghome "${tmp_gnupg}"
 
     if [[ -f "${target_root}/etc/portage/make.conf" ]] && \
         ! grep --quiet "BINPKG_GPG_SIGNING_KEY" \
@@ -342,10 +384,13 @@ unmount_signing_keys() {
     fi
 
     log_info "Unmounting signing key directories"
-    local m
+    local m target_root
     for m in "${_active_signing_key_mounts[@]}"; do
         if [[ "${m}" == *"${PORTAGE_GPG_DIR}" && -d "${m}" ]]; then
-            gpgconf --homedir "${m}" --kill all 2> /dev/null || true
+            target_root="${m%"${PORTAGE_GPG_DIR}"}"
+            if [[ -n "${target_root}" && -d "${target_root}" ]]; then
+                kill_chroot_processes "${target_root}" 2> /dev/null || true
+            fi
         fi
     done
     managed_unmount_all "_active_signing_key_mounts"

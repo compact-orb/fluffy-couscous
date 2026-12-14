@@ -1308,6 +1308,23 @@ ensure_ephemeral_gnupghome() {
     export GNUPGHOME="${_ephemeral_gnupghome}"
 }
 
+_create_empty_isolated_gnupghome() {
+    local _empty_iso_prefix="${1:-fluffy-gpg-verify}"
+    local -n _empty_iso_out="${2}"
+
+    local _empty_iso_dir=""
+    if [[ -d "/run" && -w "/run" ]]; then
+        _empty_iso_dir="$(mktemp --directory --tmpdir="/run" \
+            "${_empty_iso_prefix}.XXXXXX")"
+    else
+        _empty_iso_dir="$(mktemp --directory --tmpdir \
+            "${_empty_iso_prefix}.XXXXXX")"
+    fi
+    chmod 0700 "${_empty_iso_dir}"
+    _active_isolated_gnupghomes+=("${_empty_iso_dir}")
+    _empty_iso_out="${_empty_iso_dir}"
+}
+
 create_isolated_gnupghome() {
     local _iso_key_file="${1:-}"
     local -n _iso_out_var="${2}"
@@ -1318,15 +1335,7 @@ create_isolated_gnupghome() {
     fi
 
     local _iso_dir=""
-    if [[ -d "/run" && -w "/run" ]]; then
-        _iso_dir="$(mktemp --directory --tmpdir="/run" \
-            "fluffy-gpg-verify.XXXXXX")"
-    else
-        _iso_dir="$(mktemp --directory --tmpdir \
-            "fluffy-gpg-verify.XXXXXX")"
-    fi
-    chmod 0700 "${_iso_dir}"
-    _active_isolated_gnupghomes+=("${_iso_dir}")
+    _create_empty_isolated_gnupghome "fluffy-gpg-verify" _iso_dir
 
     if ! gpg --batch --homedir "${_iso_dir}" --import --quiet \
         -- "${_iso_key_file}"; then
@@ -1599,21 +1608,67 @@ configure_portage() {
     fi
 
     local portage_gnupg_dir="${target_root}/etc/portage/gnupg"
+    if [[ -L "${portage_gnupg_dir}" ]]; then
+        log_error \
+            "Refusing symlink for Portage GnuPG dir: ${portage_gnupg_dir}"
+        return 1
+    fi
     create_directory "${portage_gnupg_dir}"
 
-    gpg --batch --homedir "${portage_gnupg_dir}" \
-        --import --quiet "${SIGNING_PUBLIC_KEY_FILE}"
-    gpg --show-keys --with-colons "${SIGNING_PUBLIC_KEY_FILE}" | \
-        awk -F: '/^fpr/ {print $10 ":6:"}' | \
-        gpg --batch --homedir "${portage_gnupg_dir}" \
-            --import-ownertrust --quiet
+    local tmp_gnupg=""
+    _create_empty_isolated_gnupghome "fluffy-portage-gnupg" tmp_gnupg
 
-    gpg --batch --check-trustdb \
-        --homedir "${portage_gnupg_dir}" 2> /dev/null || true
+    local keyring_file src_file dst_file
+    for keyring_file in pubring.kbx pubring.gpg trustdb.gpg; do
+        src_file="${portage_gnupg_dir}/${keyring_file}"
+        if [[ -L "${src_file}" ]]; then
+            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            log_error "Refusing symlink in Portage GnuPG dir: ${src_file}"
+            return 1
+        fi
+        if [[ -f "${src_file}" ]]; then
+            cp --no-dereference -- "${src_file}" \
+                "${tmp_gnupg}/${keyring_file}"
+            chmod 0600 -- "${tmp_gnupg}/${keyring_file}"
+        fi
+    done
+
+    if ! gpg --batch --homedir "${tmp_gnupg}" --no-options \
+        --import --quiet -- "${SIGNING_PUBLIC_KEY_FILE}"; then
+        cleanup_isolated_gnupghome "${tmp_gnupg}"
+        return 1
+    fi
+    if ! gpg --batch --homedir "${tmp_gnupg}" --no-options \
+        --show-keys --with-colons -- "${SIGNING_PUBLIC_KEY_FILE}" | \
+        awk -F: '/^fpr/ {print $10 ":6:"}' | \
+        gpg --batch --homedir "${tmp_gnupg}" --no-options \
+            --import-ownertrust --quiet; then
+        cleanup_isolated_gnupghome "${tmp_gnupg}"
+        return 1
+    fi
+
+    gpg --batch --check-trustdb --homedir "${tmp_gnupg}" --no-options \
+        2> /dev/null || true
+    gpgconf --homedir "${tmp_gnupg}" --kill all 2> /dev/null || true
+
     # Portage drops root privileges to the portage user during signature
-    # verification, so trustdb.gpg must be world-readable.
-    chmod ugo+r "${portage_gnupg_dir}/trustdb.gpg" 2> /dev/null || true
-    gpgconf --homedir "${portage_gnupg_dir}" --kill all 2> /dev/null || true
+    # verification, so pubring.kbx and trustdb.gpg must be world-readable.
+    for keyring_file in pubring.kbx pubring.gpg trustdb.gpg; do
+        if [[ ! -f "${tmp_gnupg}/${keyring_file}" ]]; then
+            continue
+        fi
+        dst_file="${portage_gnupg_dir}/${keyring_file}"
+        if [[ -L "${dst_file}" ]]; then
+            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            log_error "Refusing symlink in Portage GnuPG dir: ${dst_file}"
+            return 1
+        fi
+        rm --force -- "${dst_file}"
+        cp -- "${tmp_gnupg}/${keyring_file}" "${dst_file}"
+        chmod 0644 -- "${dst_file}"
+    done
+
+    cleanup_isolated_gnupghome "${tmp_gnupg}"
 
     # Mask check-chroot plugin to allow kernel-install in chroot
     create_directory "${target_root}/etc/kernel/install.d"
