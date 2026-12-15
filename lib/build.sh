@@ -1251,14 +1251,14 @@ upload_mounted_binary_packages() {
             # delete obsolete objects so clients never read broken entries.
             if [[ -s "${upload_list}" ]]; then
                 s3_rclone copy --files-from-raw "${upload_list}" \
-                    --no-traverse "${upperdir}" "${remote}" \
+                    --no-check-dest --no-traverse "${upperdir}" "${remote}" \
                     || exit_code="${?}"
             fi
             if (( exit_code == 0 )) && [[ -f "${upperdir}/Packages" ]] \
                 && ! grep --fixed-strings --line-regexp --quiet \
                 "Packages" "${delete_list}"; then
-                s3_rclone copy --no-traverse "${upperdir}/Packages" \
-                    "${remote}" || exit_code="${?}"
+                s3_rclone copy --no-check-dest --no-traverse \
+                    "${upperdir}/Packages" "${remote}" || exit_code="${?}"
             fi
             if (( exit_code == 0 )) && [[ -s "${delete_list}" ]]; then
                 s3_rclone delete --files-from-raw "${delete_list}" \
@@ -1269,22 +1269,22 @@ upload_mounted_binary_packages() {
             log_info "Uploading changed binary packages from ${upperdir}"
             # Upload binary package archives before the Packages index so an
             # interrupted upload does not publish broken index entries.
-            s3_rclone copy --exclude "/Packages" --no-traverse \
-                "${upperdir}" "${remote}" || exit_code="${?}"
+            s3_rclone copy --exclude "/Packages" --no-check-dest \
+                --no-traverse "${upperdir}" "${remote}" || exit_code="${?}"
             if (( exit_code == 0 )); then
-                s3_rclone copy --no-traverse "${upperdir}/Packages" \
-                    "${remote}" || exit_code="${?}"
+                s3_rclone copy --no-check-dest --no-traverse \
+                    "${upperdir}/Packages" "${remote}" || exit_code="${?}"
             fi
             ;;
         copy_files_only)
             log_info "Uploading changed binary packages from ${upperdir}"
-            s3_rclone copy --no-traverse "${upperdir}" "${remote}" \
-                || exit_code="${?}"
+            s3_rclone copy --no-check-dest --no-traverse \
+                "${upperdir}" "${remote}" || exit_code="${?}"
             ;;
         copy_packages_only)
             log_info "Uploading updated Packages index from ${upperdir}"
-            s3_rclone copy --no-traverse "${upperdir}/Packages" "${remote}" \
-                || exit_code="${?}"
+            s3_rclone copy --no-check-dest --no-traverse \
+                "${upperdir}/Packages" "${remote}" || exit_code="${?}"
             ;;
         *)
             log_error "Unexpected binpkg upload mode: ${upload_mode}"

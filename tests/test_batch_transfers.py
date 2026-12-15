@@ -108,6 +108,7 @@ fetch_project_stage "{target_root}" \
 
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(calls), 1)
+        self.assertIn("--checkers 16", calls[0])
         self.assertIn("--multi-thread-streams 16", calls[0])
         self.assertIn("--s3-chunk-size 32M", calls[0])
         self.assertIn("--s3-upload-concurrency 8", calls[0])
@@ -456,6 +457,7 @@ publish_stage_archive "{target_root}" \
 
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(calls), 1)
+        self.assertIn("--checkers 16", calls[0])
         self.assertIn("--multi-thread-streams 16", calls[0])
         self.assertIn("--s3-chunk-size 32M", calls[0])
         self.assertIn("--s3-upload-concurrency 8", calls[0])
@@ -494,6 +496,7 @@ clear_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "55555" \
 
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(calls), 1)
+        self.assertIn("--checkers 16", calls[0])
         self.assertIn("--multi-thread-streams 16", calls[0])
         self.assertIn("--s3-chunk-size 32M", calls[0])
         self.assertIn("--s3-upload-concurrency 8", calls[0])
