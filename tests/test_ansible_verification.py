@@ -338,6 +338,25 @@ run_verified_ansible "{self.target_root}" "file://{repo_dir}" "{self.trusted_pub
         )
         self.assertFalse((self.target_root / "root" / ".ansible").exists())
 
+        # Verify /var/lib/ansible/potential-memory is seeded at verified HEAD.
+        seeded_dir = (
+            self.target_root / "var" / "lib" / "ansible" / "potential-memory"
+        )
+        self.assertTrue(seeded_dir.is_dir())
+        expected_head = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        seeded_head = subprocess.run(
+            ["git", "-C", str(seeded_dir), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        self.assertEqual(seeded_head, expected_head)
+
     def test_cleans_up_when_ansible_fails(self) -> None:
         repo_dir = self.tmp / "signed-fail-repo"
         _create_git_repo(
@@ -376,6 +395,10 @@ run_verified_ansible "{self.target_root}" "file://{repo_dir}" "{self.trusted_pub
             [],
         )
         self.assertFalse((self.target_root / "root" / ".ansible").exists())
+        seeded_dir = (
+            self.target_root / "var" / "lib" / "ansible" / "potential-memory"
+        )
+        self.assertFalse(seeded_dir.exists())
 
     def test_all_four_scripts_use_run_verified_ansible(self) -> None:
         scripts = (
