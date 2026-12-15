@@ -60,8 +60,8 @@ quoted_usepkg_exclude=""
 printf -v quoted_usepkg_exclude '%q' "${USEPKG_EXCLUDE}"
 
 # Optionally emerge oneshot packages first, then update @system unless
-# --skip-system is set. Run @preserved-rebuild for library soname changes
-# before the final depclean.
+# --skip-system is set. Run @preserved-rebuild and a second depclean only when
+# Portage recorded preserved libraries.
 build_exit=0
 CHROOT_CRIU_RESUME="${RESUME}" \
 CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
@@ -84,10 +84,17 @@ CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
             --deep --newuse --update @system
     fi
     emerge --depclean
-    MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
-    emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
-        @preserved-rebuild
-    emerge --depclean
+    preserved_registry="/var/lib/portage/preserved_libs_registry"
+    preserved_state=""
+    if [[ -s "${preserved_registry}" ]]; then
+        preserved_state="$(tr --delete "[:space:]" < "${preserved_registry}")"
+    fi
+    if [[ -n "${preserved_state}" && "${preserved_state}" != "{}" ]]; then
+        MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
+        emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
+            @preserved-rebuild
+        emerge --depclean
+    fi
     ' || build_exit="${?}"
 
 # === Cleanup & Upload ===

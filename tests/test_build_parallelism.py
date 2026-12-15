@@ -131,9 +131,18 @@ class TestBuildScriptsParallelismCLI(unittest.TestCase):
         path.chmod(0o755)
 
     def _run_stage_script(
-        self, script_name: str, extra_args: list[str], *, cpus: int
+        self,
+        script_name: str,
+        extra_args: list[str],
+        *,
+        cpus: int,
+        preserved_registry: str | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         self.command_log.unlink(missing_ok=True)
+        registry_path = self.tmp / "preserved_libs_registry"
+        registry_path.unlink(missing_ok=True)
+        if preserved_registry is not None:
+            registry_path.write_text(preserved_registry, encoding="utf-8")
         self._write_mock("nproc", f"printf '%s\\n' '{cpus}'")
         for cmd in ("emerge", "revdep-rebuild.sh", "eclean-pkg"):
             self._write_mock(
@@ -154,7 +163,11 @@ class TestBuildScriptsParallelismCLI(unittest.TestCase):
                 "prepare_stage_environment() { :; }\n"
                 "finish_stage_build() { :; }\n"
                 'handle_build_failure() { exit "${4}"; }\n'
-                'chroot_run() { shift; /bin/bash -e -c "${*}"; }\n'
+                f'PRESERVED_REGISTRY_MOCK="{registry_path}"\n'
+                'chroot_run() { shift; '
+                'local cmd="${*//\\/var\\/lib\\/portage\\/'
+                'preserved_libs_registry/${PRESERVED_REGISTRY_MOCK}}"; '
+                '/bin/bash -e -c "${cmd}"; }\n'
             )
             patched = script_src.replace(
                 "init_stage_build ",
@@ -329,6 +342,69 @@ class TestBuildScriptsParallelismCLI(unittest.TestCase):
                     self.assertLess(revdep_idx, lines.index(eclean_line))
                 else:
                     self.assertNotIn(eclean_line, lines)
+
+    def test_update_skips_preserved_rebuild_when_registry_empty(self) -> None:
+        base_args = [
+            "--profile=gentoo:default/linux/amd64/23.0",
+            "--skip-binhost-fix",
+        ]
+        expected_lines = [
+            "CMD=[emerge] MAKEOPTS=[--jobs=4 --load-average=4] "
+            "ARGS=[--jobs=4 --load-average=4 --usepkg-exclude= "
+            "--deep --newuse --update @system]",
+            "CMD=[emerge] MAKEOPTS=[] ARGS=[--depclean]",
+        ]
+        cases = (
+            ("absent", None),
+            ("empty", ""),
+            ("whitespace", " \n\t "),
+            ("empty_json", "{}"),
+            ("empty_json_whitespace", " { }\n "),
+        )
+        for label, content in cases:
+            with self.subTest(registry=label):
+                res, lines = self._run_stage_script(
+                    "update.sh",
+                    base_args,
+                    cpus=4,
+                    preserved_registry=content,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                self.assertEqual(lines, expected_lines)
+
+    def test_update_runs_preserved_rebuild_when_registry_populated(
+        self,
+    ) -> None:
+        base_args = [
+            "--profile=gentoo:default/linux/amd64/23.0",
+            "--skip-binhost-fix",
+        ]
+        json_entry = '{"sys-libs/zlib:0": [["/usr/lib64/libz.so.1"]]}'
+        cases = (
+            ("json_default_jobs", json_entry, [], 4),
+            ("json_no_jobs", json_entry, ["--no-jobs"], 1),
+            ("legacy_non_json", "legacy non-json entry\n", [], 4),
+        )
+        for label, content, extra, expected_jobs in cases:
+            with self.subTest(case=label):
+                res, lines = self._run_stage_script(
+                    "update.sh",
+                    base_args + extra,
+                    cpus=4,
+                    preserved_registry=content,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                expected_lines = [
+                    "CMD=[emerge] MAKEOPTS=[--jobs=4 --load-average=4] "
+                    f"ARGS=[--jobs={expected_jobs} --load-average=4 "
+                    "--usepkg-exclude= --deep --newuse --update @system]",
+                    "CMD=[emerge] MAKEOPTS=[] ARGS=[--depclean]",
+                    "CMD=[emerge] MAKEOPTS=[--jobs=4 --load-average=4] "
+                    f"ARGS=[--jobs={expected_jobs} --load-average=4 "
+                    "@preserved-rebuild]",
+                    "CMD=[emerge] MAKEOPTS=[] ARGS=[--depclean]",
+                ]
+                self.assertEqual(lines, expected_lines)
 
     def test_scripts_reject_removed_jobs_flags(self) -> None:
         for script_name in ("build.sh", "update.sh", "bootstrap.sh"):
