@@ -25,6 +25,7 @@ required_commands+=(
     "gpg"
     "gpgconf"
     "grep"
+    "mkfifo"
     "mknod"
     "mktemp"
     "mount"
@@ -42,6 +43,7 @@ required_commands+=(
     "sync"
     "tail"
     "tar"
+    "tee"
     "tr"
     "umount"
     "unshare"
@@ -379,12 +381,24 @@ sign_file() {
     local file="${1}"
     local sig_file="${2:-${file}.sig}"
 
+    if [[ "${file}" == "-" && -z "${2:-}" ]]; then
+        log_error "sign_file requires <sig_file> when signing stdin"
+        return 1
+    fi
+
     import_signing_key
 
-    log_info "Signing ${file}"
-    gpg --batch --yes --detach-sign \
+    local -a in_args=()
+    if [[ "${file}" == "-" ]]; then
+        log_info "Signing stdin to ${sig_file}"
+    else
+        log_info "Signing ${file}"
+        in_args=(-- "${file}")
+    fi
+
+    gpg --batch --detach-sign \
         --local-user "${_signing_key_fingerprint}" \
-        --output "${sig_file}" "${file}"
+        --output "${sig_file}" --yes "${in_args[@]}"
 }
 
 install_secureboot_keys() {
@@ -714,14 +728,14 @@ publish_resume_stage() {
     import_signing_key
 
     local stage_prefix="${stage_type}-${repo_profile//\//-}"
-    local plain_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst"
-    local encrypted_filename="${plain_filename}.gpg"
+    local encrypted_filename="${stage_prefix}-resume-${resume_id}"
+    encrypted_filename+=".img.tar.zst.gpg"
     local sig_filename="${encrypted_filename}.sig"
     local archive_dir
     archive_dir="$(mktemp --directory)"
-    local image_file="${archive_dir}/${plain_filename}"
     local encrypted_file="${archive_dir}/${encrypted_filename}"
     local sig_file="${archive_dir}/${sig_filename}"
+    local sign_fifo="${archive_dir}/sign.fifo"
 
     # Unmount tmpfs key directories and remove mountpoints before
     # snapshotting /btrfs.img.
@@ -736,22 +750,49 @@ publish_resume_stage() {
     sync
     mount --options "remount,ro" /mnt/btrfs 2> /dev/null || true
 
-    log_info "Creating resume filesystem image ${image_file}"
-    if ! package_sparse_image /btrfs.img "${image_file}" \
-        || ! encrypt_resume_file "${image_file}" "${encrypted_file}"; then
-        force_remove "${image_file}"
-        force_remove "${encrypted_file}"
+    log_info "Creating resume filesystem image ${encrypted_file}"
+    if ! mkfifo --mode=0600 "${sign_fifo}"; then
         force_remove "${archive_dir}"
         return 1
     fi
-    force_remove "${image_file}"
 
-    if ! sign_file "${encrypted_file}" "${sig_file}"; then
+    sign_file - "${sig_file}" < "${sign_fifo}" &
+    local sign_pid="${!}"
+
+    local -a pipe_status=()
+    if package_sparse_image /btrfs.img - \
+        | encrypt_resume_file - - \
+        | tee "${sign_fifo}" > "${encrypted_file}"; then
+        pipe_status=("${PIPESTATUS[@]}")
+    else
+        pipe_status=("${PIPESTATUS[@]}")
+    fi
+
+    local pipeline_failed=0
+    local rc
+    for rc in "${pipe_status[@]}"; do
+        if (( rc != 0 )); then
+            pipeline_failed=1
+            break
+        fi
+    done
+
+    # Unblock background sign_file if tee failed before opening the FIFO.
+    if (( pipeline_failed != 0 )); then
+        kill "${sign_pid}" 2> /dev/null || true
+    fi
+
+    local sign_rc=0
+    wait "${sign_pid}" || sign_rc="${?}"
+
+    if (( pipeline_failed != 0 || sign_rc != 0 )); then
+        force_remove "${sign_fifo}"
         force_remove "${encrypted_file}"
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
         return 1
     fi
+    force_remove "${sign_fifo}"
 
     log_info \
         "Uploading resume image ${encrypted_file} and signature ${sig_file}"
