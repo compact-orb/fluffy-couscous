@@ -32,6 +32,7 @@ class TestPublishResumeStage(unittest.TestCase):
         self.tar_log = self.tmp / "tar.log"
 
         self.files_from_log = self.tmp / "files-from.log"
+        self.delete_files_log = self.tmp / "delete-files.log"
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -47,19 +48,24 @@ class TestPublishResumeStage(unittest.TestCase):
         upload_capture_dir: Path | None = None,
         extra_stubs: str = "",
     ) -> subprocess.CompletedProcess[str]:
-        capture_snippet = ""
+        rcat_capture = "cat > /dev/null"
+        copy_capture = ""
         if upload_capture_dir is not None:
-            capture_snippet = f"""
-    local src_dir=""
-    for arg in "$@"; do
-        if [[ -d "${{arg}}" ]]; then
-            src_dir="${{arg}}"
-            break
+            rcat_capture = (
+                f'local obj_name="${{2##*/}}"\n'
+                f'        cat > "{upload_capture_dir}/${{obj_name}}"'
+            )
+            copy_capture = f"""
+        local src_dir=""
+        for arg in "$@"; do
+            if [[ -d "${{arg}}" ]]; then
+                src_dir="${{arg}}"
+                break
+            fi
+        done
+        if [[ -n "${{src_dir}}" ]]; then
+            cp "${{src_dir}}"/* "{upload_capture_dir}/"
         fi
-    done
-    if [[ -n "${{src_dir}}" ]]; then
-        cp "${{src_dir}}"/* "{upload_capture_dir}/"
-    fi
 """
         script = f"""
 set -euo pipefail
@@ -69,8 +75,8 @@ source "{REPO_ROOT}/lib/build.sh"
 CALL_LOG="{self.call_log}"
 TAR_LOG="{self.tar_log}"
 FILES_FROM_LOG="{self.files_from_log}"
+DELETE_FILES_LOG="{self.delete_files_log}"
 FAIL_ON_CALL="{fail_on_call}"
-RCLONE_CALLS=0
 
 import_signing_key() {{ :; }}
 fstrim() {{ :; }}
@@ -101,19 +107,35 @@ sign_file() {{
     fi
 }}
 s3_rclone() {{
-    RCLONE_CALLS=$(( RCLONE_CALLS + 1 ))
     local IFS=' '
     printf '%s\\n' "$*" >> "${{CALL_LOG}}"
+    local call_num
+    call_num="$(wc --lines < "${{CALL_LOG}}")"
+    local subcmd="${{1:-}}"
     local prev=""
     local arg
-    for arg in "$@"; do
-        if [[ "${{prev}}" == "--files-from-raw" ]]; then
-            cat "${{arg}}" >> "${{FILES_FROM_LOG}}"
+    if [[ "${{subcmd}}" == "rcat" ]]; then
+        if (( FAIL_ON_CALL > 0 && call_num == FAIL_ON_CALL )); then
+            return 1
         fi
-        prev="${{arg}}"
-    done
-{capture_snippet}
-    if (( FAIL_ON_CALL > 0 && RCLONE_CALLS == FAIL_ON_CALL )); then
+        {rcat_capture}
+    elif [[ "${{subcmd}}" == "copy" ]]; then
+        for arg in "$@"; do
+            if [[ "${{prev}}" == "--files-from-raw" ]]; then
+                cat "${{arg}}" >> "${{FILES_FROM_LOG}}"
+            fi
+            prev="${{arg}}"
+        done
+{copy_capture}
+    elif [[ "${{subcmd}}" == "delete" ]]; then
+        for arg in "$@"; do
+            if [[ "${{prev}}" == "--files-from-raw" ]]; then
+                cat "${{arg}}" >> "${{DELETE_FILES_LOG}}"
+            fi
+            prev="${{arg}}"
+        done
+    fi
+    if (( FAIL_ON_CALL > 0 && call_num == FAIL_ON_CALL )); then
         return 1
     fi
     return 0
@@ -163,19 +185,17 @@ s3_rclone() {{
             "stage3-init",
         )
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(calls), 1)
-        self.assertIn("--files-from-raw", calls[0])
-        self.assertIn("--no-traverse", calls[0])
-        uploaded = self.files_from_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(
-            uploaded,
-            [
-                "stage3-init-default-linux-amd64-23.0-resume-98765"
-                ".img.tar.zst.gpg",
-                "stage3-init-default-linux-amd64-23.0-resume-98765"
-                ".img.tar.zst.gpg.sig",
-            ],
+        self.assertEqual(len(calls), 2)
+        enc_name = (
+            "stage3-init-default-linux-amd64-23.0-resume-98765.img.tar.zst.gpg"
         )
+        self.assertTrue(calls[0].startswith("rcat "), msg=calls[0])
+        self.assertTrue(calls[0].endswith(f"/resumes/{enc_name}"), msg=calls[0])
+        self.assertTrue(calls[1].startswith("copy "), msg=calls[1])
+        self.assertIn("--files-from-raw", calls[1])
+        self.assertIn("--no-traverse", calls[1])
+        uploaded = self.files_from_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(uploaded, [f"{enc_name}.sig"])
         tar_args = self.tar_log.read_text(encoding="utf-8").splitlines()
         self.assertIn("--create", tar_args)
         self.assertIn("--directory=/", tar_args)
@@ -187,16 +207,35 @@ s3_rclone() {{
         self.assertEqual(tar_args[-1], "btrfs.img")
 
     def test_does_not_write_file_when_batched_upload_fails(self) -> None:
-        result = self._run_publish_resume_stage(
-            stage_type="stage3",
-            resume_stage_file=str(self.resume_stage_file),
-            fail_on_call=1,
-            use_or_list=True,
+        enc_name = (
+            "stage3-default-linux-amd64-23.0-resume-98765.img.tar.zst.gpg"
         )
-        self.assertEqual(result.returncode, 42)
-        self.assertFalse(self.resume_stage_file.exists())
-        calls = self.call_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(calls), 1)
+        for label, fail_call, expected_cmds in (
+            ("rcat", 1, ["rcat", "delete"]),
+            ("sig_copy", 2, ["rcat", "copy", "delete"]),
+        ):
+            with self.subTest(failure=label):
+                self.call_log.unlink(missing_ok=True)
+                self.files_from_log.unlink(missing_ok=True)
+                self.delete_files_log.unlink(missing_ok=True)
+                self.resume_stage_file.unlink(missing_ok=True)
+                result = self._run_publish_resume_stage(
+                    stage_type="stage3",
+                    resume_stage_file=str(self.resume_stage_file),
+                    fail_on_call=fail_call,
+                    use_or_list=True,
+                )
+                self.assertEqual(result.returncode, 42, msg=result.stderr)
+                self.assertFalse(self.resume_stage_file.exists())
+                calls = self.call_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(
+                    [c.split()[0] for c in calls], expected_cmds, msg=calls
+                )
+                deleted = self.delete_files_log.read_text(
+                    encoding="utf-8"
+                ).splitlines()
+                self.assertEqual(deleted, [enc_name])
+                self.assertEqual(list(self.tmp.glob("tmp.*")), [])
 
     def test_succeeds_when_resume_stage_file_is_unset(self) -> None:
         result = self._run_publish_resume_stage(
@@ -275,13 +314,22 @@ RESUME_ENCRYPTION_KEY="{key}" decrypt_resume_file "{enc_path}"
         self.assertEqual(good.stdout, "fake-criu-memory-image")
 
     def test_never_materializes_plaintext_archive_on_disk(self) -> None:
-        plaintext_log = self.tmp / "plaintext-check.log"
+        disk_archive_log = self.tmp / "disk-archive-check.log"
         stubs = f"""
 sign_file() {{
-    find "${{TMPDIR}}" -name '*.img.tar.zst' >> "{plaintext_log}"
+    find "${{TMPDIR}}" \\( -name '*.img.tar.zst' \\
+        -o -name '*.img.tar.zst.gpg' \\) >> "{disk_archive_log}"
     local digest
     digest="$(sha256sum | awk '{{print $1}}')"
     printf 'fake-sig-sha256:%s' "${{digest}}" > "$2"
+}}
+s3_rclone() {{
+    find "${{TMPDIR}}" \\( -name '*.img.tar.zst' \\
+        -o -name '*.img.tar.zst.gpg' \\) >> "{disk_archive_log}"
+    if [[ "${{1:-}}" == "rcat" ]]; then
+        cat > /dev/null
+    fi
+    return 0
 }}
 """
         result = self._run_publish_resume_stage(
@@ -290,29 +338,43 @@ sign_file() {{
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertEqual(
-            plaintext_log.read_text(encoding="utf-8").strip(), ""
+            disk_archive_log.read_text(encoding="utf-8").strip(), ""
         )
         self.assertEqual(list(self.tmp.glob("tmp.*")), [])
 
     def test_fails_closed_on_pipeline_stage_errors(self) -> None:
-        stage_stubs = {
-            "package_sparse_image": "package_sparse_image() { return 1; }",
-            "encrypt_resume_file": "encrypt_resume_file() { return 1; }",
-            "tee": "tee() { return 1; }",
-            "sign_file": "sign_file() { return 1; }",
-        }
-        for stage, stub in stage_stubs.items():
+        enc_name = (
+            "stage3-default-linux-amd64-23.0-resume-98765.img.tar.zst.gpg"
+        )
+        stage_cases = (
+            ("package_sparse_image", "package_sparse_image() { return 1; }", 0),
+            ("encrypt_resume_file", "encrypt_resume_file() { return 1; }", 0),
+            ("tee", "tee() { return 1; }", 0),
+            ("s3_rclone_rcat", "", 1),
+            ("sign_file", "sign_file() { return 1; }", 0),
+        )
+        for stage, stub, fail_call in stage_cases:
             with self.subTest(stage=stage):
                 self.call_log.unlink(missing_ok=True)
+                self.files_from_log.unlink(missing_ok=True)
+                self.delete_files_log.unlink(missing_ok=True)
                 self.resume_stage_file.unlink(missing_ok=True)
                 result = self._run_publish_resume_stage(
                     stage_type="stage3",
                     resume_stage_file=str(self.resume_stage_file),
+                    fail_on_call=fail_call,
                     use_or_list=True,
                     extra_stubs=stub,
                 )
                 self.assertEqual(result.returncode, 42, msg=result.stderr)
-                self.assertFalse(self.call_log.exists())
+                calls = self.call_log.read_text(encoding="utf-8").splitlines()
+                cmds = [c.split()[0] for c in calls]
+                self.assertNotIn("copy", cmds, msg=calls)
+                self.assertIn("delete", cmds, msg=calls)
+                deleted = self.delete_files_log.read_text(
+                    encoding="utf-8"
+                ).splitlines()
+                self.assertEqual(deleted, [enc_name])
                 self.assertFalse(self.resume_stage_file.exists())
                 self.assertEqual(list(self.tmp.glob("tmp.*")), [])
                 self.assertEqual(list(self.tmp.rglob("sign.fifo")), [])
@@ -618,7 +680,9 @@ class TestSparseImagePackaging(unittest.TestCase):
         self.assertIsNotNone(match)
         body = match.group(0)
         self.assertIn("package_sparse_image /btrfs.img -", body)
+        self.assertIn("s3_rclone rcat", body)
         self.assertNotIn("${image_file}", body)
+        self.assertNotIn("${encrypted_file}", body)
         self.assertNotRegex(body, r"\bzstd\b")
         self.assertNotIn(".img.zst", text)
 

@@ -54,9 +54,14 @@ tar() {
 s3_rclone() {
     local IFS=' '
     printf '%s\n' "$*" >> "${RCLONE_LOG}"
-    if [[ -n "$(find "${TMP_DIR}" -name '*.img.tar.zst')" ]]; then
-        printf 'FAIL: plaintext .img.tar.zst materialized on disk\n' >&2
+    if [[ -n "$(find "${TMP_DIR}" \
+        \( -name '*.img.tar.zst' -o -name '*.img.tar.zst.gpg' \))" ]]; then
+        printf 'FAIL: archive materialized on disk\n' >&2
         return 1
+    fi
+    if [[ "${1}" == "rcat" ]]; then
+        cat > /dev/null
+        return 0
     fi
     local prev="" arg
     for arg in "${@}"; do
@@ -111,16 +116,19 @@ assert_log_has "${TAR_LOG}" \
 assert_eq "$(tail --lines=1 "${TAR_LOG}")" "btrfs.img" \
     "tar must archive btrfs.img"
 
-upload_call="$(sed --quiet '1p' "${RCLONE_LOG}")"
-if [[ "${upload_call}" != *"--files-from-raw"* \
-    || "${upload_call}" != *"${EXPECTED_REMOTE}" ]]; then
-    printf 'FAIL: unexpected batched upload: %s\n' "${upload_call}" >&2
+rcat_call="$(sed --quiet '1p' "${RCLONE_LOG}")"
+assert_eq "${rcat_call}" "rcat ${EXPECTED_REMOTE}/${EXPECTED_NAME}" \
+    "publish_resume_stage must stream archive via rclone rcat"
+sig_upload_call="$(sed --quiet '2p' "${RCLONE_LOG}")"
+if [[ "${sig_upload_call}" != *"--files-from-raw"* \
+    || "${sig_upload_call}" != *"${EXPECTED_REMOTE}" ]]; then
+    printf 'FAIL: unexpected .sig upload: %s\n' "${sig_upload_call}" >&2
     exit 1
 fi
-assert_eq "$(sed --quiet '1p' "${FILES_FROM_LOG}")" "${EXPECTED_NAME}" \
-    "batched upload must include .img.tar.zst"
-assert_eq "$(sed --quiet '2p' "${FILES_FROM_LOG}")" "${EXPECTED_NAME}.sig" \
-    "batched upload must include .img.tar.zst.sig"
+assert_eq "$(wc --lines < "${FILES_FROM_LOG}")" "1" \
+    "copy upload must only transfer .sig file"
+assert_eq "$(sed --quiet '1p' "${FILES_FROM_LOG}")" "${EXPECTED_NAME}.sig" \
+    "copy upload must include .img.tar.zst.gpg.sig"
 
 # 2. has_resume_stage queries the exact same .img.tar.zst object
 : > "${RCLONE_LOG}"
