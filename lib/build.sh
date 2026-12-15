@@ -952,7 +952,7 @@ start_binary_packages_mount() {
             create_directory "${_host_binpkgs_dir}"
         else
             _host_binpkgs_dir="$(mktemp --directory \
-                --tmpdir="/var/tmp" "fluffy-binpkgs.XXXXXX")"
+                --tmpdir="/tmp" "fluffy-binpkgs.XXXXXX")"
         fi
     else
         create_directory "${_host_binpkgs_dir}"
@@ -969,7 +969,9 @@ start_binary_packages_mount() {
     create_directory "${mergeddir}"
 
     local rc_sock="${host_binpkgs_base}/rc.sock"
+    local mount_log="${host_binpkgs_base}/rclone-mount.log"
     force_remove "${rc_sock}"
+    force_remove "${mount_log}"
     log_info "Mounting ${lowerdir}"
     s3_rclone mount --attr-timeout "24h" --buffer-size "64M" \
         --dir-cache-time "24h" --poll-interval "0" --rc \
@@ -978,22 +980,41 @@ start_binary_packages_mount() {
         --vfs-cache-mode "full" \
         --vfs-read-ahead "128M" \
         ":s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}" "${lowerdir}" \
-        > /dev/null 2>&1 &
+        > "${mount_log}" 2>&1 &
     local mount_pid="${!}"
 
     local proc_mounts="${_PROC_MOUNTS_FILE:-/proc/mounts}"
-    local timeout=300
+    local timeout="${_BINPKG_MOUNT_TIMEOUT_TICKS:-300}"
+    local mount_exited=0
     while [[ "$(<"${proc_mounts}")" != *" ${lowerdir} "* ]]; do
-        if (( timeout <= 0 )) || ! kill -0 "${mount_pid}" 2> /dev/null; then
+        if ! kill -0 "${mount_pid}" 2> /dev/null; then
+            mount_exited=1
+            break
+        fi
+        if (( timeout <= 0 )); then
             break
         fi
         sleep 0.1
         ((timeout--))
     done
     if [[ "$(<"${proc_mounts}")" != *" ${lowerdir} "* ]]; then
-        kill "${mount_pid}" 2> /dev/null || true
-        wait "${mount_pid}" 2> /dev/null || true
-        log_error "Timed out waiting for rclone mount"
+        local mount_rc=0
+        if (( mount_exited == 1 )); then
+            wait "${mount_pid}" || mount_rc="${?}"
+        else
+            kill "${mount_pid}" 2> /dev/null || true
+            wait "${mount_pid}" 2> /dev/null || true
+        fi
+        if [[ -s "${mount_log}" ]]; then
+            log_warn "rclone mount output:"
+            tail --lines=50 "${mount_log}" >&2 || true
+        fi
+        if (( mount_exited == 1 )); then
+            log_error \
+                "rclone mount exited prematurely (exit code ${mount_rc})"
+        else
+            log_error "Timed out waiting for rclone mount"
+        fi
         return 1
     fi
 
