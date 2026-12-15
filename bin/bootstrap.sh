@@ -115,7 +115,10 @@ if [[ "${resume_phase}" != "stage3" && \
             log_info "Resuming ${resume_phase} on mounted filesystem" \
                 "for ${PROFILE}"
             mount_repos "${SEED_DIR}"
-            install_secureboot_keys "${SEED_DIR}"
+            if [[ "${resume_phase}" != "seed-update" ]] || \
+                (( WORKAROUND == 1 )) || [[ -n "${SEED_STAGE}" ]]; then
+                install_secureboot_keys "${SEED_DIR}"
+            fi
             if [[ "${resume_phase}" == "seed-update" ]]; then
                 need_seed_update=1
             fi
@@ -151,11 +154,11 @@ if [[ "${resume_phase}" != "stage3" && \
                         --newuse --update @world
                     '
             else
-                remove_portage_configuration "${SEED_DIR}"
-                configure_portage "${SEED_DIR}" "${PROFILE}" "stage1"
-                install_secureboot_keys "${SEED_DIR}"
-
-                if [[ -z "${SEED_STAGE}" ]]; then
+                if [[ -n "${SEED_STAGE}" ]]; then
+                    remove_portage_configuration "${SEED_DIR}"
+                    configure_portage "${SEED_DIR}" "${PROFILE}" "stage1"
+                    install_secureboot_keys "${SEED_DIR}"
+                else
                     need_seed_update=1
                     seed_cmd='
                         MAKEOPTS="--jobs='"${make_jobs}"'"
@@ -200,6 +203,12 @@ if [[ "${resume_phase}" != "stage3" && \
             force_remove "${SEED_DIR}"
             force_remove "${SEED_CRIU_DIR}"
             exit "${seed_exit}"
+        fi
+
+        if (( WORKAROUND == 0 )) && [[ -z "${SEED_STAGE}" ]]; then
+            remove_portage_configuration "${SEED_DIR}"
+            configure_portage "${SEED_DIR}" "${PROFILE}" "stage1"
+            install_secureboot_keys "${SEED_DIR}"
         fi
 
         if [[ -n "${RESUME_ID}" ]] && ! has_enough_timeout 600; then
