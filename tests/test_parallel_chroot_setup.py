@@ -770,6 +770,59 @@ cp "{host_binpkgs}/rclone-mount.log" "{log_snapshot}"
                 log_snapshot.read_text(encoding="utf-8"),
             )
 
+    def test_start_binpkg_mount_defaults_to_tmp_for_apparmor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            host_dir_file = root / "host_dir.txt"
+            mount_target_file = root / "mount_target.txt"
+
+            script = f"""
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+unset BINPKGS_HOST_DIR
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+
+rclone() {{
+    if [[ "${{1:-}}" == "rc" ]]; then
+        return 0
+    fi
+    local target="${{*: -1}}"
+    printf "%s\\n" "${{target}}" > "{mount_target_file}"
+    printf "rclone %s fuse.rclone ro 0 0\\n" "${{target}}" >> "{proc_mounts}"
+    return 0
+}}
+
+umount() {{
+    local target="${{*: -1}}"
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \\
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+}}
+
+start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+get_host_binpkgs_dir > "{host_dir_file}"
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            host_dir = host_dir_file.read_text(encoding="utf-8").strip()
+            mount_target = mount_target_file.read_text(encoding="utf-8").strip()
+            self.assertTrue(
+                host_dir.startswith("/tmp/fluffy-binpkgs."),
+                msg=f"Unexpected default host binpkgs dir: {host_dir}",
+            )
+            self.assertFalse(host_dir.startswith("/var/tmp/"))
+            self.assertEqual(mount_target, f"{host_dir}/lower")
+            self.assertFalse(Path(host_dir).exists())
+
 
 class TestParallelChrootSetupStatic(unittest.TestCase):
     def test_all_workflows_use_concurrent_prefetch_helpers(self) -> None:

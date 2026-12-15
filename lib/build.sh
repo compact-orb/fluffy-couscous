@@ -952,7 +952,7 @@ start_binary_packages_mount() {
             create_directory "${_host_binpkgs_dir}"
         else
             _host_binpkgs_dir="$(mktemp --directory \
-                --tmpdir="/var/tmp" "fluffy-binpkgs.XXXXXX")"
+                --tmpdir="/tmp" "fluffy-binpkgs.XXXXXX")"
         fi
     else
         create_directory "${_host_binpkgs_dir}"
