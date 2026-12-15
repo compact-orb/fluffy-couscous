@@ -32,6 +32,9 @@ btrfs() { :; }
 sync() { :; }
 mount() { :; }
 sign_file() {
+    if [[ "${1}" == "-" ]]; then
+        cat > /dev/null
+    fi
     printf 'fake-sig' > "${2}"
 }
 tar() {
@@ -42,11 +45,19 @@ tar() {
             --file=*) out="${arg#--file=}" ;;
         esac
     done
-    printf 'fake-tar' > "${out}"
+    if [[ "${out}" == "-" ]]; then
+        printf 'fake-tar'
+    else
+        printf 'fake-tar' > "${out}"
+    fi
 }
 s3_rclone() {
     local IFS=' '
     printf '%s\n' "$*" >> "${RCLONE_LOG}"
+    if [[ -n "$(find "${TMP_DIR}" -name '*.img.tar.zst')" ]]; then
+        printf 'FAIL: plaintext .img.tar.zst materialized on disk\n' >&2
+        return 1
+    fi
     local prev="" arg
     for arg in "${@}"; do
         if [[ "${prev}" == "--files-from-raw" ]]; then
@@ -92,6 +103,7 @@ TMPDIR="${TMP_DIR}" publish_resume_stage "${TARGET_ROOT}" "${PROFILE}" \
 
 assert_log_has "${TAR_LOG}" "--create" "tar must use --create"
 assert_log_has "${TAR_LOG}" "--directory=/" "tar must use --directory=/"
+assert_log_has "${TAR_LOG}" "--file=-" "tar must stream to stdout via --file=-"
 assert_log_has "${TAR_LOG}" "--sparse" "tar must use --sparse"
 assert_log_has "${TAR_LOG}" \
     "--use-compress-program=zstd --fast=1 --threads=0" \
@@ -150,5 +162,12 @@ assert_log_has "${TAR_LOG}" \
     "package_sparse_image must pass fast zstd"
 assert_eq "$(tail --lines=1 "${TAR_LOG}")" "linux.img" \
     "package_sparse_image must archive basename linux.img"
+
+# 5. package_sparse_image streams to stdout when output_archive is '-'
+stream_out="$(package_sparse_image "${PS4_RAW_DIR}/linux.img" -)"
+assert_eq "${stream_out}" "fake-tar" \
+    "package_sparse_image must write archive bytes to stdout for '-'"
+assert_log_has "${TAR_LOG}" "--file=-" \
+    "package_sparse_image must pass --file=- for stdout"
 
 printf 'ALL SPARSE PACKAGING TESTS PASSED\n'

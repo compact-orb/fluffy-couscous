@@ -1005,16 +1005,27 @@ encrypt_resume_file() {
     local tmp_gnupg=""
     _create_resume_gnupghome tmp_gnupg || return 1
 
+    local -a out_args=()
+    if [[ "${output_file}" != "-" ]]; then
+        out_args=(--output "${output_file}")
+    fi
+    local -a in_args=()
+    if [[ "${input_file}" != "-" ]]; then
+        in_args=(-- "${input_file}")
+    fi
+
     local gpg_rc=0
     gpg --batch --cipher-algo AES256 --compress-algo none \
-        --homedir "${tmp_gnupg}" --no-symkey-cache --output "${output_file}" \
+        --homedir "${tmp_gnupg}" --no-symkey-cache "${out_args[@]}" \
         --passphrase-fd 3 --pinentry-mode loopback --symmetric --yes \
-        -- "${input_file}" 3<<< "${RESUME_ENCRYPTION_KEY}" || gpg_rc="${?}"
+        "${in_args[@]}" 3<<< "${RESUME_ENCRYPTION_KEY}" || gpg_rc="${?}"
 
     cleanup_isolated_gnupghome "${tmp_gnupg}"
 
     if (( gpg_rc != 0 )); then
-        force_remove "${output_file}"
+        if [[ "${output_file}" != "-" ]]; then
+            force_remove "${output_file}"
+        fi
         log_error "Failed to encrypt resume archive ${input_file}"
         return 1
     fi

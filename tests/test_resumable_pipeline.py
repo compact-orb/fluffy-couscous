@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -44,6 +45,7 @@ class TestPublishResumeStage(unittest.TestCase):
         fail_on_call: int = 0,
         use_or_list: bool = False,
         upload_capture_dir: Path | None = None,
+        extra_stubs: str = "",
     ) -> subprocess.CompletedProcess[str]:
         capture_snippet = ""
         if upload_capture_dir is not None:
@@ -83,10 +85,20 @@ tar() {{
             --file=*) out="${{arg#--file=}}" ;;
         esac
     done
-    printf 'fake-criu-memory-image' > "${{out}}"
+    if [[ "${{out}}" == "-" ]]; then
+        printf 'fake-criu-memory-image'
+    else
+        printf 'fake-criu-memory-image' > "${{out}}"
+    fi
 }}
 sign_file() {{
-    printf 'fake-sig:%s' "$(basename "$1")" > "$2"
+    if [[ "$1" == "-" ]]; then
+        local digest
+        digest="$(sha256sum | awk '{{print $1}}')"
+        printf 'fake-sig-sha256:%s' "${{digest}}" > "$2"
+    else
+        printf 'fake-sig:%s' "$(basename "$1")" > "$2"
+    fi
 }}
 s3_rclone() {{
     RCLONE_CALLS=$(( RCLONE_CALLS + 1 ))
@@ -106,6 +118,7 @@ s3_rclone() {{
     fi
     return 0
 }}
+{extra_stubs}
 """
         if resume_stage_file is not None:
             script += f'export RESUME_STAGE_FILE="{resume_stage_file}"\n'
@@ -166,6 +179,7 @@ s3_rclone() {{
         tar_args = self.tar_log.read_text(encoding="utf-8").splitlines()
         self.assertIn("--create", tar_args)
         self.assertIn("--directory=/", tar_args)
+        self.assertIn("--file=-", tar_args)
         self.assertIn("--sparse", tar_args)
         self.assertIn(
             "--use-compress-program=zstd --fast=1 --threads=0", tar_args
@@ -223,11 +237,13 @@ s3_rclone() {{
         self.assertTrue(enc_path.is_file())
         self.assertTrue(sig_path.is_file())
         # Plaintext must not appear in the uploaded object.
-        self.assertNotIn(b"fake-criu-memory-image", enc_path.read_bytes())
-        # Signature was generated over the encrypted file (encrypt-then-sign).
-        self.assertEqual(
-            sig_path.read_text(encoding="utf-8"), f"fake-sig:{enc_name}"
+        ciphertext = enc_path.read_bytes()
+        self.assertNotIn(b"fake-criu-memory-image", ciphertext)
+        # Signature was generated over the exact ciphertext bytes.
+        expected_sig = (
+            f"fake-sig-sha256:{hashlib.sha256(ciphertext).hexdigest()}"
         )
+        self.assertEqual(sig_path.read_text(encoding="utf-8"), expected_sig)
 
         # Decrypting with the wrong key fails.
         bad_script = f"""
@@ -257,6 +273,78 @@ RESUME_ENCRYPTION_KEY="{key}" decrypt_resume_file "{enc_path}"
         )
         self.assertEqual(good.returncode, 0, msg=good.stderr)
         self.assertEqual(good.stdout, "fake-criu-memory-image")
+
+    def test_never_materializes_plaintext_archive_on_disk(self) -> None:
+        plaintext_log = self.tmp / "plaintext-check.log"
+        stubs = f"""
+sign_file() {{
+    find "${{TMPDIR}}" -name '*.img.tar.zst' >> "{plaintext_log}"
+    local digest
+    digest="$(sha256sum | awk '{{print $1}}')"
+    printf 'fake-sig-sha256:%s' "${{digest}}" > "$2"
+}}
+"""
+        result = self._run_publish_resume_stage(
+            stage_type="stage3",
+            extra_stubs=stubs,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual(
+            plaintext_log.read_text(encoding="utf-8").strip(), ""
+        )
+        self.assertEqual(list(self.tmp.glob("tmp.*")), [])
+
+    def test_fails_closed_on_pipeline_stage_errors(self) -> None:
+        stage_stubs = {
+            "package_sparse_image": "package_sparse_image() { return 1; }",
+            "encrypt_resume_file": "encrypt_resume_file() { return 1; }",
+            "tee": "tee() { return 1; }",
+            "sign_file": "sign_file() { return 1; }",
+        }
+        for stage, stub in stage_stubs.items():
+            with self.subTest(stage=stage):
+                self.call_log.unlink(missing_ok=True)
+                self.resume_stage_file.unlink(missing_ok=True)
+                result = self._run_publish_resume_stage(
+                    stage_type="stage3",
+                    resume_stage_file=str(self.resume_stage_file),
+                    use_or_list=True,
+                    extra_stubs=stub,
+                )
+                self.assertEqual(result.returncode, 42, msg=result.stderr)
+                self.assertFalse(self.call_log.exists())
+                self.assertFalse(self.resume_stage_file.exists())
+                self.assertEqual(list(self.tmp.glob("tmp.*")), [])
+                self.assertEqual(list(self.tmp.rglob("sign.fifo")), [])
+
+    def test_encrypt_resume_file_supports_streaming_and_file_modes(
+        self,
+    ) -> None:
+        plain_file = self.tmp / "plain.bin"
+        enc_file = self.tmp / "file.gpg"
+        stream_enc = self.tmp / "stream.gpg"
+        plain_file.write_text("stream-and-file-payload", encoding="utf-8")
+        script = f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+export RESUME_ENCRYPTION_KEY="unit-test-key"
+encrypt_resume_file "{plain_file}" "{enc_file}"
+encrypt_resume_file - - < "{plain_file}" > "{stream_enc}"
+dec_file="$(decrypt_resume_file "{enc_file}")"
+dec_stream="$(decrypt_resume_file "{stream_enc}")"
+[[ "${{dec_file}}" == "stream-and-file-payload" ]]
+[[ "${{dec_stream}}" == "stream-and-file-payload" ]]
+"""
+        env = os.environ.copy()
+        env["TMPDIR"] = str(self.tmp)
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
 
 
 class TestResumableWorkflowStructure(unittest.TestCase):
@@ -529,7 +617,8 @@ class TestSparseImagePackaging(unittest.TestCase):
         )
         self.assertIsNotNone(match)
         body = match.group(0)
-        self.assertIn('package_sparse_image /btrfs.img "${image_file}"', body)
+        self.assertIn("package_sparse_image /btrfs.img -", body)
+        self.assertNotIn("${image_file}", body)
         self.assertNotRegex(body, r"\bzstd\b")
         self.assertNotIn(".img.zst", text)
 
