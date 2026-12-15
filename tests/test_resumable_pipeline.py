@@ -869,5 +869,274 @@ finish_stage_build() {{
         )
 
 
+class TestBootstrapSeedPortageOrdering(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="bootstrap-seed-order-"))
+        self.repo_dir = self.tmp / "repo"
+        (self.repo_dir / "bin").mkdir(parents=True)
+        (self.repo_dir / "lib").mkdir(parents=True)
+        (self.repo_dir / "config").mkdir(parents=True)
+        (self.repo_dir / "keys").mkdir(parents=True)
+
+        shutil.copy2(
+            REPO_ROOT / "bin" / "bootstrap.sh",
+            self.repo_dir / "bin" / "bootstrap.sh",
+        )
+        shutil.copy2(
+            REPO_ROOT / "lib" / "common.sh",
+            self.repo_dir / "lib" / "common.sh",
+        )
+        shutil.copy2(
+            REPO_ROOT / "lib" / "workaround.sh",
+            self.repo_dir / "lib" / "workaround.sh",
+        )
+        shutil.copy2(
+            REPO_ROOT / "config" / "env",
+            self.repo_dir / "config" / "env",
+        )
+        self.events_log = self.tmp / "events.log"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run_bootstrap(
+        self,
+        *,
+        extra_args: list[str] | None = None,
+        seed_update_exit: int = 0,
+        resume_stage: str = "",
+        timeout: str = "330m",
+        start_time: int | None = None,
+        resume_id: str = "12345",
+    ) -> subprocess.CompletedProcess[str]:
+        self.events_log.unlink(missing_ok=True)
+        if start_time is None:
+            start_time = int(time.time()) - 60
+
+        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        stubs = f"""
+EVENTS_LOG="{self.events_log}"
+SEED_UPDATE_EXIT="{seed_update_exit}"
+MOCK_RESUME_STAGE="{resume_stage}"
+
+_record() {{
+    local IFS=' '
+    printf '%s\\n' "$*" >> "${{EVENTS_LOG}}"
+}}
+
+check_root() {{ :; }}
+check_required_commands() {{ :; }}
+copy_file() {{ :; }}
+create_file() {{ :; }}
+chroot_install_file() {{ :; }}
+chroot_create_directory() {{
+    mkdir --parents "$2"
+}}
+resolve_resume_stage() {{
+    if [[ -n "${{MOCK_RESUME_STAGE}}" ]]; then
+        if [[ "${{MOCK_RESUME_STAGE}}" != "seed-ready" ]]; then
+            mkdir --parents "${{SEED_CRIU_DIR}}"
+        fi
+        printf '%s\\n' "${{MOCK_RESUME_STAGE}}"
+        return 0
+    fi
+    return 1
+}}
+prepare_chroot_environment() {{
+    mkdir --parents "${{BUILD_DIR}}/seed/tmp/stage/var/cache/edb"
+    _record "prepare_chroot_environment"
+}}
+remove_portage_configuration() {{
+    _record "remove_portage_configuration"
+}}
+configure_portage() {{
+    _record "configure_portage" "$3"
+}}
+install_secureboot_keys() {{
+    _record "install_secureboot_keys"
+}}
+install_portage_gpg_key() {{ :; }}
+mount_repos() {{ :; }}
+unmount_repos() {{ _record "unmount_repos"; }}
+unmount_signing_keys() {{ _record "unmount_signing_keys"; }}
+start_binary_packages_mount() {{ :; }}
+finish_binary_packages_mount() {{ :; }}
+chroot_run() {{
+    local target_dir="$1"
+    local cmd="${{2:-}}"
+    if [[ "${{target_dir}}" == "${{STAGE_DIR}}" ]]; then
+        _record "chroot_run" "stage3"
+        return 0
+    fi
+    if [[ "${{cmd}}" == *"/tmp/build.py"* ]]; then
+        mkdir --parents "${{SEED_STAGE_BIND_DIR}}/var/cache/edb"
+        _record "chroot_run" "stage1"
+        return 0
+    fi
+    if [[ "${{cmd}}" == *"sys-apps/baselayout"* ]]; then
+        _record "chroot_run" "stage1-baselayout"
+        return 0
+    fi
+    if [[ "${{cmd}}" == *"dev-lang/perl"* ]]; then
+        _record "chroot_run" "workaround-seed-update" \
+            "${{CHROOT_CRIU_RESUME:-0}}"
+        return "${{SEED_UPDATE_EXIT}}"
+    fi
+    if [[ "${{cmd}}" == *"--getbinpkg"* && "${{cmd}}" == *"@world"* ]]; then
+        if (( WORKAROUND == 1 )); then
+            _record "chroot_run" "workaround-world"
+            return 0
+        fi
+        _record "chroot_run" "seed-update" "${{CHROOT_CRIU_RESUME:-0}}"
+        return "${{SEED_UPDATE_EXIT}}"
+    fi
+    if [[ -z "${{cmd}}" && "${{CHROOT_CRIU_RESUME:-0}}" == "1" ]]; then
+        _record "chroot_run" "seed-update" "${{CHROOT_CRIU_RESUME:-0}}"
+        return "${{SEED_UPDATE_EXIT}}"
+    fi
+    _record "chroot_run" "workaround-prep"
+    return 0
+}}
+publish_resume_stage() {{
+    _record "publish_resume_stage" "$4"
+}}
+clear_resume_stage() {{
+    shift 2
+    _record "clear_resume_stage" "$@"
+}}
+finish_stage_build() {{
+    _record "finish_stage_build" "$4"
+}}
+"""
+        (self.repo_dir / "lib" / "build.sh").write_text(
+            build_sh + "\n" + stubs, encoding="utf-8"
+        )
+
+        cmd = [
+            "bash",
+            str(self.repo_dir / "bin" / "bootstrap.sh"),
+            "--profile",
+            "automatic-journey:amd64/x86-64-v3/gnome",
+            "--timeout",
+            timeout,
+            "--start-time",
+            str(start_time),
+        ]
+        if resume_id:
+            cmd.extend(["--resume-id", resume_id])
+        if extra_args:
+            cmd.extend(extra_args)
+
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+
+    def test_default_seed_runs_binpkg_update_before_stage1_portage(
+        self,
+    ) -> None:
+        result = self._run_bootstrap()
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+        events = self.events_log.read_text(encoding="utf-8").splitlines()
+        seed_idx = events.index("chroot_run seed-update 0")
+        rm_idx = events.index("remove_portage_configuration")
+        cfg_idx = events.index("configure_portage stage1")
+        sb_idx = events.index("install_secureboot_keys")
+        baselayout_idx = events.index("chroot_run stage1-baselayout")
+        stage1_idx = events.index("chroot_run stage1")
+
+        self.assertLess(seed_idx, rm_idx, msg=events)
+        self.assertLess(rm_idx, cfg_idx, msg=events)
+        self.assertLess(cfg_idx, sb_idx, msg=events)
+        self.assertLess(sb_idx, baselayout_idx, msg=events)
+        self.assertLess(baselayout_idx, stage1_idx, msg=events)
+        self.assertEqual(events.count("configure_portage stage1"), 1)
+
+    def test_seed_update_timeout_and_resume_preserves_portage_order(
+        self,
+    ) -> None:
+        first = self._run_bootstrap(seed_update_exit=124)
+        self.assertEqual(first.returncode, 0, msg=first.stderr)
+
+        first_events = self.events_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("chroot_run seed-update 0", first_events)
+        self.assertIn("publish_resume_stage seed-update", first_events)
+        self.assertNotIn("remove_portage_configuration", first_events)
+        self.assertNotIn("configure_portage stage1", first_events)
+        self.assertNotIn("install_secureboot_keys", first_events)
+
+        resumed = self._run_bootstrap(
+            extra_args=["--resume"],
+            resume_stage="seed-update",
+            seed_update_exit=0,
+        )
+        self.assertEqual(resumed.returncode, 0, msg=resumed.stderr)
+
+        resumed_events = self.events_log.read_text(
+            encoding="utf-8"
+        ).splitlines()
+        seed_idx = resumed_events.index("chroot_run seed-update 1")
+        rm_idx = resumed_events.index("remove_portage_configuration")
+        cfg_idx = resumed_events.index("configure_portage stage1")
+        sb_idx = resumed_events.index("install_secureboot_keys")
+        baselayout_idx = resumed_events.index("chroot_run stage1-baselayout")
+        stage1_idx = resumed_events.index("chroot_run stage1")
+
+        self.assertLess(seed_idx, rm_idx, msg=resumed_events)
+        self.assertLess(rm_idx, cfg_idx, msg=resumed_events)
+        self.assertLess(cfg_idx, sb_idx, msg=resumed_events)
+        self.assertLess(sb_idx, baselayout_idx, msg=resumed_events)
+        self.assertLess(baselayout_idx, stage1_idx, msg=resumed_events)
+        self.assertEqual(resumed_events.count("configure_portage stage1"), 1)
+
+    def test_seed_stage_applies_stage1_portage_immediately(self) -> None:
+        result = self._run_bootstrap(
+            extra_args=[
+                "--seed-stage",
+                "gentoo:default/linux/amd64/23.0",
+            ],
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+        events = self.events_log.read_text(encoding="utf-8").splitlines()
+        self.assertFalse(
+            any(e.startswith("chroot_run seed-update") for e in events),
+            msg=events,
+        )
+        prep_idx = events.index("prepare_chroot_environment")
+        rm_idx = events.index("remove_portage_configuration")
+        cfg_idx = events.index("configure_portage stage1")
+        sb_idx = events.index("install_secureboot_keys")
+        baselayout_idx = events.index("chroot_run stage1-baselayout")
+
+        self.assertLess(prep_idx, rm_idx, msg=events)
+        self.assertLess(rm_idx, cfg_idx, msg=events)
+        self.assertLess(cfg_idx, sb_idx, msg=events)
+        self.assertLess(sb_idx, baselayout_idx, msg=events)
+        self.assertEqual(events.count("configure_portage stage1"), 1)
+
+    def test_workaround_applies_stage1_portage_before_workaround_update(
+        self,
+    ) -> None:
+        result = self._run_bootstrap(extra_args=["--workaround"])
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+        events = self.events_log.read_text(encoding="utf-8").splitlines()
+        world_idx = events.index("chroot_run workaround-world")
+        rm_idx = events.index("remove_portage_configuration")
+        cfg_idx = events.index("configure_portage stage1")
+        sb_idx = events.index("install_secureboot_keys")
+        seed_idx = events.index("chroot_run workaround-seed-update 0")
+
+        self.assertLess(world_idx, rm_idx, msg=events)
+        self.assertLess(rm_idx, cfg_idx, msg=events)
+        self.assertLess(cfg_idx, sb_idx, msg=events)
+        self.assertLess(sb_idx, seed_idx, msg=events)
+        self.assertEqual(events.count("configure_portage stage1"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
