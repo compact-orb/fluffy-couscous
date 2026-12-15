@@ -991,7 +991,7 @@ unmount_binary_packages() {
 # Inspects the OverlayFS upperdir for whiteout character devices (0,0), opaque
 # directories (trusted.overlay.opaque / user.overlay.opaque), and regular files
 # so upload_mounted_binary_packages can choose between skipping, delta copying,
-# targeted whiteout deletion, or falling back to a full merged sync.
+# targeted delta deletion, or falling back to a full merged sync.
 _inspect_binpkg_upperdir() {
     local upperdir="${1}"
     local lowerdir="${2:-}"
@@ -1016,6 +1016,8 @@ has_packages = False
 has_whiteouts = False
 upload_paths = []
 delete_paths = []
+opaque_dirs = set()
+opaque_lower_paths = []
 opaque_attrs = ("trusted.overlay.opaque", "user.overlay.opaque")
 has_lowerdir = bool(lowerdir) and os.path.isdir(lowerdir)
 
@@ -1051,6 +1053,69 @@ def raise_oserror(err):
     raise err
 
 
+def collect_lower_tree(lower_entry, out_paths):
+    try:
+        for ldirpath, ldirnames, lfilenames in os.walk(
+            lower_entry, followlinks=False, onerror=raise_oserror
+        ):
+            for lname in ldirnames:
+                lentry = os.path.join(ldirpath, lname)
+                try:
+                    lst = os.lstat(lentry)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(lst.st_mode):
+                    lrel = os.path.relpath(lentry, lowerdir)
+                    if is_unsafe_path(lrel):
+                        fallback_sync()
+                    out_paths.append(lrel)
+            for lname in lfilenames:
+                lentry = os.path.join(ldirpath, lname)
+                lrel = os.path.relpath(lentry, lowerdir)
+                if is_unsafe_path(lrel):
+                    fallback_sync()
+                out_paths.append(lrel)
+    except OSError:
+        fallback_sync()
+
+
+def has_opaque_ancestor(dirpath):
+    if dirpath == upperdir:
+        return False
+    parent = os.path.dirname(dirpath)
+    while True:
+        if parent in opaque_dirs:
+            return True
+        if parent == upperdir:
+            return False
+        parent = os.path.dirname(parent)
+
+
+def record_opaque_dir(dirpath):
+    if not has_lowerdir:
+        fallback_sync()
+    if has_opaque_ancestor(dirpath):
+        return
+    opaque_dirs.add(dirpath)
+    if dirpath == upperdir:
+        collect_lower_tree(lowerdir, opaque_lower_paths)
+        return
+    relpath = os.path.relpath(dirpath, upperdir)
+    if is_unsafe_path(relpath):
+        fallback_sync()
+    lower_entry = os.path.join(lowerdir, relpath)
+    try:
+        lower_st = os.lstat(lower_entry)
+    except FileNotFoundError:
+        return
+    except OSError:
+        fallback_sync()
+    if stat.S_ISDIR(lower_st.st_mode):
+        collect_lower_tree(lower_entry, opaque_lower_paths)
+    else:
+        opaque_lower_paths.append(relpath)
+
+
 def record_whiteout(relpath):
     global has_whiteouts
     has_whiteouts = True
@@ -1064,36 +1129,14 @@ def record_whiteout(relpath):
         except OSError:
             fallback_sync()
         if stat.S_ISDIR(lower_st.st_mode):
-            try:
-                for ldirpath, ldirnames, lfilenames in os.walk(
-                    lower_entry, followlinks=False, onerror=raise_oserror
-                ):
-                    for lname in ldirnames:
-                        lentry = os.path.join(ldirpath, lname)
-                        try:
-                            lst = os.lstat(lentry)
-                        except FileNotFoundError:
-                            continue
-                        if stat.S_ISLNK(lst.st_mode):
-                            lrel = os.path.relpath(lentry, lowerdir)
-                            if is_unsafe_path(lrel):
-                                fallback_sync()
-                            delete_paths.append(lrel)
-                    for lname in lfilenames:
-                        lentry = os.path.join(ldirpath, lname)
-                        lrel = os.path.relpath(lentry, lowerdir)
-                        if is_unsafe_path(lrel):
-                            fallback_sync()
-                        delete_paths.append(lrel)
-            except OSError:
-                fallback_sync()
+            collect_lower_tree(lower_entry, delete_paths)
             return
     delete_paths.append(relpath)
 
 
 for dirpath, dirnames, filenames in os.walk(upperdir, followlinks=False):
     if is_opaque(dirpath):
-        fallback_sync()
+        record_opaque_dir(dirpath)
     kept_dirnames = []
     for name in dirnames:
         entry = os.path.join(dirpath, name)
@@ -1130,6 +1173,14 @@ for dirpath, dirnames, filenames in os.walk(upperdir, followlinks=False):
         else:
             upload_paths.append(relpath)
 
+if opaque_lower_paths:
+    surviving_paths = set(upload_paths)
+    if has_packages:
+        surviving_paths.add("Packages")
+    for path in opaque_lower_paths:
+        if path not in surviving_paths:
+            delete_paths.append(path)
+
 if upload_list_path:
     with open(upload_list_path, "w", encoding="utf-8") as fh:
         for path in sorted(set(upload_paths)):
@@ -1140,7 +1191,7 @@ if delete_list_path:
         for path in sorted(set(delete_paths)):
             fh.write(f"{path}\n")
 
-if has_whiteouts:
+if delete_paths or has_whiteouts:
     print("delta_delete")
 elif upload_paths and has_packages:
     print("copy_both")
@@ -1191,7 +1242,8 @@ upload_mounted_binary_packages() {
             # Sync the merged OverlayFS mount so newly built packages are
             # uploaded and any packages removed or replaced in the upper layer
             # are pruned on S3.
-            s3_rclone sync "${binpkgs_dir}" "${remote}" || exit_code="${?}"
+            s3_rclone sync --fast-list "${binpkgs_dir}" "${remote}" \
+                || exit_code="${?}"
             ;;
         delta_delete)
             log_info "Applying delta binary package changes from ${upperdir}"
@@ -1490,6 +1542,17 @@ chroot_run_criu() {
         tunables_export="export GLIBC_TUNABLES=${quoted_tunables}"
     fi
 
+    local criu_verbosity="${CRIU_VERBOSITY:-2}"
+    case "${criu_verbosity}" in
+        1|2|3|4)
+            ;;
+        *)
+            log_warn \
+                "Invalid CRIU_VERBOSITY '${criu_verbosity}'; using 2"
+            criu_verbosity="2"
+            ;;
+    esac
+
     local -a ext_dump_args=()
     local -a ext_restore_args=()
     collect_criu_ext_mount_maps "${real_target_root}" \
@@ -1543,7 +1606,7 @@ chroot_run_criu() {
             --restore-detached \
             --root "${real_target_root}" \
             --tcp-close \
-            --verbosity=4 \
+            --verbosity="${criu_verbosity}" \
             "${ext_restore_args[@]}"; then
             if _is_safe_chroot_file "${criu_dir}" \
                 "${criu_dir}/restore.log"; then
@@ -1701,7 +1764,7 @@ exit \"\${rc}\"" "0755" || return 1
                 --network-lock "skip" \
                 --tcp-close \
                 --tree "${ns_init_pid}" \
-                --verbosity=4 \
+                --verbosity="${criu_verbosity}" \
                 "${ext_dump_args[@]}"; then
                 if _is_safe_chroot_file "${criu_dir}" \
                     "${criu_dir}/dump.log"; then
@@ -1720,6 +1783,9 @@ exit \"\${rc}\"" "0755" || return 1
                 return 1
             fi
 
+            local dump_log="${criu_dir}/dump.log"
+            validate_chroot_path "${criu_dir}" "${dump_log}" || return 1
+            rm --force "${dump_log}"
             log_info "CRIU checkpoint saved to ${criu_dir}"
             if [[ -n "${unshare_pid}" ]]; then
                 wait "${unshare_pid}" 2> /dev/null || true

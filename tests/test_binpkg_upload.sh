@@ -303,7 +303,7 @@ expected_dir_deletes="$(printf '%s\n%s' \
 assert_eq "$(cat "${MANIFEST_DIR}/call_1.txt")" "${expected_dir_deletes}" \
     "directory whiteout must expand all lowerdir descendant files"
 
-# 10. Unsafe path (newline in filename) -> fallback to sync
+# 10. Unsafe path (newline in filename) -> fallback to sync --fast-list
 UPPER_UNSAFE="${TMP_DIR}/upper_unsafe"
 mkdir --parents "${UPPER_UNSAFE}/app-misc"
 printf 'bad\n' > "${UPPER_UNSAFE}/app-misc/bad"$'\n'"name.gpkg.tar"
@@ -312,13 +312,21 @@ upload_mounted_binary_packages "${TARGET_ROOT}" "${PROFILE}" "${UPPER_UNSAFE}"
 assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
     "unsafe path must make 1 sync call"
 assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
-    "sync ${TARGET_ROOT}/var/cache/binpkgs ${EXPECTED_REMOTE}" \
-    "unsafe path must fall back to s3_rclone sync on merged mount"
+    "sync --fast-list ${TARGET_ROOT}/var/cache/binpkgs ${EXPECTED_REMOTE}" \
+    "unsafe path must fall back to s3_rclone sync --fast-list on merged mount"
 
-# 11. Opaque directory upperdir (trusted.overlay.opaque=y) -> fallback to sync
+# 11. Opaque directory without lowerdir -> fallback to sync --fast-list
 UPPER_OPAQUE="${TMP_DIR}/upper_opaque"
 mkdir --parents "${UPPER_OPAQUE}/app-misc"
 SETXATTR_PY='import os, sys; os.setxattr(sys.argv[1], sys.argv[2], b"y")'
+set_opaque_dir() {
+    local target="${1}"
+    if (( EUID == 0 )); then
+        python3 -c "${SETXATTR_PY}" "${target}" "trusted.overlay.opaque"
+    else
+        python3 -c "${SETXATTR_PY}" "${target}" "user.overlay.opaque"
+    fi
+}
 if (( EUID == 0 )); then
     python3 -c "${SETXATTR_PY}" \
         "${UPPER_OPAQUE}/app-misc" "trusted.overlay.opaque"
@@ -340,7 +348,7 @@ elif sudo -n true 2> /dev/null; then
          source '${REPO_ROOT}/lib/build.sh'; \
          _inspect_binpkg_upperdir '${UPPER_OPAQUE}'")"
     assert_eq "${mode}" "sync" \
-        "trusted.overlay.opaque=y must be detected as sync"
+        "trusted.overlay.opaque=y without lowerdir must be detected as sync"
     # Also verify end-to-end upload_mounted_binary_packages via user xattr.
     python3 -c "${SETXATTR_PY}" \
         "${UPPER_OPAQUE}/app-misc" "user.overlay.opaque"
@@ -351,10 +359,157 @@ else
         "${UPPER_OPAQUE}"
 fi
 assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
-    "opaque dir upperdir must make 1 sync call"
+    "opaque dir without lowerdir must make 1 sync call"
 assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
-    "sync ${TARGET_ROOT}/var/cache/binpkgs ${EXPECTED_REMOTE}" \
-    "opaque dir upperdir must fall back to s3_rclone sync on merged mount"
+    "sync --fast-list ${TARGET_ROOT}/var/cache/binpkgs ${EXPECTED_REMOTE}" \
+    "opaque dir without lowerdir must fall back to s3_rclone sync --fast-list"
+
+# 12. Opaque dir with lowerdir: delete old, replace existing, add new + Packages
+LOWER_OPQ="${TMP_DIR}/lower_opq"
+mkdir --parents "${LOWER_OPQ}/app-misc/sub" "${LOWER_OPQ}/sys-libs"
+printf 'old\n' > "${LOWER_OPQ}/app-misc/old-1.0-1.gpkg.tar"
+printf 'oldsub\n' > "${LOWER_OPQ}/app-misc/sub/oldsub-1.0-1.gpkg.tar"
+printf 'orig\n' > "${LOWER_OPQ}/app-misc/replace-1.0-1.gpkg.tar"
+printf 'keep\n' > "${LOWER_OPQ}/sys-libs/untouched-1.0-1.gpkg.tar"
+UPPER_OPQ="${TMP_DIR}/upper_opq"
+mkdir --parents "${UPPER_OPQ}/app-misc"
+set_opaque_dir "${UPPER_OPQ}/app-misc"
+printf 'replaced\n' > "${UPPER_OPQ}/app-misc/replace-1.0-1.gpkg.tar"
+printf 'new\n' > "${UPPER_OPQ}/app-misc/new-2.0-1.gpkg.tar"
+printf 'PACKAGES\n' > "${UPPER_OPQ}/Packages"
+reset_log
+upload_mounted_binary_packages "${TARGET_ROOT}" "${PROFILE}" \
+    "${UPPER_OPQ}" "${LOWER_OPQ}"
+assert_no_sync "opaque dir with lowerdir (delete + replace + add + Packages)"
+assert_eq "$(wc --lines < "${CALL_LOG}")" "3" \
+    "opaque dir with uploads, Packages, and deletes must make 3 calls"
+call1="$(sed --quiet '1p' "${CALL_LOG}")"
+copy_suffix="--no-traverse ${UPPER_OPQ} ${EXPECTED_REMOTE}"
+if [[ "${call1}" != "copy --files-from-raw "*" ${copy_suffix}" ]]; then
+    printf 'FAIL: first call must copy upload manifest\n  actual: %s\n' \
+        "${call1}" >&2
+    exit 1
+fi
+expected_opq_uploads="$(printf '%s\n%s' \
+    "app-misc/new-2.0-1.gpkg.tar" \
+    "app-misc/replace-1.0-1.gpkg.tar")"
+assert_eq "$(cat "${MANIFEST_DIR}/call_1.txt")" "${expected_opq_uploads}" \
+    "opaque dir upload manifest must contain new and replaced archives"
+assert_eq "$(sed --quiet '2p' "${CALL_LOG}")" \
+    "copy --no-traverse ${UPPER_OPQ}/Packages ${EXPECTED_REMOTE}" \
+    "second call must upload Packages index before deletes"
+call3="$(sed --quiet '3p' "${CALL_LOG}")"
+if [[ "${call3}" != \
+    "delete --files-from-raw "*" --no-traverse ${EXPECTED_REMOTE}" ]]; then
+    printf 'FAIL: third call must run targeted delete\n  actual: %s\n' \
+        "${call3}" >&2
+    exit 1
+fi
+expected_opq_deletes="$(printf '%s\n%s' \
+    "app-misc/old-1.0-1.gpkg.tar" \
+    "app-misc/sub/oldsub-1.0-1.gpkg.tar")"
+assert_eq "$(cat "${MANIFEST_DIR}/call_3.txt")" "${expected_opq_deletes}" \
+    "opaque dir delete manifest must exclude surviving and untouched files"
+
+# 13. Opaque dir over empty/missing lowerdir subtrees -> additive copy, no sync
+LOWER_OPQ_EMPTY="${TMP_DIR}/lower_opq_empty"
+mkdir --parents "${LOWER_OPQ_EMPTY}/app-empty" "${LOWER_OPQ_EMPTY}/sys-libs"
+printf 'keep\n' > "${LOWER_OPQ_EMPTY}/sys-libs/untouched-1.0-1.gpkg.tar"
+UPPER_OPQ_EMPTY="${TMP_DIR}/upper_opq_empty"
+mkdir --parents "${UPPER_OPQ_EMPTY}/app-empty" "${UPPER_OPQ_EMPTY}/app-new"
+set_opaque_dir "${UPPER_OPQ_EMPTY}/app-empty"
+set_opaque_dir "${UPPER_OPQ_EMPTY}/app-new"
+printf 'added\n' > "${UPPER_OPQ_EMPTY}/app-new/added-1.0-1.gpkg.tar"
+reset_log
+upload_mounted_binary_packages "${TARGET_ROOT}" "${PROFILE}" \
+    "${UPPER_OPQ_EMPTY}" "${LOWER_OPQ_EMPTY}"
+assert_no_sync "opaque dir over empty/missing lowerdir subtrees"
+assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
+    "opaque dir with no lowerdir deletions must make 1 copy call"
+assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
+    "copy --no-traverse ${UPPER_OPQ_EMPTY} ${EXPECTED_REMOTE}" \
+    "opaque dir with only new files must run copy --no-traverse"
+
+# 14. Nested opaque dirs and opaque dir replacing lowerdir file/symlink
+LOWER_NESTED="${TMP_DIR}/lower_nested"
+mkdir --parents "${LOWER_NESTED}/app-misc/nested"
+printf 'oldtop\n' > "${LOWER_NESTED}/app-misc/old-top-1.0-1.gpkg.tar"
+printf 'oldnest\n' > "${LOWER_NESTED}/app-misc/nested/old-nest-1.0-1.gpkg.tar"
+printf 'file\n' > "${LOWER_NESTED}/replaced-file"
+ln --symbolic "replaced-file" "${LOWER_NESTED}/replaced-link"
+UPPER_NESTED="${TMP_DIR}/upper_nested"
+mkdir --parents "${UPPER_NESTED}/app-misc/nested" \
+    "${UPPER_NESTED}/replaced-file" "${UPPER_NESTED}/replaced-link"
+set_opaque_dir "${UPPER_NESTED}/app-misc"
+set_opaque_dir "${UPPER_NESTED}/app-misc/nested"
+set_opaque_dir "${UPPER_NESTED}/replaced-file"
+set_opaque_dir "${UPPER_NESTED}/replaced-link"
+printf 'kept\n' > "${UPPER_NESTED}/app-misc/nested/kept-1.0-1.gpkg.tar"
+printf 'child\n' > "${UPPER_NESTED}/replaced-file/child-1.0-1.gpkg.tar"
+reset_log
+upload_mounted_binary_packages "${TARGET_ROOT}" "${PROFILE}" \
+    "${UPPER_NESTED}" "${LOWER_NESTED}"
+assert_no_sync "nested opaque dirs and file/symlink replacement"
+assert_eq "$(wc --lines < "${CALL_LOG}")" "2" \
+    "nested opaque dirs without Packages must make 2 calls"
+expected_nested_uploads="$(printf '%s\n%s' \
+    "app-misc/nested/kept-1.0-1.gpkg.tar" \
+    "replaced-file/child-1.0-1.gpkg.tar")"
+assert_eq "$(cat "${MANIFEST_DIR}/call_1.txt")" "${expected_nested_uploads}" \
+    "nested opaque dir upload manifest must match surviving upperdir files"
+expected_nested_deletes="$(printf '%s\n%s\n%s\n%s' \
+    "app-misc/nested/old-nest-1.0-1.gpkg.tar" \
+    "app-misc/old-top-1.0-1.gpkg.tar" \
+    "replaced-file" \
+    "replaced-link")"
+assert_eq "$(cat "${MANIFEST_DIR}/call_2.txt")" "${expected_nested_deletes}" \
+    "nested opaque delete manifest must include replaced file/symlink once"
+
+# 15. Opaque upperdir root with upperdir/Packages -> Packages uploaded, not del
+LOWER_ROOT_OPQ="${TMP_DIR}/lower_root_opq"
+mkdir --parents "${LOWER_ROOT_OPQ}/app-misc"
+printf 'OLD_PKGS\n' > "${LOWER_ROOT_OPQ}/Packages"
+printf 'old\n' > "${LOWER_ROOT_OPQ}/app-misc/old-1.0-1.gpkg.tar"
+UPPER_ROOT_OPQ="${TMP_DIR}/upper_root_opq"
+mkdir --parents "${UPPER_ROOT_OPQ}/app-misc"
+set_opaque_dir "${UPPER_ROOT_OPQ}"
+printf 'NEW_PKGS\n' > "${UPPER_ROOT_OPQ}/Packages"
+printf 'new\n' > "${UPPER_ROOT_OPQ}/app-misc/new-2.0-1.gpkg.tar"
+reset_log
+upload_mounted_binary_packages "${TARGET_ROOT}" "${PROFILE}" \
+    "${UPPER_ROOT_OPQ}" "${LOWER_ROOT_OPQ}"
+assert_no_sync "opaque upperdir root with Packages"
+assert_eq "$(wc --lines < "${CALL_LOG}")" "3" \
+    "opaque root with new archive, Packages, and old archive must make 3 calls"
+assert_eq "$(cat "${MANIFEST_DIR}/call_1.txt")" \
+    "app-misc/new-2.0-1.gpkg.tar" \
+    "opaque root upload manifest must contain new archive"
+assert_eq "$(sed --quiet '2p' "${CALL_LOG}")" \
+    "copy --no-traverse ${UPPER_ROOT_OPQ}/Packages ${EXPECTED_REMOTE}" \
+    "opaque root must upload Packages before deletes"
+assert_eq "$(cat "${MANIFEST_DIR}/call_3.txt")" \
+    "app-misc/old-1.0-1.gpkg.tar" \
+    "opaque root delete manifest must exclude Packages"
+
+# 16. Unreadable lowerdir under opaque dir -> fallback to sync --fast-list
+if (( EUID != 0 )); then
+    LOWER_UNREAD="${TMP_DIR}/lower_unread"
+    mkdir --parents "${LOWER_UNREAD}/app-misc"
+    printf 'old\n' > "${LOWER_UNREAD}/app-misc/old-1.0-1.gpkg.tar"
+    UPPER_UNREAD="${TMP_DIR}/upper_unread"
+    mkdir --parents "${UPPER_UNREAD}/app-misc"
+    set_opaque_dir "${UPPER_UNREAD}/app-misc"
+    chmod 000 "${LOWER_UNREAD}/app-misc"
+    reset_log
+    upload_mounted_binary_packages "${TARGET_ROOT}" "${PROFILE}" \
+        "${UPPER_UNREAD}" "${LOWER_UNREAD}"
+    chmod 755 "${LOWER_UNREAD}/app-misc"
+    assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
+        "unreadable lowerdir must make 1 sync call"
+    assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
+        "sync --fast-list ${TARGET_ROOT}/var/cache/binpkgs ${EXPECTED_REMOTE}" \
+        "unreadable lowerdir must fall back to s3_rclone sync --fast-list"
+fi
 
 # 8. CLI help and --skip-binhost-fix guard checks
 for script in bootstrap.sh build.sh update.sh; do
