@@ -2114,6 +2114,7 @@ s3_rclone() {
         RCLONE_S3_REGION="${S3_REGION}" \
         RCLONE_S3_SECRET_ACCESS_KEY="${secret_key}" \
         rclone \
+        --checkers "16" \
         --multi-thread-streams "16" \
         --s3-chunk-size "32M" \
         --s3-upload-concurrency "8" \

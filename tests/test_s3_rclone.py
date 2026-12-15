@@ -108,6 +108,8 @@ s3_rclone version
         self.assertEqual(
             args,
             [
+                "--checkers",
+                "16",
                 "--multi-thread-streams",
                 "16",
                 "--s3-chunk-size",
