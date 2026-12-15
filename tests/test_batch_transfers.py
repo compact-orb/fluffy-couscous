@@ -58,9 +58,20 @@ class TestBatchTransfers(unittest.TestCase):
             text=True,
         )
 
-    def _install_mock_rclone(self, *, lsf_output: str = "") -> None:
+    def _install_mock_rclone(
+        self,
+        *,
+        lsf_output: str = "",
+        rcat_out: Path | None = None,
+        copy_capture_dir: Path | None = None,
+        fail_subcmd: str = "",
+        check_no_tar_zst: bool = False,
+    ) -> None:
         lsf_file = self.tmp / "lsf-output.txt"
         lsf_file.write_text(lsf_output, encoding="utf-8")
+        rcat_target = str(rcat_out) if rcat_out is not None else "/dev/null"
+        capture_dir = str(copy_capture_dir) if copy_capture_dir else ""
+        check_flag = "1" if check_no_tar_zst else "0"
         self._write_mock_executable(
             "rclone",
             f"""
@@ -68,18 +79,47 @@ printf '%s\\n' "$*" >> "{self.call_log}"
 printf 'rclone\\n' >> "{self.order_log}"
 prev=""
 subcmd=""
+files_list=""
+positional=()
 for arg in "$@"; do
     if [[ "${{prev}}" == "--files-from-raw" ]]; then
+        files_list="${{arg}}"
         cat "${{arg}}" >> "{self.files_from_log}"
-    fi
-    if [[ -z "${{subcmd}}" && ( "${{arg}}" == "copy" || \
-        "${{arg}}" == "delete" || "${{arg}}" == "lsf" ) ]]; then
+    elif [[ "${{prev}}" == "--checkers" || \
+        "${{prev}}" == "--multi-thread-streams" || \
+        "${{prev}}" == "--s3-chunk-size" || \
+        "${{prev}}" == "--s3-upload-concurrency" || \
+        "${{prev}}" == "--transfers" || \
+        "${{prev}}" == "--include" ]]; then
+        :
+    elif [[ -z "${{subcmd}}" && ( "${{arg}}" == "copy" || \
+        "${{arg}}" == "delete" || "${{arg}}" == "lsf" || \
+        "${{arg}}" == "rcat" ) ]]; then
         subcmd="${{arg}}"
+    elif [[ -n "${{subcmd}}" && "${{arg}}" != -* ]]; then
+        positional+=("${{arg}}")
     fi
     prev="${{arg}}"
 done
+if [[ "{check_flag}" == "1" ]]; then
+    if [[ -n "$(find "${{TMPDIR}}" -name '*.tar.zst')" ]]; then
+        printf 'FAIL: .tar.zst materialized on disk\\n' >&2
+        exit 99
+    fi
+fi
+if [[ -n "{fail_subcmd}" && "${{subcmd}}" == "{fail_subcmd}" ]]; then
+    exit 1
+fi
 if [[ "${{subcmd}}" == "lsf" ]]; then
     cat "{lsf_file}"
+elif [[ "${{subcmd}}" == "rcat" ]]; then
+    cat > "{rcat_target}"
+elif [[ "${{subcmd}}" == "copy" && -n "{capture_dir}" && \
+    -n "${{files_list}}" && "${{#positional[@]}}" -ge 1 ]]; then
+    src_dir="${{positional[0]}}"
+    while IFS= read -r rel_file; do
+        cp "${{src_dir}}/${{rel_file}}" "{capture_dir}/${{rel_file}}"
+    done < "${{files_list}}"
 fi
 """,
         )
@@ -430,9 +470,20 @@ fetch_project_stage "{target_root}" \
         self.assertEqual(commands, sorted(commands))
 
     def test_publish_stage_archive_signs_then_batches_upload(self) -> None:
-        self._install_mock_rclone()
+        capture_dir = self.tmp / "captured"
+        capture_dir.mkdir()
+        rcat_out = capture_dir / "stage3-amd64-x86-64-v3-gnome.tar.zst"
+        self._install_mock_rclone(
+            rcat_out=rcat_out,
+            copy_capture_dir=capture_dir,
+            check_no_tar_zst=True,
+        )
         target_root = self.tmp / "stage"
         target_root.mkdir()
+        work_tmp = self.tmp / "work-tmp"
+        work_tmp.mkdir()
+        tar_arg_log = self.tmp / "tar-arg.log"
+        sign_arg_log = self.tmp / "sign-arg.log"
         script = f"""
 set -euo pipefail
 IFS=$'\\n\\t'
@@ -441,42 +492,231 @@ source "{REPO_ROOT}/lib/build.sh"
 
 import_signing_key() {{ :; }}
 tar_create() {{
-    printf 'archive' > "$1"
-    printf 'tar_create\\n' >> "{self.order_log}"
+    printf '%s\\n' "$1" > "{tar_arg_log}"
+    printf 'streamed-archive-bytes'
 }}
 sign_file() {{
-    printf 'sig' > "$2"
-    printf 'sign_file\\n' >> "{self.order_log}"
+    printf '%s\\n' "$1" > "{sign_arg_log}"
+    local payload
+    payload="$(cat)"
+    printf 'sig:%s' "${{payload}}" > "$2"
 }}
 
-publish_stage_archive "{target_root}" \
+publish_stage_archive "{target_root}" \\
     "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
 """
-        res = self._run_bash(script)
+        res = self._run_bash(script, extra_env={"TMPDIR": str(work_tmp)})
         self.assertEqual(res.returncode, 0, msg=res.stderr)
 
+        self.assertEqual(
+            tar_arg_log.read_text(encoding="utf-8").strip(), "-"
+        )
+        self.assertEqual(
+            sign_arg_log.read_text(encoding="utf-8").strip(), "-"
+        )
+
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(calls), 1)
-        self.assertIn("--checkers 16", calls[0])
-        self.assertIn("--multi-thread-streams 16", calls[0])
-        self.assertIn("--s3-chunk-size 32M", calls[0])
-        self.assertIn("--s3-upload-concurrency 8", calls[0])
-        self.assertIn("--transfers 16", calls[0])
-        self.assertIn(" copy ", calls[0])
-        self.assertIn("--files-from-raw", calls[0])
-        self.assertIn("--no-traverse", calls[0])
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertIn("--checkers 16", call)
+            self.assertIn("--multi-thread-streams 16", call)
+            self.assertIn("--s3-chunk-size 32M", call)
+            self.assertIn("--s3-upload-concurrency 8", call)
+            self.assertIn("--transfers 16", call)
+        self.assertIn(" rcat ", calls[0])
+        self.assertTrue(
+            calls[0].endswith("/stage3-amd64-x86-64-v3-gnome.tar.zst")
+        )
+        self.assertIn(" copy ", calls[1])
+        self.assertIn("--files-from-raw", calls[1])
+        self.assertIn("--no-traverse", calls[1])
 
         files = self.files_from_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(
             files,
+            ["stage3-amd64-x86-64-v3-gnome.tar.zst.sig"],
+        )
+        self.assertEqual(
+            rcat_out.read_text(encoding="utf-8"),
+            "streamed-archive-bytes",
+        )
+        sig_out = capture_dir / "stage3-amd64-x86-64-v3-gnome.tar.zst.sig"
+        self.assertEqual(
+            sig_out.read_text(encoding="utf-8"),
+            "sig:streamed-archive-bytes",
+        )
+        self.assertEqual(list(work_tmp.rglob("*.tar.zst")), [])
+        self.assertEqual(list(work_tmp.glob("tmp.*")), [])
+        self.assertEqual(list(work_tmp.rglob("sign.fifo")), [])
+
+    def test_publish_stage_archive_streams_and_verifies_gpg_signature(
+        self,
+    ) -> None:
+        capture_dir = self.tmp / "captured-gpg"
+        capture_dir.mkdir()
+        stage_name = "stage3-amd64-x86-64-v3-gnome.tar.zst"
+        rcat_out = capture_dir / stage_name
+        self._install_mock_rclone(
+            rcat_out=rcat_out,
+            copy_capture_dir=capture_dir,
+            check_no_tar_zst=True,
+        )
+        target_root = self.tmp / "stage-root"
+        (target_root / "etc").mkdir(parents=True)
+        (target_root / "etc" / "os-release").write_text(
+            "NAME=Gentoo\n", encoding="utf-8"
+        )
+        work_tmp = self.tmp / "gpg-work-tmp"
+        work_tmp.mkdir()
+
+        keygen_home = self.tmp / "keygen-gnupg"
+        keygen_home.mkdir(mode=0o700)
+        keygen_env = os.environ.copy()
+        keygen_env["GNUPGHOME"] = str(keygen_home)
+        keygen_res = subprocess.run(
             [
-                "stage3-amd64-x86-64-v3-gnome.tar.zst",
-                "stage3-amd64-x86-64-v3-gnome.tar.zst.sig",
+                "gpg",
+                "--batch",
+                "--passphrase",
+                "",
+                "--quick-generate-key",
+                "Stage Stream Test <stage-stream@example.invalid>",
+                "default",
+                "default",
+                "never",
             ],
+            capture_output=True,
+            check=False,
+            env=keygen_env,
+            text=True,
+        )
+        self.assertEqual(keygen_res.returncode, 0, msg=keygen_res.stderr)
+        sec_key = subprocess.run(
+            ["gpg", "--armor", "--batch", "--export-secret-keys"],
+            capture_output=True,
+            check=True,
+            env=keygen_env,
+            text=True,
+        ).stdout
+        pub_key_file = self.tmp / "signing-pub.asc"
+        subprocess.run(
+            [
+                "gpg",
+                "--armor",
+                "--batch",
+                "--export",
+                "--output",
+                str(pub_key_file),
+            ],
+            capture_output=True,
+            check=True,
+            env=keygen_env,
+            text=True,
         )
 
-        order = self.order_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(order, ["tar_create", "sign_file", "rclone"])
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+export TAR_COMPRESS_PROGRAM="gzip"
+publish_stage_archive "{target_root}" \\
+    "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
+verify_file "{capture_dir}/{stage_name}.sig" \\
+    "{capture_dir}/{stage_name}" "{pub_key_file}"
+"""
+        res = self._run_bash(
+            script,
+            extra_env={
+                "TMPDIR": str(work_tmp),
+                "SIGNING_KEY": sec_key,
+            },
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertTrue(rcat_out.is_file())
+        self.assertTrue((capture_dir / f"{stage_name}.sig").is_file())
+        self.assertEqual(list(work_tmp.rglob("*.tar.zst")), [])
+        self.assertEqual(list(work_tmp.glob("tmp.*")), [])
+        self.assertEqual(list(work_tmp.rglob("sign.fifo")), [])
+
+    def test_publish_stage_archive_fails_closed_on_stage_errors(
+        self,
+    ) -> None:
+        target_root = self.tmp / "stage-fail"
+        target_root.mkdir()
+        work_tmp = self.tmp / "fail-work-tmp"
+        work_tmp.mkdir()
+        cases = [
+            (
+                "tar_create",
+                'tar_create() { printf "partial-bytes"; return 1; }',
+                "",
+                False,
+            ),
+            (
+                "tee",
+                "tee() { return 1; }",
+                "",
+                False,
+            ),
+            (
+                "rclone_rcat",
+                "",
+                "rcat",
+                False,
+            ),
+            (
+                "sign_file",
+                "sign_file() { return 1; }",
+                "",
+                False,
+            ),
+            (
+                "rclone_copy",
+                "",
+                "copy",
+                True,
+            ),
+        ]
+        for stage, extra_stub, fail_subcmd, expect_copy_call in cases:
+            with self.subTest(stage=stage):
+                self.call_log.unlink(missing_ok=True)
+                self.files_from_log.unlink(missing_ok=True)
+                self.order_log.unlink(missing_ok=True)
+                self._install_mock_rclone(fail_subcmd=fail_subcmd)
+                script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+import_signing_key() {{ :; }}
+tar_create() {{ printf 'archive-bytes'; }}
+sign_file() {{ cat > /dev/null; printf 'sig' > "$2"; }}
+{extra_stub}
+
+if publish_stage_archive "{target_root}" \\
+    "automatic-journey:amd64/x86-64-v3/gnome" "stage3"; then
+    exit 0
+fi
+exit 42
+"""
+                res = self._run_bash(
+                    script, extra_env={"TMPDIR": str(work_tmp)}
+                )
+                self.assertEqual(res.returncode, 42, msg=res.stderr)
+                calls = (
+                    self.call_log.read_text(encoding="utf-8").splitlines()
+                    if self.call_log.exists()
+                    else []
+                )
+                has_copy = any(" copy " in c for c in calls)
+                self.assertEqual(has_copy, expect_copy_call, msg=calls)
+                self.assertEqual(list(work_tmp.glob("tmp.*")), [])
+                self.assertEqual(list(work_tmp.rglob("sign.fifo")), [])
+                self.assertEqual(list(work_tmp.rglob("*.sig")), [])
+                self.assertEqual(list(work_tmp.rglob("*.tar.zst")), [])
 
     def test_clear_resume_stage_batches_three_stages_in_one_delete(
         self,

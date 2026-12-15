@@ -672,12 +672,22 @@ publish_stage_archive() {
     local sig_filename="${stage_filename}.sig"
     local archive_dir
     archive_dir="$(mktemp --directory)"
-    local stage_file="${archive_dir}/${stage_filename}"
     local sig_file="${archive_dir}/${sig_filename}"
-    log_info "Creating stage archive ${stage_file}"
+    local sign_fifo="${archive_dir}/sign.fifo"
+
+    log_info "Streaming stage archive ${stage_filename} to S3"
+    if ! mkfifo --mode=0600 "${sign_fifo}"; then
+        force_remove "${archive_dir}"
+        return 1
+    fi
+
+    sign_file - "${sig_file}" < "${sign_fifo}" &
+    local sign_pid="${!}"
+
+    local -a pipe_status=()
     # Strip signing keys, Secure Boot keys, kernel/boot artifacts, and runtime
     # caches so the published stage archive is clean and redistributable.
-    tar_create "${stage_file}" "${target_root}" \
+    if tar_create - "${target_root}" \
         --exclude=".${PORTAGE_GPG_DIR}" \
         --exclude=".${PORTAGE_SECUREBOOT_DIR}" \
         --exclude="./.criu" \
@@ -693,14 +703,47 @@ publish_stage_archive() {
         --exclude="./var/lib/systemd/catalog/database" \
         --exclude="./var/log/*" \
         --exclude="./var/tmp/*" \
-        "."
-    sign_file "${stage_file}" "${sig_file}"
+        "." \
+        | tee "${sign_fifo}" \
+        | s3_rclone rcat ":s3:${S3_BUCKET_NAME}/${stage_filename}"; then
+        pipe_status=("${PIPESTATUS[@]}")
+    else
+        pipe_status=("${PIPESTATUS[@]}")
+    fi
 
-    log_info "Uploading stage archive ${stage_file} and signature ${sig_file}"
-    s3_rclone_copy_files "${archive_dir}" ":s3:${S3_BUCKET_NAME}" \
-        "${stage_filename}" "${sig_filename}"
+    local pipeline_failed=0
+    local rc
+    for rc in "${pipe_status[@]}"; do
+        if (( rc != 0 )); then
+            pipeline_failed=1
+            break
+        fi
+    done
 
-    force_remove "${stage_file}"
+    # Unblock background sign_file if tee failed before opening the FIFO.
+    if (( pipeline_failed != 0 )); then
+        kill "${sign_pid}" 2> /dev/null || true
+    fi
+
+    local sign_rc=0
+    wait "${sign_pid}" || sign_rc="${?}"
+
+    if (( pipeline_failed != 0 || sign_rc != 0 )); then
+        force_remove "${sign_fifo}"
+        force_remove "${sig_file}"
+        force_remove "${archive_dir}"
+        return 1
+    fi
+    force_remove "${sign_fifo}"
+
+    log_info "Uploading stage signature ${sig_file}"
+    if ! s3_rclone_copy_files "${archive_dir}" ":s3:${S3_BUCKET_NAME}" \
+        "${sig_filename}"; then
+        force_remove "${sig_file}"
+        force_remove "${archive_dir}"
+        return 1
+    fi
+
     force_remove "${sig_file}"
     force_remove "${archive_dir}"
 }
