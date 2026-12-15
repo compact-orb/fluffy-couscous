@@ -18,6 +18,7 @@ source "${REPO_ROOT}/lib/build.sh"
 
 PROFILE="automatic-journey:amd64/x86-64-v3/gnome"
 EXPECTED_REMOTE=":s3:${S3_BUCKET_NAME}/binpkgs/amd64/x86-64-v3/gnome"
+COPY_FLAGS="--no-check-dest --no-traverse"
 
 CALL_LOG="${TMP_DIR}/rclone_calls.log"
 MANIFEST_DIR="${TMP_DIR}/manifests"
@@ -89,8 +90,8 @@ upload_mounted_binary_packages "${TARGET_ROOT}" "${PROFILE}" "${UPPER_EMPTY}"
 assert_eq "$(wc --lines < "${CALL_LOG}")" "0" \
     "empty upperdir must make zero rclone calls"
 
-# 3. Additive upperdir (archives + Packages) -> copy --no-traverse,
-#    archives before Packages, never sync
+# 3. Additive upperdir (archives + Packages) -> copy --no-check-dest
+#    --no-traverse, archives before Packages, never sync
 UPPER_BOTH="${TMP_DIR}/upper_both"
 mkdir --parents "${UPPER_BOTH}/app-misc"
 printf 'pkgdata\n' > "${UPPER_BOTH}/app-misc/foo-1.0-1.gpkg.tar"
@@ -101,13 +102,13 @@ assert_no_sync "additive upperdir (archives + Packages)"
 assert_eq "$(wc --lines < "${CALL_LOG}")" "2" \
     "additive upperdir with Packages must make 2 copy calls"
 assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
-    "copy --exclude /Packages --no-traverse ${UPPER_BOTH} ${EXPECTED_REMOTE}" \
+    "copy --exclude /Packages ${COPY_FLAGS} ${UPPER_BOTH} ${EXPECTED_REMOTE}" \
     "first call must upload binary archives excluding /Packages"
 assert_eq "$(sed --quiet '2p' "${CALL_LOG}")" \
-    "copy --no-traverse ${UPPER_BOTH}/Packages ${EXPECTED_REMOTE}" \
+    "copy ${COPY_FLAGS} ${UPPER_BOTH}/Packages ${EXPECTED_REMOTE}" \
     "second call must upload Packages index"
 
-# 4. Additive upperdir (archives only, no Packages) -> single copy --no-traverse
+# 4. Additive upperdir (archives only, no Packages) -> single delta copy
 UPPER_FILES="${TMP_DIR}/upper_files"
 mkdir --parents "${UPPER_FILES}/sys-libs"
 printf 'pkgdata\n' > "${UPPER_FILES}/sys-libs/bar-2.0-1.gpkg.tar"
@@ -117,10 +118,10 @@ assert_no_sync "additive upperdir (archives only)"
 assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
     "additive upperdir without Packages must make 1 copy call"
 assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
-    "copy --no-traverse ${UPPER_FILES} ${EXPECTED_REMOTE}" \
-    "archives-only upperdir must run copy --no-traverse"
+    "copy ${COPY_FLAGS} ${UPPER_FILES} ${EXPECTED_REMOTE}" \
+    "archives-only upperdir must run copy --no-check-dest --no-traverse"
 
-# 5. Additive upperdir (Packages only) -> single copy --no-traverse on Packages
+# 5. Additive upperdir (Packages only) -> single delta copy on Packages
 UPPER_PKGS="${TMP_DIR}/upper_pkgs"
 mkdir --parents "${UPPER_PKGS}"
 printf 'PACKAGES\n' > "${UPPER_PKGS}/Packages"
@@ -130,7 +131,7 @@ assert_no_sync "additive upperdir (Packages only)"
 assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
     "Packages-only upperdir must make 1 copy call"
 assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
-    "copy --no-traverse ${UPPER_PKGS}/Packages ${EXPECTED_REMOTE}" \
+    "copy ${COPY_FLAGS} ${UPPER_PKGS}/Packages ${EXPECTED_REMOTE}" \
     "Packages-only upperdir must copy Packages directly"
 
 # Whiteout helper: uses real mknod when CAP_MKNOD is available, otherwise
@@ -208,7 +209,7 @@ assert_no_sync "file whiteout + Packages"
 assert_eq "$(wc --lines < "${CALL_LOG}")" "2" \
     "file whiteout + Packages must make 2 calls"
 assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
-    "copy --no-traverse ${UPPER_WHITEOUT}/Packages ${EXPECTED_REMOTE}" \
+    "copy ${COPY_FLAGS} ${UPPER_WHITEOUT}/Packages ${EXPECTED_REMOTE}" \
     "first call must upload Packages index"
 call2="$(sed --quiet '2p' "${CALL_LOG}")"
 if [[ "${call2}" != \
@@ -241,7 +242,7 @@ assert_no_sync "whiteouts with new archives + Packages"
 assert_eq "$(wc --lines < "${CALL_LOG}")" "3" \
     "whiteout + new archives + Packages must make 3 calls"
 call1="$(sed --quiet '1p' "${CALL_LOG}")"
-copy_suffix="--no-traverse ${UPPER_MIXED} ${EXPECTED_REMOTE}"
+copy_suffix="${COPY_FLAGS} ${UPPER_MIXED} ${EXPECTED_REMOTE}"
 if [[ "${call1}" != "copy --files-from-raw "*" ${copy_suffix}" ]]; then
     printf 'FAIL: first call must copy upload manifest\n  actual: %s\n' \
         "${call1}" >&2
@@ -251,7 +252,7 @@ assert_eq "$(cat "${MANIFEST_DIR}/call_1.txt")" \
     "sys-libs/new-2.0-1.gpkg.tar" \
     "upload manifest must contain only new archive"
 assert_eq "$(sed --quiet '2p' "${CALL_LOG}")" \
-    "copy --no-traverse ${UPPER_MIXED}/Packages ${EXPECTED_REMOTE}" \
+    "copy ${COPY_FLAGS} ${UPPER_MIXED}/Packages ${EXPECTED_REMOTE}" \
     "second call must upload Packages index"
 call3="$(sed --quiet '3p' "${CALL_LOG}")"
 if [[ "${call3}" != \
@@ -388,7 +389,7 @@ assert_no_sync "opaque dir with lowerdir (delete + replace + add + Packages)"
 assert_eq "$(wc --lines < "${CALL_LOG}")" "3" \
     "opaque dir with uploads, Packages, and deletes must make 3 calls"
 call1="$(sed --quiet '1p' "${CALL_LOG}")"
-copy_suffix="--no-traverse ${UPPER_OPQ} ${EXPECTED_REMOTE}"
+copy_suffix="${COPY_FLAGS} ${UPPER_OPQ} ${EXPECTED_REMOTE}"
 if [[ "${call1}" != "copy --files-from-raw "*" ${copy_suffix}" ]]; then
     printf 'FAIL: first call must copy upload manifest\n  actual: %s\n' \
         "${call1}" >&2
@@ -400,7 +401,7 @@ expected_opq_uploads="$(printf '%s\n%s' \
 assert_eq "$(cat "${MANIFEST_DIR}/call_1.txt")" "${expected_opq_uploads}" \
     "opaque dir upload manifest must contain new and replaced archives"
 assert_eq "$(sed --quiet '2p' "${CALL_LOG}")" \
-    "copy --no-traverse ${UPPER_OPQ}/Packages ${EXPECTED_REMOTE}" \
+    "copy ${COPY_FLAGS} ${UPPER_OPQ}/Packages ${EXPECTED_REMOTE}" \
     "second call must upload Packages index before deletes"
 call3="$(sed --quiet '3p' "${CALL_LOG}")"
 if [[ "${call3}" != \
@@ -431,8 +432,8 @@ assert_no_sync "opaque dir over empty/missing lowerdir subtrees"
 assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
     "opaque dir with no lowerdir deletions must make 1 copy call"
 assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
-    "copy --no-traverse ${UPPER_OPQ_EMPTY} ${EXPECTED_REMOTE}" \
-    "opaque dir with only new files must run copy --no-traverse"
+    "copy ${COPY_FLAGS} ${UPPER_OPQ_EMPTY} ${EXPECTED_REMOTE}" \
+    "opaque dir with only new files must run copy --no-check-dest --no-traverse"
 
 # 14. Nested opaque dirs and opaque dir replacing lowerdir file/symlink
 LOWER_NESTED="${TMP_DIR}/lower_nested"
@@ -489,7 +490,7 @@ assert_eq "$(cat "${MANIFEST_DIR}/call_1.txt")" \
     "app-misc/new-2.0-1.gpkg.tar" \
     "opaque root upload manifest must contain new archive"
 assert_eq "$(sed --quiet '2p' "${CALL_LOG}")" \
-    "copy --no-traverse ${UPPER_ROOT_OPQ}/Packages ${EXPECTED_REMOTE}" \
+    "copy ${COPY_FLAGS} ${UPPER_ROOT_OPQ}/Packages ${EXPECTED_REMOTE}" \
     "opaque root must upload Packages before deletes"
 assert_eq "$(cat "${MANIFEST_DIR}/call_3.txt")" \
     "app-misc/old-1.0-1.gpkg.tar" \

@@ -179,13 +179,13 @@ trap cleanup EXIT
 cd "${TMP_DIR}"
 git init --quiet
 git config core.quotePath false
-git remote add fork "${FORK_URL}"
 git remote add upstream "${UPSTREAM_URL}"
+git remote add fork "${FORK_URL}"
 
 printf 'Fetching %s (%s) and %s (%s)...\n' \
     "${FORK_REPO}" "${BRANCH}" "${UPSTREAM_REPO}" "${BRANCH}"
-git fetch --filter=blob:none --no-tags --quiet fork "${BRANCH}"
-git fetch --no-tags --quiet upstream "${BRANCH}"
+git fetch --filter=tree:0 --no-tags --quiet fork "${BRANCH}"
+git fetch --filter=blob:none --no-tags --quiet upstream "${BRANCH}"
 
 FORK_SHA="$(git rev-parse "refs/remotes/fork/${BRANCH}")"
 UPSTREAM_SHA="$(git rev-parse "refs/remotes/upstream/${BRANCH}")"

@@ -672,12 +672,22 @@ publish_stage_archive() {
     local sig_filename="${stage_filename}.sig"
     local archive_dir
     archive_dir="$(mktemp --directory)"
-    local stage_file="${archive_dir}/${stage_filename}"
     local sig_file="${archive_dir}/${sig_filename}"
-    log_info "Creating stage archive ${stage_file}"
+    local sign_fifo="${archive_dir}/sign.fifo"
+
+    log_info "Streaming stage archive ${stage_filename} to S3"
+    if ! mkfifo --mode=0600 "${sign_fifo}"; then
+        force_remove "${archive_dir}"
+        return 1
+    fi
+
+    sign_file - "${sig_file}" < "${sign_fifo}" &
+    local sign_pid="${!}"
+
+    local -a pipe_status=()
     # Strip signing keys, Secure Boot keys, kernel/boot artifacts, and runtime
     # caches so the published stage archive is clean and redistributable.
-    tar_create "${stage_file}" "${target_root}" \
+    if tar_create - "${target_root}" \
         --exclude=".${PORTAGE_GPG_DIR}" \
         --exclude=".${PORTAGE_SECUREBOOT_DIR}" \
         --exclude="./.criu" \
@@ -693,14 +703,47 @@ publish_stage_archive() {
         --exclude="./var/lib/systemd/catalog/database" \
         --exclude="./var/log/*" \
         --exclude="./var/tmp/*" \
-        "."
-    sign_file "${stage_file}" "${sig_file}"
+        "." \
+        | tee "${sign_fifo}" \
+        | s3_rclone rcat ":s3:${S3_BUCKET_NAME}/${stage_filename}"; then
+        pipe_status=("${PIPESTATUS[@]}")
+    else
+        pipe_status=("${PIPESTATUS[@]}")
+    fi
 
-    log_info "Uploading stage archive ${stage_file} and signature ${sig_file}"
-    s3_rclone_copy_files "${archive_dir}" ":s3:${S3_BUCKET_NAME}" \
-        "${stage_filename}" "${sig_filename}"
+    local pipeline_failed=0
+    local rc
+    for rc in "${pipe_status[@]}"; do
+        if (( rc != 0 )); then
+            pipeline_failed=1
+            break
+        fi
+    done
 
-    force_remove "${stage_file}"
+    # Unblock background sign_file if tee failed before opening the FIFO.
+    if (( pipeline_failed != 0 )); then
+        kill "${sign_pid}" 2> /dev/null || true
+    fi
+
+    local sign_rc=0
+    wait "${sign_pid}" || sign_rc="${?}"
+
+    if (( pipeline_failed != 0 || sign_rc != 0 )); then
+        force_remove "${sign_fifo}"
+        force_remove "${sig_file}"
+        force_remove "${archive_dir}"
+        return 1
+    fi
+    force_remove "${sign_fifo}"
+
+    log_info "Uploading stage signature ${sig_file}"
+    if ! s3_rclone_copy_files "${archive_dir}" ":s3:${S3_BUCKET_NAME}" \
+        "${sig_filename}"; then
+        force_remove "${sig_file}"
+        force_remove "${archive_dir}"
+        return 1
+    fi
+
     force_remove "${sig_file}"
     force_remove "${archive_dir}"
 }
@@ -1315,14 +1358,14 @@ upload_mounted_binary_packages() {
             # delete obsolete objects so clients never read broken entries.
             if [[ -s "${upload_list}" ]]; then
                 s3_rclone copy --files-from-raw "${upload_list}" \
-                    --no-traverse "${upperdir}" "${remote}" \
+                    --no-check-dest --no-traverse "${upperdir}" "${remote}" \
                     || exit_code="${?}"
             fi
             if (( exit_code == 0 )) && [[ -f "${upperdir}/Packages" ]] \
                 && ! grep --fixed-strings --line-regexp --quiet \
                 "Packages" "${delete_list}"; then
-                s3_rclone copy --no-traverse "${upperdir}/Packages" \
-                    "${remote}" || exit_code="${?}"
+                s3_rclone copy --no-check-dest --no-traverse \
+                    "${upperdir}/Packages" "${remote}" || exit_code="${?}"
             fi
             if (( exit_code == 0 )) && [[ -s "${delete_list}" ]]; then
                 s3_rclone delete --files-from-raw "${delete_list}" \
@@ -1333,22 +1376,22 @@ upload_mounted_binary_packages() {
             log_info "Uploading changed binary packages from ${upperdir}"
             # Upload binary package archives before the Packages index so an
             # interrupted upload does not publish broken index entries.
-            s3_rclone copy --exclude "/Packages" --no-traverse \
-                "${upperdir}" "${remote}" || exit_code="${?}"
+            s3_rclone copy --exclude "/Packages" --no-check-dest \
+                --no-traverse "${upperdir}" "${remote}" || exit_code="${?}"
             if (( exit_code == 0 )); then
-                s3_rclone copy --no-traverse "${upperdir}/Packages" \
-                    "${remote}" || exit_code="${?}"
+                s3_rclone copy --no-check-dest --no-traverse \
+                    "${upperdir}/Packages" "${remote}" || exit_code="${?}"
             fi
             ;;
         copy_files_only)
             log_info "Uploading changed binary packages from ${upperdir}"
-            s3_rclone copy --no-traverse "${upperdir}" "${remote}" \
-                || exit_code="${?}"
+            s3_rclone copy --no-check-dest --no-traverse \
+                "${upperdir}" "${remote}" || exit_code="${?}"
             ;;
         copy_packages_only)
             log_info "Uploading updated Packages index from ${upperdir}"
-            s3_rclone copy --no-traverse "${upperdir}/Packages" "${remote}" \
-                || exit_code="${?}"
+            s3_rclone copy --no-check-dest --no-traverse \
+                "${upperdir}/Packages" "${remote}" || exit_code="${?}"
             ;;
         *)
             log_error "Unexpected binpkg upload mode: ${upload_mode}"

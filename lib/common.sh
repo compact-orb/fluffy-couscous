@@ -2117,6 +2117,7 @@ s3_rclone() {
         RCLONE_S3_REGION="${S3_REGION}" \
         RCLONE_S3_SECRET_ACCESS_KEY="${secret_key}" \
         rclone \
+        --checkers "16" \
         --multi-thread-streams "16" \
         --s3-chunk-size "32M" \
         --s3-upload-concurrency "8" \
@@ -2834,6 +2835,18 @@ run_verified_ansible() {
         fi
     else
         exit_code="${?}"
+    fi
+
+    if (( exit_code == 0 )); then
+        local seed_parent="${target_root}/var/lib/ansible"
+        local seed_dir="${seed_parent}/potential-memory"
+        if ! chroot_create_directory "${target_root}" "${seed_parent}" || \
+            ! chroot_remove "${target_root}" "${seed_dir}" || \
+            ! recursive_copy "${host_repo_dir}" "${seed_dir}" || \
+            ! chroot_chmod "${target_root}" 0755 "${seed_dir}"; then
+            log_error "Failed to seed Ansible checkout at ${seed_dir}"
+            exit_code=1
+        fi
     fi
 
     if (( unmount_rc == 0 )); then
