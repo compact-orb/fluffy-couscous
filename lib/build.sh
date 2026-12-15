@@ -823,6 +823,7 @@ clear_resume_stage() {
 
 _active_binpkg_mounts=()
 _binpkg_refresh_pid=""
+_binpkg_upload_pid=""
 
 # Mounts the remote S3 binary package directory read-only via rclone and starts
 # an asynchronous vfs/refresh warmup so metadata pre-loading overlaps with
@@ -930,8 +931,17 @@ mount_binary_packages() {
     finish_binary_packages_mount "${target_root}"
 }
 
+cancel_binary_packages_upload() {
+    if [[ -n "${_binpkg_upload_pid}" ]]; then
+        local upload_pid="${_binpkg_upload_pid}"
+        _binpkg_upload_pid=""
+        _terminate_background_worker "${upload_pid}"
+    fi
+}
+
 unmount_binary_packages() {
     cancel_binary_packages_mount
+    cancel_binary_packages_upload
     log_info "Unmounting binary packages"
     managed_unmount_all "_active_binpkg_mounts"
     force_remove "${BUILD_DIR}/binpkgs"
@@ -2016,21 +2026,77 @@ finish_stage_build() {
     local profile="${2}"
     local resume_id="${3}"
     local publish_stage="${4}"
+    shift 4
+    local -a extra_resume_stages=("${@}")
 
     unmount_repos
     remove_portage_configuration "${stage_dir}"
-    upload_mounted_binary_packages "${stage_dir}" "${profile}"
-    unmount_binary_packages
     unmount_signing_keys
 
+    local publish_rc=0
+    local upload_rc=0
     if [[ -n "${publish_stage}" ]]; then
-        publish_stage_archive "${stage_dir}" "${profile}" "${publish_stage}"
+        (
+            trap '_cleanup_background_worker' EXIT
+            trap 'exit 143' INT TERM
+            upload_mounted_binary_packages "${stage_dir}" "${profile}"
+        ) &
+        _binpkg_upload_pid="${!}"
+
+        publish_stage_archive "${stage_dir}" "${profile}" "${publish_stage}" \
+            || publish_rc="${?}"
+
+        if (( publish_rc != 0 )); then
+            log_error \
+                "Stage archive publish failed; cancelling binary package upload"
+            cancel_binary_packages_upload
+        else
+            local upload_pid="${_binpkg_upload_pid}"
+            _binpkg_upload_pid=""
+            wait "${upload_pid}" || upload_rc="${?}"
+            if (( upload_rc != 0 )); then
+                log_error "Background binary package upload failed"
+            fi
+        fi
+    else
+        upload_mounted_binary_packages "${stage_dir}" "${profile}" \
+            || upload_rc="${?}"
     fi
 
+    if (( publish_rc != 0 || upload_rc != 0 )); then
+        unmount_binary_packages || true
+        if (( publish_rc != 0 )); then
+            return "${publish_rc}"
+        fi
+        return "${upload_rc}"
+    fi
+
+    unmount_binary_packages
+
+    local clear_pid=""
     if [[ -n "${resume_id}" ]]; then
-        clear_resume_stage "${profile}" "${resume_id}" "stage3"
+        (
+            trap '_cleanup_background_worker' EXIT
+            trap 'exit 143' INT TERM
+            clear_resume_stage "${profile}" "${resume_id}" \
+                "stage3" "${extra_resume_stages[@]}"
+        ) &
+        clear_pid="${!}"
     fi
 
-    force_remove "${stage_dir}"
-    force_remove "$(get_criu_dir "${stage_dir}")"
+    local remove_rc=0
+    force_remove "${stage_dir}" || remove_rc="${?}"
+    if (( remove_rc == 0 )); then
+        force_remove "$(get_criu_dir "${stage_dir}")" || remove_rc="${?}"
+    fi
+
+    if [[ -n "${clear_pid}" ]]; then
+        if (( remove_rc != 0 )); then
+            _terminate_background_worker "${clear_pid}"
+            return "${remove_rc}"
+        fi
+        wait "${clear_pid}"
+    elif (( remove_rc != 0 )); then
+        return "${remove_rc}"
+    fi
 }

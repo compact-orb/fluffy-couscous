@@ -350,9 +350,5 @@ elif (( stage3_exit != 0 )); then
         "${RESUME_ID}" "${stage3_exit}"
 fi
 
-finish_stage_build "${STAGE_DIR}" "${PROFILE}" "${RESUME_ID}" "stage3"
-
-if [[ -n "${RESUME_ID}" ]]; then
-    clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-        "stage3-init" "stage1" "seed-ready" "seed-update"
-fi
+finish_stage_build "${STAGE_DIR}" "${PROFILE}" "${RESUME_ID}" "stage3" \
+    "stage3-init" "stage1" "seed-ready" "seed-update"

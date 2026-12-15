@@ -1550,6 +1550,9 @@ managed_cleanup_all() {
     if declare -F cancel_binary_packages_mount > /dev/null 2>&1; then
         cancel_binary_packages_mount
     fi
+    if declare -F cancel_binary_packages_upload > /dev/null 2>&1; then
+        cancel_binary_packages_upload
+    fi
     local i
     for (( i=${#_registered_mount_arrays[@]}-1; i>=0; i-- )); do
         managed_unmount_all "${_registered_mount_arrays[$i]}" || true
@@ -1709,13 +1712,17 @@ _terminate_background_worker() {
     wait "${pid}" 2> /dev/null || true
 }
 
-_cleanup_repo_worker() {
+_cleanup_background_worker() {
     local child_pid
     while IFS= read -r child_pid; do
         if [[ -n "${child_pid}" ]]; then
             kill "${child_pid}" 2> /dev/null || true
         fi
     done < <(jobs -p 2> /dev/null || true)
+}
+
+_cleanup_repo_worker() {
+    _cleanup_background_worker
     cleanup_ephemeral_gnupghome
 }
 
