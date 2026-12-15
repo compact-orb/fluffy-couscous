@@ -150,7 +150,11 @@ tar() {{
         printf 'fake-btrfs-img' > "${{out}}"
     fi
 }}
-s3_rclone() {{ :; }}
+s3_rclone() {{
+    if [[ "${{1:-}}" == "rcat" ]]; then
+        cat > /dev/null
+    fi
+}}
 
 install_portage_gpg_key "{self.fake_target}"
 printf '%s\\n' "${{GNUPGHOME}}" > "${{GNUPG_PATH_FILE}}"
@@ -282,6 +286,17 @@ unmount_signing_keys() {{ :; }}
 chroot_remove() {{ :; }}
 tar() {{
     printf 'streamed-btrfs-payload'
+}}
+s3_rclone() {{
+    if [[ -n "$(find "${{TMPDIR}}" \\( -name '*.img.tar.zst' \\
+        -o -name '*.img.tar.zst.gpg' \\))" ]]; then
+        printf 'archive materialized on disk\\n' >&2
+        return 1
+    fi
+    if [[ "${{1:-}}" == "rcat" ]]; then
+        local obj_name="${{2##*/}}"
+        cat > "{capture_dir}/${{obj_name}}"
+    fi
 }}
 s3_rclone_copy_files() {{
     local src_dir="${{1}}"
