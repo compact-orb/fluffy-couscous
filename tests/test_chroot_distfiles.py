@@ -282,10 +282,11 @@ configure_portage "{self.target_root}" \\
     ) -> None:
         work = self._prepare_isolated_workspace()
         chattr_log = self.tmp / "chattr.log"
-        binpkgs_base = work / "build" / "binpkgs"
+        binpkgs_base = self.tmp / "host-binpkgs"
         lowerdir = binpkgs_base / "lower"
         upperdir = binpkgs_base / "upper"
         workdir = binpkgs_base / "work"
+        mergeddir = binpkgs_base / "merged"
         proc_mounts = self.tmp / "mounts"
         proc_mounts.write_text(
             f"s3 {lowerdir} fuse.rclone ro 0 0\n",
@@ -295,12 +296,14 @@ configure_portage "{self.target_root}" \\
 set -euo pipefail
 IFS=$'\\n\\t'
 required_commands=()
+BINPKGS_HOST_DIR="{binpkgs_base}"
 source "{work}/lib/common.sh"
 source "{work}/lib/build.sh"
 _PROC_MOUNTS_FILE="{proc_mounts}"
 s3_rclone() {{ :; }}
 rclone() {{ :; }}
 managed_unmount_all() {{ :; }}
+cleanup_binary_packages_dir() {{ :; }}
 umount() {{ :; }}
 chattr() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chattr_log}"; }}
 start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
@@ -313,6 +316,8 @@ wait "${{_binpkg_refresh_pid}}" || true
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertTrue(upperdir.is_dir())
         self.assertTrue(workdir.is_dir())
+        self.assertTrue(mergeddir.is_dir())
+        self.assertFalse((work / "build" / "binpkgs").exists())
         self.assertEqual(
             self._read_lines(chattr_log),
             [

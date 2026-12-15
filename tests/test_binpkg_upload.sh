@@ -68,7 +68,11 @@ assert_no_sync() {
 }
 
 TARGET_ROOT="${TMP_DIR}/stage"
-mkdir --parents "${TARGET_ROOT}/var/cache/binpkgs"
+BINPKGS_HOST_DIR="${TMP_DIR}/host_binpkgs"
+HOST_MERGED="${BINPKGS_HOST_DIR}/merged"
+mkdir --parents "${TARGET_ROOT}" "${HOST_MERGED}"
+# Intentionally do NOT create ${TARGET_ROOT}/var/cache/binpkgs so every upload
+# mode proves it works after the chroot bind mount is detached.
 
 # 1. Missing upperdir -> zero rclone calls
 reset_log
@@ -312,8 +316,8 @@ upload_mounted_binary_packages "${TARGET_ROOT}" "${PROFILE}" "${UPPER_UNSAFE}"
 assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
     "unsafe path must make 1 sync call"
 assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
-    "sync --fast-list ${TARGET_ROOT}/var/cache/binpkgs ${EXPECTED_REMOTE}" \
-    "unsafe path must fall back to s3_rclone sync --fast-list on merged mount"
+    "sync --fast-list ${HOST_MERGED} ${EXPECTED_REMOTE}" \
+    "unsafe path must fall back to s3_rclone sync --fast-list on host merged"
 
 # 11. Opaque directory without lowerdir -> fallback to sync --fast-list
 UPPER_OPAQUE="${TMP_DIR}/upper_opaque"
@@ -361,7 +365,7 @@ fi
 assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
     "opaque dir without lowerdir must make 1 sync call"
 assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
-    "sync --fast-list ${TARGET_ROOT}/var/cache/binpkgs ${EXPECTED_REMOTE}" \
+    "sync --fast-list ${HOST_MERGED} ${EXPECTED_REMOTE}" \
     "opaque dir without lowerdir must fall back to s3_rclone sync --fast-list"
 
 # 12. Opaque dir with lowerdir: delete old, replace existing, add new + Packages
@@ -507,7 +511,7 @@ if (( EUID != 0 )); then
     assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
         "unreadable lowerdir must make 1 sync call"
     assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \
-        "sync --fast-list ${TARGET_ROOT}/var/cache/binpkgs ${EXPECTED_REMOTE}" \
+        "sync --fast-list ${HOST_MERGED} ${EXPECTED_REMOTE}" \
         "unreadable lowerdir must fall back to s3_rclone sync --fast-list"
 fi
 

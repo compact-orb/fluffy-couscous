@@ -1573,6 +1573,9 @@ managed_cleanup_all() {
     managed_losetup_detach_all
     cleanup_ephemeral_gnupghome
     cleanup_ansible_temp_dirs
+    if declare -F cleanup_binary_packages_dir > /dev/null 2>&1; then
+        cleanup_binary_packages_dir
+    fi
     cleanup_secret_temp_paths
     exit "${exit_code}"
 }
