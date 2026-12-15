@@ -144,7 +144,11 @@ tar() {{
             --file=*) out="${{arg#--file=}}" ;;
         esac
     done
-    printf 'fake-btrfs-img' > "${{out}}"
+    if [[ "${{out}}" == "-" ]]; then
+        printf 'fake-btrfs-img'
+    else
+        printf 'fake-btrfs-img' > "${{out}}"
+    fi
 }}
 s3_rclone() {{ :; }}
 
@@ -223,6 +227,16 @@ sign_file "{sample_file}" "{sig_file}"
 # verify_file uses its own isolated keyring and succeeds with matching pubkey.
 verify_file "{sig_file}" "{sample_file}" "{pub_key_file}"
 
+# sign_file also supports stdin via '-' and produces a verifiable signature.
+stdin_sig="{self.tmp}/payload.stdin.sig"
+sign_file - "${{stdin_sig}}" < "{sample_file}"
+verify_file "${{stdin_sig}}" "{sample_file}" "{pub_key_file}"
+
+# sign_file fails closed when '-' is passed without an explicit sig_file.
+if sign_file - < "{sample_file}"; then
+    exit 1
+fi
+
 # verify_file rejects the signature when verified against a different key file.
 if verify_file "{sig_file}" "{sample_file}" "{REPO_ROOT}/keys/signing.asc"; then
     exit 1
@@ -244,6 +258,61 @@ fi
             self.gnupg_path_file.read_text(encoding="utf-8").strip()
         )
         self.assertFalse(ephemeral_dir.exists())
+
+    def test_streaming_publish_resume_stage_verifies_and_decrypts(
+        self,
+    ) -> None:
+        capture_dir = self.tmp / "captured"
+        capture_dir.mkdir()
+        pub_key_file = self.tmp / "signing-pub.asc"
+        enc_name = (
+            "stage3-default-linux-amd64-23.0-systemd-resume-stream1"
+            ".img.tar.zst.gpg"
+        )
+        script = f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+btrfs() {{ :; }}
+fstrim() {{ :; }}
+sync() {{ :; }}
+mount() {{ :; }}
+unmount_signing_keys() {{ :; }}
+chroot_remove() {{ :; }}
+tar() {{
+    printf 'streamed-btrfs-payload'
+}}
+s3_rclone_copy_files() {{
+    local src_dir="${{1}}"
+    shift 2
+    local f
+    for f in "${{@}}"; do
+        cp "${{src_dir}}/${{f}}" "{capture_dir}/${{f}}"
+    done
+}}
+
+import_signing_key
+gpg --armor --batch --export --output "{pub_key_file}"
+publish_resume_stage "{self.fake_target}" \\
+    "automatic-journey:default/linux/amd64/23.0/systemd" "stream1" "stage3"
+
+verify_file "{capture_dir}/{enc_name}.sig" \\
+    "{capture_dir}/{enc_name}" "{pub_key_file}"
+decrypted="$(decrypt_resume_file "{capture_dir}/{enc_name}")"
+[[ "${{decrypted}}" == "streamed-btrfs-payload" ]]
+"""
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env(),
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertTrue((capture_dir / enc_name).is_file())
+        self.assertTrue((capture_dir / f"{enc_name}.sig").is_file())
+        self.assertEqual(list(self.tmp.rglob("*.img.tar.zst")), [])
 
     def test_bootstrap_and_lifecycle_unmount_signing_keys(self) -> None:
         bootstrap = (REPO_ROOT / "bin" / "bootstrap.sh").read_text(
