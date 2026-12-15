@@ -553,6 +553,9 @@ verify_git_commit "{repo_a}" "HEAD" "{self.pub_b}"
                 stderr=subprocess.PIPE,
                 text=True,
             ).stdout
+            self.assertIn(
+                "968479A1AFF927E37D1A566BB5690EEEBB952194", github_keys
+            )
             self.assertNotIn(
                 "5DE3E0509C47EA3CF04A42D34AEE18F83AFDEB23", github_keys
             )
@@ -575,6 +578,228 @@ verify_git_commit "{repo_a}" "HEAD" "{self.pub_b}"
         action_text = ACTION_YML.read_text(encoding="utf-8")
         self.assertNotIn("import_bundled_keys", action_text)
         self.assertIn('"${SIGNING_PUBLIC_KEY_FILE}"', action_text)
+
+    def _prepare_mock_github_workdir(self) -> Path:
+        """Create an isolated WORK_DIR whose keys/github.asc is self.pub_b."""
+        work_dir = self.tmp / "mock-work"
+        lib_dir = work_dir / "lib"
+        keys_dir = work_dir / "keys"
+        lib_dir.mkdir(parents=True)
+        keys_dir.mkdir(parents=True)
+        shutil.copy2(REPO_ROOT / "lib" / "common.sh", lib_dir / "common.sh")
+        os.symlink(REPO_ROOT / "config", work_dir / "config")
+        shutil.copy2(self.pub_b, keys_dir / "github.asc")
+        return lib_dir / "common.sh"
+
+    def _make_signed_repo(
+        self,
+        name: str,
+        gnupg_home: Path | None,
+        fpr: str | None,
+    ) -> Path:
+        repo = self.tmp / name
+        repo.mkdir()
+        git_env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Test Signer",
+            "GIT_AUTHOR_EMAIL": "signer@example.test",
+            "GIT_COMMITTER_NAME": "Test Signer",
+            "GIT_COMMITTER_EMAIL": "signer@example.test",
+        }
+        if gnupg_home is not None:
+            git_env["GNUPGHOME"] = str(gnupg_home)
+        subprocess.run(
+            ["git", "-C", str(repo), "init", "--quiet"],
+            check=True,
+            env=git_env,
+        )
+        (repo / "README").write_text("content\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(repo), "add", "README"],
+            check=True,
+            env=git_env,
+        )
+        commit_cmd = [
+            "git",
+            "-C",
+            str(repo),
+            "commit",
+            "--quiet",
+            "--message",
+            "test commit",
+        ]
+        if fpr is not None:
+            commit_cmd.append(f"--gpg-sign={fpr}")
+        else:
+            commit_cmd.append("--no-gpg-sign")
+        subprocess.run(commit_cmd, check=True, env=git_env)
+        return repo
+
+    def test_verify_git_commit_github_webflow_scoped_to_github_https(
+        self,
+    ) -> None:
+        common_sh = self._prepare_mock_github_workdir()
+        repo_gh = self._make_signed_repo(
+            "repo-gh", self.domain_b_home, self.fpr_b
+        )
+        gh_url = "https://github.com/compact-orb/automatic-journey.git"
+
+        # Accepted when explicit repo_url is https://github.com/<owner>/<repo>.
+        ok_explicit = self._run_bash(
+            f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{common_sh}"
+verify_git_commit "{repo_gh}" "HEAD" "{self.pub_a}" "{gh_url}"
+"""
+        )
+        self.assertEqual(ok_explicit.returncode, 0, msg=ok_explicit.stderr)
+
+        # Rejected when no origin remote and no repo_url argument are provided.
+        no_url = self._run_bash(
+            f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{common_sh}"
+verify_git_commit "{repo_gh}" "HEAD" "{self.pub_a}"
+"""
+        )
+        self.assertNotEqual(no_url.returncode, 0)
+
+        # Accepted when origin remote URL is https://github.com/<owner>/<repo>.
+        subprocess.run(
+            ["git", "-C", str(repo_gh), "remote", "add", "origin", gh_url],
+            check=True,
+        )
+        ok_origin = self._run_bash(
+            f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{common_sh}"
+verify_git_commit "{repo_gh}" "HEAD" "{self.pub_a}"
+"""
+        )
+        self.assertEqual(ok_origin.returncode, 0, msg=ok_origin.stderr)
+
+        # Rejected for non-GitHub, non-HTTPS, and spoofed URLs (both explicit
+        # 4th argument overriding a GitHub origin and via origin remote).
+        rejected_urls = [
+            "https://gitlab.com/compact-orb/automatic-journey.git",
+            "file:///tmp/automatic-journey.git",
+            "http://github.com/compact-orb/automatic-journey.git",
+            "git@github.com:compact-orb/automatic-journey.git",
+            "ssh://git@github.com/compact-orb/automatic-journey.git",
+            "https://github.com.evil.example/compact-orb/repo.git",
+            "https://github.com@evil.example/compact-orb/repo.git",
+            "https://evil.example/https://github.com/compact-orb/repo.git",
+            "https://github.com/",
+        ]
+        for bad_url in rejected_urls:
+            with self.subTest(explicit_url=bad_url):
+                res = self._run_bash(
+                    f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{common_sh}"
+verify_git_commit "{repo_gh}" "HEAD" "{self.pub_a}" "{bad_url}"
+"""
+                )
+                self.assertNotEqual(
+                    res.returncode,
+                    0,
+                    msg=f"Expected rejection for explicit URL {bad_url}",
+                )
+
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo_gh),
+                    "remote",
+                    "set-url",
+                    "origin",
+                    bad_url,
+                ],
+                check=True,
+            )
+            with self.subTest(origin_url=bad_url):
+                res = self._run_bash(
+                    f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{common_sh}"
+verify_git_commit "{repo_gh}" "HEAD" "{self.pub_a}"
+"""
+                )
+                self.assertNotEqual(
+                    res.returncode,
+                    0,
+                    msg=f"Expected rejection for origin URL {bad_url}",
+                )
+
+        # Untrusted third-party key is still rejected on https://github.com/.
+        repo_untrusted = self._make_signed_repo(
+            "repo-untrusted", self.ambient_home, self.fpr_ambient
+        )
+        untrusted_res = self._run_bash(
+            f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{common_sh}"
+verify_git_commit "{repo_untrusted}" "HEAD" "{self.pub_a}" "{gh_url}"
+"""
+        )
+        self.assertNotEqual(untrusted_res.returncode, 0)
+
+    def test_verify_git_commit_surfaces_failure_diagnostics(self) -> None:
+        repo_signed = self._make_signed_repo(
+            "repo-diag-signed", self.domain_a_home, self.fpr_a
+        )
+
+        # Untrusted key failure surfaces GPG status lines and signing key ID.
+        bad_key_res = self._run_bash(
+            f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+verify_git_commit "{repo_signed}" "HEAD" "{self.pub_b}"
+"""
+        )
+        self.assertNotEqual(bad_key_res.returncode, 0)
+        self.assertIn("GPG status: [GNUPG:]", bad_key_res.stderr)
+        self.assertIn("NO_PUBKEY", bad_key_res.stderr)
+        self.assertIn("ERRSIG", bad_key_res.stderr)
+
+        # VALIDSIG mismatch surfaces VALIDSIG status and primary fingerprint.
+        mismatch_res = self._run_bash(
+            f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+_check_validsig_fingerprint() {{ return 1; }}
+verify_git_commit "{repo_signed}" "HEAD" "{self.pub_a}"
+"""
+        )
+        self.assertNotEqual(mismatch_res.returncode, 0)
+        self.assertIn("did not match", mismatch_res.stderr)
+        self.assertIn("GPG status: [GNUPG:] VALIDSIG", mismatch_res.stderr)
+        self.assertIn(self.fpr_a, mismatch_res.stderr)
+
+        # Unsigned commit reports missing GPG signature status.
+        repo_unsigned = self._make_signed_repo("repo-diag-unsigned", None, None)
+        unsigned_res = self._run_bash(
+            f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+verify_git_commit "{repo_unsigned}" "HEAD" "{self.pub_a}"
+"""
+        )
+        self.assertNotEqual(unsigned_res.returncode, 0)
+        self.assertIn(
+            "No GPG signature status output (commit may be unsigned)",
+            unsigned_res.stderr,
+        )
 
 
 if __name__ == "__main__":
