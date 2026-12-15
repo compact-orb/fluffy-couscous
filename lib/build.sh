@@ -1480,6 +1480,17 @@ chroot_run_criu() {
         tunables_export="export GLIBC_TUNABLES=${quoted_tunables}"
     fi
 
+    local criu_verbosity="${CRIU_VERBOSITY:-2}"
+    case "${criu_verbosity}" in
+        1|2|3|4)
+            ;;
+        *)
+            log_warn \
+                "Invalid CRIU_VERBOSITY '${criu_verbosity}'; using 2"
+            criu_verbosity="2"
+            ;;
+    esac
+
     local -a ext_dump_args=()
     local -a ext_restore_args=()
     collect_criu_ext_mount_maps "${real_target_root}" \
@@ -1533,7 +1544,7 @@ chroot_run_criu() {
             --restore-detached \
             --root "${real_target_root}" \
             --tcp-close \
-            --verbosity=4 \
+            --verbosity="${criu_verbosity}" \
             "${ext_restore_args[@]}"; then
             if _is_safe_chroot_file "${criu_dir}" \
                 "${criu_dir}/restore.log"; then
@@ -1691,7 +1702,7 @@ exit \"\${rc}\"" "0755" || return 1
                 --network-lock "skip" \
                 --tcp-close \
                 --tree "${ns_init_pid}" \
-                --verbosity=4 \
+                --verbosity="${criu_verbosity}" \
                 "${ext_dump_args[@]}"; then
                 if _is_safe_chroot_file "${criu_dir}" \
                     "${criu_dir}/dump.log"; then
@@ -1710,6 +1721,9 @@ exit \"\${rc}\"" "0755" || return 1
                 return 1
             fi
 
+            local dump_log="${criu_dir}/dump.log"
+            validate_chroot_path "${criu_dir}" "${dump_log}" || return 1
+            rm --force "${dump_log}"
             log_info "CRIU checkpoint saved to ${criu_dir}"
             if [[ -n "${unshare_pid}" ]]; then
                 wait "${unshare_pid}" 2> /dev/null || true
