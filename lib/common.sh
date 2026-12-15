@@ -71,6 +71,7 @@ readonly LOCAL_REPOS_DIR="${BUILD_DIR}/repos"
 readonly PORTAGE_GPG_DIR="/var/lib/portage/gnupg-sign"
 readonly PORTAGE_SECUREBOOT_DIR="/var/lib/portage/secureboot"
 readonly GENTOO_RELEASE_KEY_FILE="${WORK_DIR}/keys/gentoo-release.asc"
+readonly GITHUB_PUBLIC_KEY_FILE="${WORK_DIR}/keys/github.asc"
 readonly REPO_PUBLIC_KEY_FILE="${WORK_DIR}/keys/repo.asc"
 readonly SIGNING_PUBLIC_KEY_FILE="${WORK_DIR}/keys/signing.asc"
 readonly SECUREBOOT_CERT_FILE="${WORK_DIR}/keys/secureboot.pem"
@@ -932,15 +933,45 @@ verify_clearsigned_text() {
     printf '%s\n' "${decrypted}"
 }
 
+_is_github_https_url() {
+    local url="${1:-}"
+    local LC_ALL=C
+    local re='^https://github\.com/[^[:space:]/?#@]+/[^[:space:]/?#@]+/?$'
+
+    [[ "${url}" =~ ${re} ]]
+}
+
+_log_git_verify_failure_details() {
+    local raw_status="${1:-}"
+
+    if [[ -z "${raw_status}" ]]; then
+        log_error "No GPG signature status output (commit may be unsigned)"
+        return 0
+    fi
+
+    local line
+    while IFS= read -r line; do
+        if [[ -n "${line}" ]]; then
+            log_error "GPG status: ${line}"
+        fi
+    done <<< "${raw_status}"
+}
+
 verify_git_commit() {
     local repo_dir="${1:-}"
     local commit="${2:-HEAD}"
     local key_file="${3:-}"
+    local repo_url="${4:-}"
 
     if [[ -z "${repo_dir}" || -z "${key_file}" || ! -f "${key_file}" ]]; then
         log_error \
             "verify_git_commit requires <repo_dir> <commit> <existing_key_file>"
         return 1
+    fi
+
+    if [[ -z "${repo_url}" ]]; then
+        repo_url="$(git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
+            remote get-url origin 2> /dev/null)" || true
     fi
 
     local tmp_gnupg=""
@@ -955,6 +986,32 @@ verify_git_commit() {
         return 1
     fi
 
+    if _is_github_https_url "${repo_url}"; then
+        if [[ ! -f "${GITHUB_PUBLIC_KEY_FILE}" ]]; then
+            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            log_error \
+                "GitHub key file not found: ${GITHUB_PUBLIC_KEY_FILE}"
+            return 1
+        fi
+        if ! gpg --batch --homedir "${tmp_gnupg}" --import --quiet \
+            -- "${GITHUB_PUBLIC_KEY_FILE}"; then
+            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            log_error \
+                "Failed to import PGP key file ${GITHUB_PUBLIC_KEY_FILE}"
+            return 1
+        fi
+        local github_fprs=""
+        github_fprs="$(_extract_primary_fingerprints "${tmp_gnupg}" \
+            "${GITHUB_PUBLIC_KEY_FILE}")" || true
+        if [[ -z "${github_fprs}" ]]; then
+            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            log_error \
+                "No primary PGP fingerprints in ${GITHUB_PUBLIC_KEY_FILE}"
+            return 1
+        fi
+        expected_fprs="${expected_fprs}"$'\n'"${github_fprs}"
+    fi
+
     local raw_status=""
     local git_rc=0
     raw_status="$(GNUPGHOME="${tmp_gnupg}" git -C "${repo_dir}" \
@@ -965,12 +1022,14 @@ verify_git_commit() {
 
     if (( git_rc != 0 )); then
         log_error "Git commit verification failed for ${repo_dir} (${commit})"
+        _log_git_verify_failure_details "${raw_status}"
         return 1
     fi
 
     if ! _check_validsig_fingerprint "${raw_status}" "${expected_fprs}"; then
         log_error \
             "Git commit ${commit} in ${repo_dir} did not match ${key_file}"
+        _log_git_verify_failure_details "${raw_status}"
         return 1
     fi
 }
@@ -1760,7 +1819,7 @@ download_ebuild_repositories() {
             log_info \
                 "Verifying commit signature for ${repo_name} (${verify_spec})"
             verify_git_commit "${repo_dir}" "HEAD" "${repo_key_file}" \
-                || return 1
+                "${repo_url}" || return 1
         fi
     done
 
@@ -2800,7 +2859,8 @@ run_verified_ansible() {
 
     log_info \
         "Verifying Ansible repository commit signature ($(basename "${key_file}"))"
-    if ! verify_git_commit "${host_repo_dir}" "HEAD" "${key_file}"; then
+    if ! verify_git_commit "${host_repo_dir}" "HEAD" "${key_file}" \
+        "${repo_url}"; then
         log_error "Refusing to execute unverified Ansible repository"
         cleanup_ansible_temp_dirs
         return 1
