@@ -1,0 +1,2 @@
+# openbsd-compat/getopt.c uses a K&R definition removed in C23.
+CFLAGS="${CFLAGS} -std=gnu17"
