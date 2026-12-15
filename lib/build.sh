@@ -908,8 +908,27 @@ clear_resume_stage() {
 # === Binary Package Caching Mount ===
 
 _active_binpkg_mounts=()
+_active_binpkg_chroot_mounts=()
 _binpkg_refresh_pid=""
 _binpkg_upload_pid=""
+_host_binpkgs_dir=""
+
+get_host_binpkgs_dir() {
+    if [[ -n "${_host_binpkgs_dir}" ]]; then
+        printf "%s\n" "${_host_binpkgs_dir}"
+    elif [[ -n "${BINPKGS_HOST_DIR:-}" ]]; then
+        printf "%s\n" "${BINPKGS_HOST_DIR%/}"
+    fi
+}
+
+cleanup_binary_packages_dir() {
+    if [[ -n "${_host_binpkgs_dir}" ]] \
+        && (( ${#_active_binpkg_mounts[@]} == 0 )) \
+        && (( ${#_active_binpkg_chroot_mounts[@]} == 0 )); then
+        force_remove "${_host_binpkgs_dir}"
+        _host_binpkgs_dir=""
+    fi
+}
 
 # Mounts the remote S3 binary package directory read-only via rclone and starts
 # an asynchronous vfs/refresh warmup so metadata pre-loading overlaps with
@@ -922,15 +941,32 @@ start_binary_packages_mount() {
     IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
     validate_relative_path "${repo_profile}" "profile path" || return 1
 
-    local host_binpkgs_base="${BUILD_DIR}/binpkgs"
-    create_directory "${host_binpkgs_base}"
+    if [[ -z "${_host_binpkgs_dir}" ]]; then
+        if [[ -n "${BINPKGS_HOST_DIR:-}" ]]; then
+            local custom_base="${BINPKGS_HOST_DIR%/}"
+            if [[ -z "${custom_base}" || "${custom_base}" != /* ]]; then
+                log_error "Invalid BINPKGS_HOST_DIR: ${BINPKGS_HOST_DIR}"
+                return 1
+            fi
+            _host_binpkgs_dir="${custom_base}"
+            create_directory "${_host_binpkgs_dir}"
+        else
+            _host_binpkgs_dir="$(mktemp --directory \
+                --tmpdir="/var/tmp" "fluffy-binpkgs.XXXXXX")"
+        fi
+    else
+        create_directory "${_host_binpkgs_dir}"
+    fi
 
+    local host_binpkgs_base="${_host_binpkgs_dir}"
     local lowerdir="${host_binpkgs_base}/lower"
     create_directory "${lowerdir}"
     local upperdir="${host_binpkgs_base}/upper"
     create_nocow_directory "${upperdir}"
     local workdir="${host_binpkgs_base}/work"
     create_nocow_directory "${workdir}"
+    local mergeddir="${host_binpkgs_base}/merged"
+    create_directory "${mergeddir}"
 
     local rc_sock="${host_binpkgs_base}/rc.sock"
     force_remove "${rc_sock}"
@@ -976,26 +1012,38 @@ start_binary_packages_mount() {
 finish_binary_packages_mount() {
     local target_root="${1}"
 
-    local host_binpkgs_base="${BUILD_DIR}/binpkgs"
-    local lowerdir="${host_binpkgs_base}/lower"
-    local upperdir="${host_binpkgs_base}/upper"
-    local workdir="${host_binpkgs_base}/work"
     local binpkgs_dir="${target_root}/var/cache/binpkgs"
 
     if [[ -n "${_binpkg_refresh_pid}" ]]; then
         local refresh_pid="${_binpkg_refresh_pid}"
         _binpkg_refresh_pid=""
         if ! wait "${refresh_pid}"; then
-            log_error "Failed to pre-load metadata for ${lowerdir}"
+            log_error "Failed to pre-load metadata for binary packages"
             return 1
         fi
     fi
 
     log_info "Mounting binary packages for ${target_root}"
     chroot_create_directory "${target_root}" "${binpkgs_dir}" || return 1
-    chroot_managed_mount "${target_root}" "_active_binpkg_mounts" --options \
+
+    local host_binpkgs_base
+    host_binpkgs_base="$(get_host_binpkgs_dir)"
+    if [[ -z "${host_binpkgs_base}" ]]; then
+        log_error "Host binary package directory is not initialized"
+        return 1
+    fi
+
+    local lowerdir="${host_binpkgs_base}/lower"
+    local upperdir="${host_binpkgs_base}/upper"
+    local workdir="${host_binpkgs_base}/work"
+    local mergeddir="${host_binpkgs_base}/merged"
+    create_directory "${mergeddir}"
+
+    managed_mount "_active_binpkg_mounts" --options \
         "lowerdir=${lowerdir},upperdir=${upperdir},workdir=${workdir}" \
-        --types "overlay" "overlay" "${binpkgs_dir}"
+        --types "overlay" "overlay" "${mergeddir}" || return 1
+    chroot_managed_mount "${target_root}" "_active_binpkg_chroot_mounts" \
+        --bind "${mergeddir}" "${binpkgs_dir}"
 }
 
 cancel_binary_packages_mount() {
@@ -1025,12 +1073,20 @@ cancel_binary_packages_upload() {
     fi
 }
 
+unmount_binary_packages_chroot() {
+    log_info "Unmounting chroot binary packages bind mount"
+    managed_unmount_all "_active_binpkg_chroot_mounts"
+}
+
 unmount_binary_packages() {
     cancel_binary_packages_mount
     cancel_binary_packages_upload
     log_info "Unmounting binary packages"
-    managed_unmount_all "_active_binpkg_mounts"
-    force_remove "${BUILD_DIR}/binpkgs"
+    local rc=0
+    managed_unmount_all "_active_binpkg_chroot_mounts" || rc="${?}"
+    managed_unmount_all "_active_binpkg_mounts" || rc="${?}"
+    cleanup_binary_packages_dir
+    return "${rc}"
 }
 
 # Inspects the OverlayFS upperdir for whiteout character devices (0,0), opaque
@@ -1252,15 +1308,17 @@ EOF
 upload_mounted_binary_packages() {
     local target_root="${1}"
     local profile="${2}"
-    local upperdir="${3:-${BUILD_DIR}/binpkgs/upper}"
-    local lowerdir="${4:-${BUILD_DIR}/binpkgs/lower}"
+    local host_binpkgs_base=""
+    host_binpkgs_base="$(get_host_binpkgs_dir)"
+    local upperdir="${3:-${host_binpkgs_base:+${host_binpkgs_base}/upper}}"
+    local lowerdir="${4:-${host_binpkgs_base:+${host_binpkgs_base}/lower}}"
+    local mergeddir="${5:-${host_binpkgs_base:+${host_binpkgs_base}/merged}}"
 
     local parsed_profile repo repo_profile
     parsed_profile="$(parse_profile "${profile}")" || return 1
     IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
     validate_relative_path "${repo_profile}" "profile path" || return 1
 
-    local binpkgs_dir="${target_root}/var/cache/binpkgs"
     local remote=":s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}"
 
     local upload_list delete_list
@@ -1282,13 +1340,19 @@ upload_mounted_binary_packages() {
                 "skipping upload"
             ;;
         sync)
-            log_info "Opaque directories or unsafe paths detected in" \
-                "${upperdir}; syncing ${binpkgs_dir}"
-            # Sync the merged OverlayFS mount so newly built packages are
-            # uploaded and any packages removed or replaced in the upper layer
-            # are pruned on S3.
-            s3_rclone sync --fast-list "${binpkgs_dir}" "${remote}" \
-                || exit_code="${?}"
+            if [[ -z "${mergeddir}" || ! -d "${mergeddir}" ]]; then
+                log_error \
+                    "Host merged binpkg directory missing: ${mergeddir}"
+                exit_code=1
+            else
+                log_info "Opaque directories or unsafe paths detected in" \
+                    "${upperdir}; syncing ${mergeddir}"
+                # Sync the host merged OverlayFS mount so newly built packages
+                # are uploaded and any packages removed or replaced in the
+                # upper layer are pruned on S3.
+                s3_rclone sync --fast-list "${mergeddir}" "${remote}" \
+                    || exit_code="${?}"
+            fi
             ;;
         delta_delete)
             log_info "Applying delta binary package changes from ${upperdir}"
@@ -1448,11 +1512,14 @@ collect_criu_ext_mount_maps() {
 
 wait_for_criu_safe_point() {
     local real_target_root="${1}"
+    local host_binpkgs_dir=""
+    host_binpkgs_dir="$(get_host_binpkgs_dir)"
 
     # Wait up to 600 seconds if a package is actively writing to
     # /var/cache/binpkgs, fetching distfiles, or invoking gpg/signing keys so
     # no binary package or excluded key file is open during criu dump.
     if ! python3 "${WORK_DIR}/lib/chroot_proc.py" wait-safe-point \
+        --binpkgs-dir "${host_binpkgs_dir}" \
         --gpg-dir "${PORTAGE_GPG_DIR:-}" \
         --secureboot-dir "${PORTAGE_SECUREBOOT_DIR:-}" \
         --target-root "${real_target_root}"; then
@@ -2148,14 +2215,59 @@ handle_build_timeout() {
     local resume_id="${4}"
 
     log_warn "Build timed out after ${timeout}"
-    upload_mounted_binary_packages "${stage_dir}" "${profile}"
-    unmount_binary_packages
+    unmount_binary_packages_chroot
     unmount_repos
+
     if [[ -n "${resume_id}" ]]; then
+        local publish_rc=0
+        local upload_rc=0
+        (
+            trap '_cleanup_background_worker' EXIT
+            trap 'exit 143' INT TERM
+            upload_mounted_binary_packages "${stage_dir}" "${profile}"
+        ) &
+        _binpkg_upload_pid="${!}"
+
         publish_resume_stage "${stage_dir}" "${profile}" "${resume_id}" \
-            "stage3" || exit 1
+            "stage3" || publish_rc="${?}"
+
+        if (( publish_rc != 0 )); then
+            log_error \
+                "Resume stage publish failed; cancelling binary package upload"
+            cancel_binary_packages_upload
+        else
+            local upload_pid="${_binpkg_upload_pid}"
+            _binpkg_upload_pid=""
+            wait "${upload_pid}" || upload_rc="${?}"
+            if (( upload_rc != 0 )); then
+                log_error "Background binary package upload failed"
+            fi
+        fi
+
+        if (( publish_rc != 0 || upload_rc != 0 )); then
+            unmount_binary_packages || true
+            if (( publish_rc != 0 )); then
+                exit "${publish_rc}"
+            fi
+            exit "${upload_rc}"
+        fi
+
+        unmount_binary_packages
         exit 0
     fi
+
+    local upload_rc=0
+    upload_mounted_binary_packages "${stage_dir}" "${profile}" \
+        || upload_rc="${?}"
+    if (( upload_rc != 0 )); then
+        unmount_binary_packages || true
+        log_error "Binary package upload failed after timeout"
+        if (( upload_rc == 124 )); then
+            exit 1
+        fi
+        exit "${upload_rc}"
+    fi
+    unmount_binary_packages
     exit 124
 }
 

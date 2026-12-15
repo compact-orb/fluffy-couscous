@@ -202,6 +202,34 @@ class TestWaitSafePoint(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(sleeps, [0.5, 0.5, 0.5, 0.5])
 
+    def test_waits_for_relocated_binpkgs_dir_fd(self) -> None:
+        host_binpkgs = str(self.tmp / "host-binpkgs")
+        p350 = make_fake_proc(
+            self.proc_root,
+            350,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/python3",
+            fds={"4": f"{host_binpkgs}/upper/app-misc/foo.gpkg.tar"},
+        )
+        sleeps: List[float] = []
+
+        def fake_sleep(interval: float) -> None:
+            sleeps.append(interval)
+            if p350.exists():
+                shutil.rmtree(p350)
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            binpkgs_dir=host_binpkgs,
+            proc_root=str(self.proc_root),
+            max_attempts=5,
+            poll_interval=0.5,
+            kill_fn=lambda pid, sig: None,
+            sleep_fn=fake_sleep,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(sleeps, [0.5])
+
     def test_gpg_daemons_ignored_during_wait_then_terminated(self) -> None:
         # gpg-agent holds an FD under PORTAGE_GPG_DIR; it must NOT block
         # the safe-point wait, and must receive SIGTERM afterward.
@@ -720,9 +748,11 @@ printf 'RC=%s\\n' "${{rc}}"
         stale_portage_sock.write_text("", encoding="utf-8")
 
         args_log = self.tmp / "py-args.txt"
+        host_binpkgs = self.tmp / "host-binpkgs"
         script = f"""
 set -euo pipefail
 required_commands=()
+BINPKGS_HOST_DIR="{host_binpkgs}"
 source "{REPO_ROOT}/lib/common.sh"
 source "{REPO_ROOT}/lib/build.sh"
 
@@ -746,6 +776,8 @@ wait_for_criu_safe_point "{self.chroot_dir}"
             [
                 f"{REPO_ROOT}/lib/chroot_proc.py",
                 "wait-safe-point",
+                "--binpkgs-dir",
+                str(host_binpkgs),
                 "--gpg-dir",
                 "/var/lib/portage/gnupg-sign",
                 "--secureboot-dir",

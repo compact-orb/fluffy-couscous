@@ -155,9 +155,13 @@ def has_unsafe_process(
 
 
 def _build_fd_substrings(
-    gpg_dir: str, secureboot_dir: str
+    gpg_dir: str,
+    secureboot_dir: str,
+    binpkgs_dir: str = "",
 ) -> Tuple[str, ...]:
     substrings = list(BASE_UNSAFE_FD_SUBSTRINGS)
+    if binpkgs_dir:
+        substrings.append(binpkgs_dir)
     if gpg_dir:
         substrings.append(gpg_dir)
     if secureboot_dir:
@@ -212,6 +216,7 @@ def _stop_gpg_daemons(
 def wait_safe_point(
     target_root: str,
     *,
+    binpkgs_dir: str = "",
     gpg_dir: str = "",
     secureboot_dir: str = "",
     proc_root: str = "/proc",
@@ -229,7 +234,9 @@ def wait_safe_point(
         return 0
 
     target_dev_ino = _stat_dev_ino(norm_root)
-    fd_substrings = _build_fd_substrings(gpg_dir, secureboot_dir)
+    fd_substrings = _build_fd_substrings(
+        gpg_dir, secureboot_dir, binpkgs_dir=binpkgs_dir
+    )
 
     for _ in range(max_attempts):
         if not has_unsafe_process(
@@ -342,6 +349,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     wait_parser.add_argument("--agent-attempts", type=int, default=20)
     wait_parser.add_argument("--agent-poll-interval", type=float, default=0.2)
+    wait_parser.add_argument("--binpkgs-dir", default="")
     wait_parser.add_argument("--gpg-dir", default="")
     wait_parser.add_argument("--max-attempts", type=int, default=1200)
     wait_parser.add_argument("--poll-interval", type=float, default=0.5)
@@ -369,6 +377,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "wait-safe-point":
         return wait_safe_point(
             args.target_root,
+            binpkgs_dir=args.binpkgs_dir,
             gpg_dir=args.gpg_dir,
             secureboot_dir=args.secureboot_dir,
             proc_root=args.proc_root,

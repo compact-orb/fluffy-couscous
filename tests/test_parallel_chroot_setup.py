@@ -61,6 +61,7 @@ class TestParallelChrootSetupBehavior(unittest.TestCase):
             root = Path(tmp)
             build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
             target_root = build_dir / "stage"
+            host_binpkgs = root / "host-binpkgs"
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
             events_log = root / "events.log"
@@ -74,6 +75,7 @@ S3_BUCKET_NAME="test-bucket"
 S3_ENDPOINT="https://s3.example.invalid"
 S3_REGION="us-east-1"
 S3_RO_SECRET_ACCESS_KEY="test-secret"
+BINPKGS_HOST_DIR="{host_binpkgs}"
 source "{common_sh}"
 source "{build_sh}"
 _PROC_MOUNTS_FILE="{proc_mounts}"
@@ -151,6 +153,8 @@ prepare_chroot_environment \\
 printf "downloaded=%s\\n" "${{_ebuild_repositories_downloaded:-0}}" \\
     >> "{state_log}"
 printf "binpkg_mounts=%s\\n" "${{_active_binpkg_mounts[*]}}" >> "{state_log}"
+printf "binpkg_chroot_mounts=%s\\n" "${{_active_binpkg_chroot_mounts[*]}}" \\
+    >> "{state_log}"
 printf "registered=%s\\n" "${{_registered_mount_arrays[*]}}" >> "{state_log}"
 """
             start = time.monotonic()
@@ -191,18 +195,26 @@ printf "registered=%s\\n" "${{_registered_mount_arrays[*]}}" >> "{state_log}"
             self.assertLess(sb_idx, overlay_idx)
 
             state = state_log.read_text(encoding="utf-8")
-            lowerdir = f"{build_dir}/binpkgs/lower"
+            lowerdir = f"{host_binpkgs}/lower"
+            mergeddir = f"{host_binpkgs}/merged"
             binpkgs_dir = f"{target_root}/var/cache/binpkgs"
             self.assertIn("downloaded=1", state)
             self.assertIn(lowerdir, state)
+            self.assertIn(mergeddir, state)
             self.assertIn(binpkgs_dir, state)
             self.assertIn("_active_binpkg_mounts", state)
+            self.assertIn("_active_binpkg_chroot_mounts", state)
 
-            # managed_cleanup_all on EXIT should have unmounted both layers.
+            # managed_cleanup_all on EXIT should have unmounted all layers LIFO.
             self.assertIn(f"umount {binpkgs_dir}", events)
+            self.assertIn(f"umount {mergeddir}", events)
             self.assertIn(f"umount {lowerdir}", events)
             self.assertLess(
                 events.index(f"umount {binpkgs_dir}"),
+                events.index(f"umount {mergeddir}"),
+            )
+            self.assertLess(
+                events.index(f"umount {mergeddir}"),
                 events.index(f"umount {lowerdir}"),
             )
 
@@ -211,6 +223,7 @@ printf "registered=%s\\n" "${{_registered_mount_arrays[*]}}" >> "{state_log}"
             root = Path(tmp)
             build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
             target_root = build_dir / "stage"
+            host_binpkgs = root / "host-binpkgs"
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
             pid_log = root / "pids.log"
@@ -223,6 +236,7 @@ S3_BUCKET_NAME="test-bucket"
 S3_ENDPOINT="https://s3.example.invalid"
 S3_REGION="us-east-1"
 S3_RO_SECRET_ACCESS_KEY="test-secret"
+BINPKGS_HOST_DIR="{host_binpkgs}"
 source "{common_sh}"
 source "{build_sh}"
 _PROC_MOUNTS_FILE="{proc_mounts}"
@@ -280,10 +294,11 @@ prepare_chroot_environment \\
                     os.kill(pid, 0)
 
             # Verify lowerdir was unmounted via managed_cleanup_all.
-            lowerdir = f"{build_dir}/binpkgs/lower"
+            lowerdir = f"{host_binpkgs}/lower"
             unmounts = unmount_log.read_text(encoding="utf-8").splitlines()
             self.assertIn(lowerdir, unmounts)
             self.assertEqual(proc_mounts.read_text(encoding="utf-8"), "")
+            self.assertFalse(host_binpkgs.exists())
 
     def test_repo_worker_cleans_isolated_gnupghome_without_parent_leak(
         self,
@@ -419,6 +434,7 @@ mount_binary_packages "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome"
             build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             stage_dir.mkdir(parents=True)
+            host_binpkgs = root / "host-binpkgs"
             criu_dir = build_dir / ".stage.criu"
             criu_dir.mkdir(mode=0o700)
             proc_mounts = root / "proc_mounts"
@@ -433,6 +449,7 @@ S3_BUCKET_NAME="test-bucket"
 S3_ENDPOINT="https://s3.example.invalid"
 S3_REGION="us-east-1"
 S3_RO_SECRET_ACCESS_KEY="test-secret"
+BINPKGS_HOST_DIR="{host_binpkgs}"
 source "{common_sh}"
 source "{build_sh}"
 _PROC_MOUNTS_FILE="{proc_mounts}"
@@ -513,12 +530,16 @@ prepare_stage_environment \\
             gpg_idx = events.index("install_gpg_key")
             sb_idx = events.index("install_secureboot")
             binpkgs_dir = f"{stage_dir}/var/cache/binpkgs"
-            lowerdir = f"{build_dir}/binpkgs/lower"
+            lowerdir = f"{host_binpkgs}/lower"
+            mergeddir = f"{host_binpkgs}/merged"
             overlay_idx = events.index(f"mount {binpkgs_dir}")
             self.assertLess(repos_idx, gpg_idx)
             self.assertLess(gpg_idx, sb_idx)
             self.assertLess(sb_idx, overlay_idx)
+            self.assertIn(f"mount {mergeddir}", events)
+            self.assertLess(events.index(f"mount {mergeddir}"), overlay_idx)
             self.assertIn(f"umount {binpkgs_dir}", events)
+            self.assertIn(f"umount {mergeddir}", events)
             self.assertIn(f"umount {lowerdir}", events)
 
     def test_prepare_stage_env_resume_cancels_refresh_on_failure(self) -> None:

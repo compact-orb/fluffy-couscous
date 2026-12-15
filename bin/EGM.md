@@ -59,7 +59,7 @@
 - **Extending `sync-overlay.sh`**: CLI options are parsed independently in its `while`/`case` loop and `usage()` function.
 
 ## Side Effects
-- Mutates `${BUILD_DIR}` subdirectories (`seed/`, `stage/`, `repos/`, `binpkgs/`, `esp/`, `iso/`, `gce/`, `oci/`, `ps4/`, `target/`, `install/`), host loop/LUKS2/FUSE/OverlayFS/Btrfs mounts, and `/btrfs.img` + `/mnt/btrfs` under CRIU resume mode.
+- Mutates `${BUILD_DIR}` subdirectories (`seed/`, `stage/`, `repos/`, `esp/`, `iso/`, `gce/`, `oci/`, `ps4/`, `target/`, `install/`), host binpkg overlay directories (`BINPKGS_HOST_DIR` or `/var/tmp/fluffy-binpkgs.*`), host loop/LUKS2/FUSE/OverlayFS/Btrfs mounts, and `/btrfs.img` + `/mnt/btrfs` under CRIU resume mode.
 - Writes/deletes S3 objects (`stage3-*.tar.zst(.sig)`, `binpkgs/<profile>/`, `resumes/`, `logs/`), uploads target images + `.sig` to `storage.to`, and, via `sync-overlay.sh`, mutates Git branches and GitHub PRs.
 - `install.sh` destructively wipes and formats `INSTALL_DRIVE`.
 
