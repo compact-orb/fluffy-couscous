@@ -636,6 +636,140 @@ prepare_stage_environment \\
             self.assertNotEqual(res.returncode, 0)
             self.assertNotEqual(res.returncode, 99)
 
+    def test_start_binpkg_mount_reports_early_exit_and_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            host_binpkgs = root / "host-binpkgs"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+
+            script = f"""
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+BINPKGS_HOST_DIR="{host_binpkgs}"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+
+rclone() {{
+    printf "ERROR : mount failed: fusermount3: permission denied\\n" >&2
+    return 17
+}}
+
+start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+"""
+            res = _run_bash(script)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn(
+                "rclone mount exited prematurely (exit code 17)", res.stderr
+            )
+            self.assertIn(
+                "mount failed: fusermount3: permission denied", res.stderr
+            )
+            self.assertNotIn("Timed out waiting for rclone mount", res.stderr)
+            self.assertFalse(host_binpkgs.exists())
+
+    def test_start_binpkg_mount_reports_timeout_and_kills_rclone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            host_binpkgs = root / "host-binpkgs"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            pid_file = root / "rclone.pid"
+
+            script = f"""
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+BINPKGS_HOST_DIR="{host_binpkgs}"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+_BINPKG_MOUNT_TIMEOUT_TICKS=2
+
+rclone() {{
+    printf "%s\\n" "${{BASHPID}}" > "{pid_file}"
+    printf "INFO : waiting on slow S3 endpoint\\n" >&2
+    sleep 30
+}}
+
+start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+"""
+            start = time.monotonic()
+            res = _run_bash(script)
+            elapsed = time.monotonic() - start
+
+            self.assertNotEqual(res.returncode, 0)
+            self.assertLess(elapsed, 5.0, msg=f"Hung for {elapsed:.2f}s")
+            self.assertIn("Timed out waiting for rclone mount", res.stderr)
+            self.assertIn("waiting on slow S3 endpoint", res.stderr)
+            self.assertNotIn("exited prematurely", res.stderr)
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+            self.assertFalse(host_binpkgs.exists())
+
+    def test_start_binpkg_mount_captures_verbose_output_on_success(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            host_binpkgs = root / "host-binpkgs"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            log_snapshot = root / "mount-log-copy.txt"
+
+            script = f"""
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+BINPKGS_HOST_DIR="{host_binpkgs}"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+
+rclone() {{
+    if [[ "${{1:-}}" == "rc" ]]; then
+        return 0
+    fi
+    printf "INFO : verbose mount startup line\\n" >&2
+    local target="${{*: -1}}"
+    printf "rclone %s fuse.rclone ro 0 0\\n" "${{target}}" >> "{proc_mounts}"
+    return 0
+}}
+
+umount() {{
+    local target="${{*: -1}}"
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+}}
+
+start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+cp "{host_binpkgs}/rclone-mount.log" "{log_snapshot}"
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertNotIn("verbose mount startup line", res.stdout)
+            self.assertNotIn("verbose mount startup line", res.stderr)
+            self.assertIn(
+                "verbose mount startup line",
+                log_snapshot.read_text(encoding="utf-8"),
+            )
+
 
 class TestParallelChrootSetupStatic(unittest.TestCase):
     def test_all_workflows_use_concurrent_prefetch_helpers(self) -> None:
