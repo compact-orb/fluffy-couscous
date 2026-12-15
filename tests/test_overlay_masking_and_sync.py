@@ -333,19 +333,37 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         )
         gh_path.chmod(gh_path.stat().st_mode | stat.S_IXUSR)
 
-    def _install_git_wrapper(self) -> None:
+    def _install_git_wrapper(
+        self, object_counts_path: Path | None = None
+    ) -> None:
         real_git = shutil.which("git")
         self.assertIsNotNone(real_git)
         git_path = self.bin_dir / "git"
+        counts_repr = (
+            repr(str(object_counts_path))
+            if object_counts_path is not None
+            else "None"
+        )
         git_path.write_text(
             "#!/usr/bin/env python3\n"
             "import json, os, subprocess, sys\n"
             f"real_git = {real_git!r}\n"
+            f"counts_path = {counts_repr}\n"
             "args = sys.argv[1:]\n"
             "with open(os.environ['MOCK_GIT_LOG'], 'a', encoding='utf-8')"
             " as f:\n"
             "    f.write(json.dumps(args) + '\\n')\n"
-            "sys.exit(subprocess.run([real_git, *args]).returncode)\n",
+            "rc = subprocess.run([real_git, *args]).returncode\n"
+            "if counts_path and args and args[0] == 'push':\n"
+            "    out = subprocess.run(\n"
+            "        [real_git, 'cat-file',\n"
+            "         '--batch-check=%(objecttype)',\n"
+            "         '--batch-all-objects'],\n"
+            "        capture_output=True, text=True, check=True,\n"
+            "    ).stdout\n"
+            "    with open(counts_path, 'w', encoding='utf-8') as f:\n"
+            "        f.write(out)\n"
+            "sys.exit(rc)\n",
             encoding="utf-8",
         )
         git_path.chmod(git_path.stat().st_mode | stat.S_IXUSR)
@@ -417,7 +435,7 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         self.assertEqual(fetch_calls, [])
         self.assertEqual(init_calls, [])
 
-    def test_incremental_sync_uses_blobless_fork_fetch_and_no_renames(
+    def test_incremental_sync_uses_treeless_fork_fetch_and_no_renames(
         self,
     ) -> None:
         _git(self.fork_bare, "config", "uploadpack.allowFilter", "true")
@@ -449,7 +467,7 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         self.assertIn(
             [
                 "fetch",
-                "--filter=blob:none",
+                "--filter=tree:0",
                 "--no-tags",
                 "--quiet",
                 "fork",
@@ -458,11 +476,140 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
             calls,
         )
         self.assertIn(
-            ["fetch", "--no-tags", "--quiet", "upstream", "master"],
+            [
+                "fetch",
+                "--filter=blob:none",
+                "--no-tags",
+                "--quiet",
+                "upstream",
+                "master",
+            ],
             calls,
         )
         self.assertTrue(
             any(c[:3] == ["diff", "--name-only", "--no-renames"] for c in calls)
+        )
+
+    def test_treeless_fork_fetch_excludes_historical_trees(self) -> None:
+        _git(self.fork_bare, "config", "uploadpack.allowFilter", "true")
+        _git(self.upstream_bare, "config", "uploadpack.allowFilter", "true")
+        for idx in range(30):
+            pkg = f"pkg-{idx % 3}"
+            _commit_file(
+                self.work,
+                f"app-misc/{pkg}/{pkg}-1.{idx}.ebuild",
+                f"EAPI=8\n# history {idx}\n",
+                f"add {pkg} rev {idx}",
+            )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+        _git(self.work, "push", "--quiet", "fork", "master")
+
+        fork_types = _git(
+            self.fork_bare,
+            "cat-file",
+            "--batch-check=%(objecttype)",
+            "--batch-all-objects",
+        ).splitlines()
+        fork_trees = fork_types.count("tree")
+
+        new_sha = _commit_file(
+            self.work,
+            "app-misc/delta/delta-1.0.ebuild",
+            "EAPI=8\n",
+            "add delta package",
+        )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+
+        counts_path = self.root / "sync_object_types.txt"
+        self._install_git_wrapper(object_counts_path=counts_path)
+        self._run_sync("guru")
+
+        fork_head = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+        self.assertEqual(fork_head, new_sha)
+
+        calls = self._git_calls()
+        self.assertTrue(
+            any(c[:3] == ["diff", "--name-only", "--no-renames"] for c in calls)
+        )
+        self.assertTrue(any(c and c[0] == "push" for c in calls))
+
+        sync_types = counts_path.read_text(encoding="utf-8").splitlines()
+        sync_trees = sync_types.count("tree")
+        self.assertGreater(fork_trees, 60)
+        self.assertLess(sync_trees, 20)
+
+    def test_treeless_fork_fetch_handles_diverged_upstream_force_push(
+        self,
+    ) -> None:
+        _git(self.fork_bare, "config", "uploadpack.allowFilter", "true")
+        _git(self.upstream_bare, "config", "uploadpack.allowFilter", "true")
+        for idx in range(5):
+            _commit_file(
+                self.work,
+                f"app-misc/old-{idx}/old-{idx}-1.0.ebuild",
+                f"EAPI=8\n# old {idx}\n",
+                f"add old-{idx}",
+            )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+        _git(self.work, "push", "--quiet", "fork", "master")
+
+        # Upstream force-pushes a rewritten non-sensitive branch.
+        _git(self.work, "reset", "--hard", self.base_sha)
+        rewritten_sha = _commit_file(
+            self.work,
+            "app-misc/rewritten/rewritten-1.0.ebuild",
+            "EAPI=8\n",
+            "rewritten upstream history",
+        )
+        _git(self.work, "push", "--force", "--quiet", "upstream", "master")
+
+        self._install_git_wrapper()
+        self._run_sync("guru")
+
+        fork_head = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+        self.assertEqual(fork_head, rewritten_sha)
+        self.assertEqual(self._gh_calls(), [])
+
+        calls = self._git_calls()
+        self.assertIn(
+            [
+                "fetch",
+                "--filter=tree:0",
+                "--no-tags",
+                "--quiet",
+                "fork",
+                "master",
+            ],
+            calls,
+        )
+        self.assertTrue(
+            any(c[:3] == ["diff", "--name-only", "--no-renames"] for c in calls)
+        )
+        self.assertTrue(any(c and c[0] == "push" for c in calls))
+
+        # Upstream force-pushes a diverged branch touching a sensitive path.
+        _git(self.work, "reset", "--hard", self.base_sha)
+        sensitive_sha = _commit_file(
+            self.work,
+            "games-util/bottles/bottles-68.0.ebuild",
+            "EAPI=8\n",
+            "rewritten sensitive history",
+        )
+        _git(self.work, "push", "--force", "--quiet", "upstream", "master")
+
+        self._run_sync("guru")
+
+        fork_head = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+        sync_head = _git(
+            self.fork_bare, "rev-parse", "refs/heads/sync/upstream-master"
+        )
+        self.assertEqual(fork_head, rewritten_sha)
+        self.assertEqual(sync_head, sensitive_sha)
+        gh_calls = self._gh_calls()
+        self.assertEqual(gh_calls[1][:2], ["pr", "create"])
+        self.assertIn(
+            "games-util/bottles/bottles-68.0.ebuild",
+            " ".join(gh_calls[1]),
         )
 
     def test_missing_remote_branch_fails_without_fetch(self) -> None:
