@@ -128,6 +128,7 @@ install_packages=(
     "net-misc/networkmanager"
     "sec-policy/apparmor-d"
     "sys-apps/zram-generator"
+    "sys-auth/pam_ssh_agent_auth"
     "sys-fs/btrfs-progs"
     "sys-fs/dosfstools"
     "sys-kernel/gentoo-kernel"

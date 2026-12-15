@@ -316,6 +316,7 @@ install_packages=(
     "sec-policy/apparmor-d"
     "sys-apps/fwupd"
     "sys-apps/zram-generator"
+    "sys-auth/pam_ssh_agent_auth"
     "sys-boot/mokutil"
     "sys-boot/plymouth"
     "sys-boot/shim"
