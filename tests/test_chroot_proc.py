@@ -867,6 +867,222 @@ printf 'RC=%s\\n' "${{rc}}"
         )
         self.assertFalse(criu_dir.exists())
 
+    def _run_criu_resume_and_dump(
+        self,
+        *,
+        criu_verbosity: Optional[str] = None,
+        dump_rc: int = 0,
+        dump_log_text: str = "dump log line",
+    ) -> Tuple[subprocess.CompletedProcess[str], Path, List[str]]:
+        criu_log = self.tmp / "criu-calls.log"
+        criu_log.unlink(missing_ok=True)
+        criu_dir = self.chroot_dir.parent / f".{self.chroot_dir.name}.criu"
+        shutil.rmtree(criu_dir, ignore_errors=True)
+        criu_dir.mkdir()
+        (self.chroot_dir / "var" / "tmp").mkdir(parents=True, exist_ok=True)
+        (self.chroot_dir / "var" / "tmp" / ".fluffy-chroot.log").write_text(
+            "", encoding="utf-8"
+        )
+        env_line = "unset CRIU_VERBOSITY"
+        if criu_verbosity is not None:
+            env_line = f'CRIU_VERBOSITY="{criu_verbosity}"'
+
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+prepare_criu_chroot_filesystem() {{ :; }}
+collect_criu_ext_mount_maps() {{
+    local -n _d="$2"
+    local -n _r="$3"
+    _d=()
+    _r=()
+}}
+SLEEP_PID=""
+criu() {{
+    local IFS=' '
+    printf '%s\\n' "$*" >> "{criu_log}"
+    local pidfile="" images_dir="" prev="" arg
+    for arg in "$@"; do
+        if [[ "${{prev}}" == "--pidfile" ]]; then
+            pidfile="${{arg}}"
+        elif [[ "${{prev}}" == "--images-dir" ]]; then
+            images_dir="${{arg}}"
+        fi
+        prev="${{arg}}"
+    done
+    if [[ "$1" == "restore" ]]; then
+        : > "${{images_dir}}/restore.log"
+        sleep 30 < /dev/null > /dev/null 2>&1 &
+        SLEEP_PID="$!"
+        printf '%s\\n' "${{SLEEP_PID}}" > "${{pidfile}}"
+        return 0
+    fi
+    if [[ "$1" == "dump" ]]; then
+        printf '%s\\n' "{dump_log_text}" > "${{images_dir}}/dump.log"
+        printf 'img\\n' > "${{images_dir}}/core-1.img"
+        if [[ "{dump_rc}" == "0" && -n "${{SLEEP_PID}}" ]]; then
+            kill "${{SLEEP_PID}}" 2> /dev/null || true
+        fi
+        return {dump_rc}
+    fi
+    return 0
+}}
+wait_for_criu_safe_point() {{ return 0; }}
+kill_chroot_processes() {{
+    if [[ -n "${{SLEEP_PID}}" ]]; then
+        kill "${{SLEEP_PID}}" 2> /dev/null || true
+    fi
+    return 0
+}}
+
+{env_line}
+CHROOT_CRIU_RESUME=1
+CHROOT_TIMEOUT="1s"
+rc=0
+chroot_run_criu "{self.chroot_dir}" "true" || rc="${{?}}"
+printf 'RC=%s\\n' "${{rc}}"
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        calls = (
+            criu_log.read_text(encoding="utf-8").splitlines()
+            if criu_log.exists()
+            else []
+        )
+        return res, criu_dir, calls
+
+    def test_bash_chroot_run_criu_default_verbosity_and_dump_log_cleanup(
+        self,
+    ) -> None:
+        res, criu_dir, calls = self._run_criu_resume_and_dump()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("RC=124", res.stdout)
+        self.assertNotIn("Invalid CRIU_VERBOSITY", res.stderr)
+        restore_calls = [c for c in calls if c.startswith("restore ")]
+        dump_calls = [c for c in calls if c.startswith("dump ")]
+        self.assertEqual(len(restore_calls), 1)
+        self.assertEqual(len(dump_calls), 1)
+        self.assertIn("--verbosity=2", restore_calls[0])
+        self.assertIn("--verbosity=2", dump_calls[0])
+        self.assertFalse((criu_dir / "dump.log").exists())
+        self.assertTrue((criu_dir / "core-1.img").exists())
+
+    def test_bash_chroot_run_criu_verbosity_override_and_invalid_fallback(
+        self,
+    ) -> None:
+        res_override, _, calls_override = self._run_criu_resume_and_dump(
+            criu_verbosity="4"
+        )
+        self.assertEqual(res_override.returncode, 0, res_override.stderr)
+        self.assertIn("RC=124", res_override.stdout)
+        self.assertNotIn("Invalid CRIU_VERBOSITY", res_override.stderr)
+        for call in calls_override:
+            self.assertIn("--verbosity=4", call)
+
+        res_invalid, _, calls_invalid = self._run_criu_resume_and_dump(
+            criu_verbosity="9"
+        )
+        self.assertEqual(res_invalid.returncode, 0, res_invalid.stderr)
+        self.assertIn("RC=124", res_invalid.stdout)
+        self.assertIn("Invalid CRIU_VERBOSITY '9'; using 2", res_invalid.stderr)
+        for call in calls_invalid:
+            self.assertIn("--verbosity=2", call)
+
+    def test_bash_chroot_run_criu_failed_dump_tails_dump_log(self) -> None:
+        res, criu_dir, _ = self._run_criu_resume_and_dump(
+            dump_rc=1,
+            dump_log_text="fatal criu dump failure",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("RC=1", res.stdout)
+        self.assertIn("fatal criu dump failure", res.stderr)
+        self.assertFalse(criu_dir.exists())
+
+    def test_bash_chroot_run_criu_retains_restore_log_on_nonzero_exit(
+        self,
+    ) -> None:
+        criu_dir = self.chroot_dir.parent / f".{self.chroot_dir.name}.criu"
+        criu_dir.mkdir()
+        var_tmp = self.chroot_dir / "var" / "tmp"
+        var_tmp.mkdir(parents=True)
+        (var_tmp / ".fluffy-chroot.log").write_text("", encoding="utf-8")
+        exit_file = var_tmp / ".fluffy-chroot.exit"
+        tail_args_log = self.tmp / "tail-args.log"
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        real_tail = shutil.which("tail")
+        self.assertIsNotNone(real_tail)
+        tail_shim = bin_dir / "tail"
+        tail_shim.write_text(
+            "#!/bin/bash\n"
+            f'printf "%s\\n" "$*" >> "{tail_args_log}"\n'
+            f'exec "{real_tail}" "$@"\n',
+            encoding="utf-8",
+        )
+        tail_shim.chmod(0o755)
+
+        script = f"""
+set -euo pipefail
+export PATH="{bin_dir}:${{PATH}}"
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+prepare_criu_chroot_filesystem() {{ :; }}
+collect_criu_ext_mount_maps() {{
+    local -n _d="$2"
+    local -n _r="$3"
+    _d=()
+    _r=()
+}}
+criu() {{
+    local pidfile="" images_dir="" prev="" arg
+    for arg in "$@"; do
+        if [[ "${{prev}}" == "--pidfile" ]]; then
+            pidfile="${{arg}}"
+        elif [[ "${{prev}}" == "--images-dir" ]]; then
+            images_dir="${{arg}}"
+        fi
+        prev="${{arg}}"
+    done
+    : > "${{images_dir}}/restore.log"
+    (
+        sleep 0.2
+        printf '2\\n' > "{exit_file}"
+    ) < /dev/null > /dev/null 2>&1 &
+    printf '%s\\n' "$!" > "${{pidfile}}"
+    return 0
+}}
+
+CHROOT_CRIU_RESUME=1
+unset CHROOT_TIMEOUT
+rc=0
+chroot_run_criu "{self.chroot_dir}" "true" || rc="${{?}}"
+printf 'RC=%s\\n' "${{rc}}"
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("RC=2", res.stdout)
+        self.assertTrue((criu_dir / "restore.log").exists())
+        self.assertIn("CRIU restore log output:", res.stderr)
+        tail_calls = tail_args_log.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(
+            any("--lines=0" in call for call in tail_calls),
+            f"Expected --lines=0 tail call for resumed run, got: {tail_calls}",
+        )
+
     def test_bash_upload_portage_failure_logs_includes_emerge_fetch_log(
         self,
     ) -> None:
