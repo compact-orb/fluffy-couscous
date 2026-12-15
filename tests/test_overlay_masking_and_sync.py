@@ -242,6 +242,13 @@ class OverlayMaskingConfigTests(unittest.TestCase):
                 text,
             )
 
+    def test_sync_workflow_signs_overlay_commits_with_step_scoped_key(
+        self,
+    ) -> None:
+        text = SYNC_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("SIGNING_KEY: ${{ secrets.SIGNING_KEY }}", text)
+        self.assertEqual(text.count("--sign"), len(COMMUNITY_OVERLAYS))
+
     def test_script_syntax_and_line_lengths(self) -> None:
         for script_path in (SYNC_SCRIPT, COMMON_SH, BUILD_PS4_SH):
             subprocess.run(
@@ -373,30 +380,37 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         overlay: str = "guru",
         branch: str = "master",
         check: bool = True,
+        extra_args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess:
         env = os.environ.copy()
         env["PATH"] = f"{self.bin_dir}:{env['PATH']}"
         env["MOCK_GH_LOG"] = str(self.gh_log)
         env["MOCK_GH_STATE"] = str(self.gh_state)
         env["MOCK_GIT_LOG"] = str(self.git_log)
+        if extra_env:
+            env.update(extra_env)
+        cmd = [
+            str(SYNC_SCRIPT),
+            "--branch",
+            branch,
+            "--fork",
+            f"compact-orb/{overlay}",
+            "--fork-url",
+            str(self.fork_bare),
+            "--overlay",
+            overlay,
+            "--unmask-file",
+            str(STAGE3_UNMASK),
+            "--upstream",
+            f"upstream/{overlay}",
+            "--upstream-url",
+            str(self.upstream_bare),
+        ]
+        if extra_args:
+            cmd.extend(extra_args)
         return subprocess.run(
-            [
-                str(SYNC_SCRIPT),
-                "--branch",
-                branch,
-                "--fork",
-                f"compact-orb/{overlay}",
-                "--fork-url",
-                str(self.fork_bare),
-                "--overlay",
-                overlay,
-                "--unmask-file",
-                str(STAGE3_UNMASK),
-                "--upstream",
-                f"upstream/{overlay}",
-                "--upstream-url",
-                str(self.upstream_bare),
-            ],
+            cmd,
             env=env,
             capture_output=True,
             text=True,
@@ -776,6 +790,220 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
             "metadata/md5-cache/dev-python/icoextract-0.1.5",
             " ".join(calls[3]),
         )
+
+    def _generate_signing_keypair(
+        self, uid: str, with_signing_subkey: bool = True
+    ) -> tuple[str, str, Path]:
+        gnupg_dir = self.root / f"gpg-{time.monotonic_ns()}"
+        gnupg_dir.mkdir(mode=0o700)
+        env = os.environ.copy()
+        env["GNUPGHOME"] = str(gnupg_dir)
+        try:
+            usage = "cert" if with_signing_subkey else "default"
+            algo = "ed25519" if with_signing_subkey else "default"
+            subprocess.run(
+                [
+                    "gpg",
+                    "--batch",
+                    "--passphrase",
+                    "",
+                    "--quick-generate-key",
+                    uid,
+                    algo,
+                    usage,
+                    "never",
+                ],
+                check=True,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            colons = subprocess.run(
+                ["gpg", "--batch", "--list-keys", "--with-colons"],
+                check=True,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            ).stdout
+            fpr = ""
+            for line in colons.splitlines():
+                if line.startswith("fpr:"):
+                    fpr = line.split(":")[9]
+                    break
+            self.assertTrue(fpr)
+            if with_signing_subkey:
+                subprocess.run(
+                    [
+                        "gpg",
+                        "--batch",
+                        "--passphrase",
+                        "",
+                        "--quick-add-key",
+                        fpr,
+                        "ed25519",
+                        "sign",
+                        "never",
+                    ],
+                    check=True,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+            sec_armored = subprocess.run(
+                [
+                    "gpg",
+                    "--armor",
+                    "--batch",
+                    "--export-secret-keys",
+                    fpr,
+                ],
+                check=True,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            ).stdout
+            pub_armored = subprocess.run(
+                ["gpg", "--armor", "--batch", "--export", fpr],
+                check=True,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            ).stdout
+            pub_file = self.root / f"{fpr}.asc"
+            pub_file.write_text(pub_armored, encoding="utf-8")
+            return fpr, sec_armored, pub_file
+        finally:
+            subprocess.run(
+                ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+    def _verify_fork_head(self, pub_file: Path) -> subprocess.CompletedProcess:
+        script = (
+            "set -euo pipefail\n"
+            f'source "{REPO_ROOT}/lib/common.sh"\n'
+            f'verify_git_commit "{self.fork_bare}" "refs/heads/master"'
+            f' "{pub_file}"\n'
+        )
+        return subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_sign_requires_signing_key_env(self) -> None:
+        env = {"SIGNING_KEY": ""}
+        res = self._run_sync(
+            "guru", check=False, extra_args=["--sign"], extra_env=env
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("SIGNING_KEY", res.stderr)
+
+    def test_signed_sync_creates_verifiable_merge_commits_and_is_idempotent(
+        self,
+    ) -> None:
+        _git(self.fork_bare, "config", "uploadpack.allowFilter", "true")
+        _git(self.upstream_bare, "config", "uploadpack.allowFilter", "true")
+        _, sec_a, pub_a = self._generate_signing_keypair(
+            "Overlay Signer <signer@example.test>", with_signing_subkey=True
+        )
+        _, _, pub_b = self._generate_signing_keypair(
+            "Other Signer <other@example.test>", with_signing_subkey=False
+        )
+
+        # Initial migration: fork == upstream (unsigned) must sign HEAD.
+        res0 = self._run_sync(
+            "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_a}
+        )
+        self.assertEqual(res0.returncode, 0, res0.stderr)
+        signed0 = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+        self.assertNotEqual(signed0, self.base_sha)
+        self.assertEqual(self._verify_fork_head(pub_a).returncode, 0)
+        self.assertNotEqual(self._verify_fork_head(pub_b).returncode, 0)
+
+        # Re-running with no upstream changes is a no-op.
+        res_noop = self._run_sync(
+            "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_a}
+        )
+        self.assertIn("already up to date", res_noop.stdout)
+        self.assertEqual(
+            _git(self.fork_bare, "rev-parse", "refs/heads/master"), signed0
+        )
+
+        # Non-sensitive upstream advance creates a signed merge commit.
+        up_sha = _commit_file(
+            self.work,
+            "app-misc/unrelated/unrelated-1.0.ebuild",
+            "EAPI=8\n",
+            "add unrelated package",
+        )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+
+        self._run_sync(
+            "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_a}
+        )
+        signed1 = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+        self.assertNotEqual(signed1, up_sha)
+        self.assertEqual(
+            _git(self.fork_bare, "rev-parse", f"{signed1}^{{tree}}"),
+            _git(self.upstream_bare, "rev-parse", f"{up_sha}^{{tree}}"),
+        )
+        parents = _git(
+            self.fork_bare, "rev-list", "--parents", "-n", "1", signed1
+        ).split()[1:]
+        self.assertEqual(parents, [signed0, up_sha])
+        self.assertEqual(self._verify_fork_head(pub_a).returncode, 0)
+        self.assertEqual(self._gh_calls(), [])
+
+        # Diverged upstream force-push still yields a signed merge commit.
+        _git(self.work, "reset", "--hard", self.base_sha)
+        rewritten_sha = _commit_file(
+            self.work,
+            "app-misc/rewritten/rewritten-1.0.ebuild",
+            "EAPI=8\n",
+            "rewritten upstream history",
+        )
+        _git(self.work, "push", "--force", "--quiet", "upstream", "master")
+
+        self._run_sync(
+            "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_a}
+        )
+        signed2 = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+        self.assertEqual(
+            _git(self.fork_bare, "rev-parse", f"{signed2}^{{tree}}"),
+            _git(
+                self.upstream_bare, "rev-parse", f"{rewritten_sha}^{{tree}}"
+            ),
+        )
+        self.assertEqual(self._verify_fork_head(pub_a).returncode, 0)
+
+        # Sensitive changes still open a PR without mutating fork master.
+        sens_sha = _commit_file(
+            self.work,
+            "games-util/bottles/bottles-99.0.ebuild",
+            "EAPI=8\n",
+            "bump bottles",
+        )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+        self._run_sync(
+            "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_a}
+        )
+        self.assertEqual(
+            _git(self.fork_bare, "rev-parse", "refs/heads/master"), signed2
+        )
+        self.assertEqual(
+            _git(
+                self.fork_bare, "rev-parse", "refs/heads/sync/upstream-master"
+            ),
+            sens_sha,
+        )
+        self.assertEqual(self._gh_calls()[1][:2], ["pr", "create"])
 
 
 class SyncWorkflowParallelTests(unittest.TestCase):

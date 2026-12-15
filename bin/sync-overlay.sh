@@ -18,6 +18,11 @@ BRANCH="master"
 UNMASK_FILE="${REPO_ROOT}/portage/stage3/package.unmask/overlays"
 FORK_URL=""
 UPSTREAM_URL=""
+SIGN_COMMITS=0
+SIGN_GNUPGHOME=""
+SIGNING_FPR=""
+SIGNING_NAME="compact-orb"
+SIGNING_EMAIL="compact-orb@compact-orb.ovh"
 
 usage() {
     cat << 'EOF'
@@ -30,6 +35,7 @@ Options:
   --fork-url <url>           Optional Git URL override for fork
   --help                     Show this help message
   --overlay <name>           Portage overlay name (e.g. guru)
+  --sign                     Sign sync merge commits using SIGNING_KEY
   --unmask-file <path>       Path to package.unmask allowlist file
   --upstream <owner/repo>    Upstream repository on GitHub
   --upstream-url <url>       Optional Git URL override for upstream
@@ -57,6 +63,10 @@ while (( ${#} > 0 )); do
         --overlay)
             OVERLAY="${2}"
             shift 2
+            ;;
+        --sign)
+            SIGN_COMMITS=1
+            shift
             ;;
         --unmask-file)
             UNMASK_FILE="${2}"
@@ -86,6 +96,11 @@ fi
 
 if [[ ! -f "${UNMASK_FILE}" ]]; then
     printf 'Error: unmask file not found: %s\n' "${UNMASK_FILE}" >&2
+    exit 1
+fi
+
+if (( SIGN_COMMITS == 1 )) && [[ -z "${SIGNING_KEY:-}" ]]; then
+    printf 'Error: --sign requires a non-empty SIGNING_KEY env var.\n' >&2
     exit 1
 fi
 
@@ -164,7 +179,7 @@ if [[ -z "${UPSTREAM_SHA}" ]]; then
     exit 1
 fi
 
-if [[ "${FORK_SHA}" == "${UPSTREAM_SHA}" ]]; then
+if (( SIGN_COMMITS == 0 )) && [[ "${FORK_SHA}" == "${UPSTREAM_SHA}" ]]; then
     printf '%s (%s) is already up to date at %s.\n' \
         "${FORK_REPO}" "${BRANCH}" "${FORK_SHA}"
     exit 0
@@ -172,9 +187,62 @@ fi
 
 TMP_DIR="$(mktemp --directory)"
 cleanup() {
+    if [[ -n "${SIGN_GNUPGHOME}" && -d "${SIGN_GNUPGHOME}" ]]; then
+        gpgconf --homedir "${SIGN_GNUPGHOME}" --kill all 2> /dev/null || true
+    fi
     rm --force --recursive "${TMP_DIR}"
 }
 trap cleanup EXIT
+
+setup_signing_keyring() {
+    SIGN_GNUPGHOME="${TMP_DIR}/gnupg"
+    mkdir --mode=0700 "${SIGN_GNUPGHOME}"
+    cat > "${SIGN_GNUPGHOME}/gpg.conf" << 'EOF'
+batch
+no-tty
+pinentry-mode loopback
+EOF
+    cat > "${SIGN_GNUPGHOME}/gpg-agent.conf" << 'EOF'
+allow-loopback-pinentry
+EOF
+    GNUPGHOME="${SIGN_GNUPGHOME}" gpg --batch --import --quiet \
+        <<< "${SIGNING_KEY}"
+
+    local colons
+    colons="$(GNUPGHOME="${SIGN_GNUPGHOME}" gpg --batch \
+        --list-secret-keys --with-colons)"
+
+    SIGNING_FPR="$(awk -F: '
+        $1 == "sec" { in_sec = 1; next }
+        in_sec && $1 == "fpr" { print $10; exit }
+    ' <<< "${colons}")"
+    if [[ -z "${SIGNING_FPR}" ]]; then
+        printf 'Error: failed to extract signing key fingerprint.\n' >&2
+        exit 1
+    fi
+
+    local uid_str
+    uid_str="$(awk -F: '$1 == "uid" { print $10; exit }' <<< "${colons}")"
+    if [[ "${uid_str}" =~ ^(.+)[[:space:]]\<([^>]+)\>$ ]]; then
+        SIGNING_NAME="${BASH_REMATCH[1]}"
+        SIGNING_EMAIL="${BASH_REMATCH[2]}"
+    fi
+}
+
+is_signed_by_key() {
+    local commit_ref="${1}"
+    local raw_out
+    if ! raw_out="$(GNUPGHOME="${SIGN_GNUPGHOME}" \
+        git verify-commit --raw "${commit_ref}" 2>&1)"; then
+        return 1
+    fi
+    awk -v expected="${SIGNING_FPR}" '
+        $1 == "[GNUPG:]" && $2 == "VALIDSIG" && $12 == expected {
+            found = 1
+        }
+        END { exit(found ? 0 : 1) }
+    ' <<< "${raw_out}"
+}
 
 cd "${TMP_DIR}"
 git init --quiet
@@ -190,7 +258,18 @@ git fetch --filter=blob:none --no-tags --quiet upstream "${BRANCH}"
 FORK_SHA="$(git rev-parse "refs/remotes/fork/${BRANCH}")"
 UPSTREAM_SHA="$(git rev-parse "refs/remotes/upstream/${BRANCH}")"
 
-if [[ "${FORK_SHA}" == "${UPSTREAM_SHA}" ]]; then
+if (( SIGN_COMMITS == 1 )); then
+    setup_signing_keyring
+    FORK_TREE="$(git rev-parse "${FORK_SHA}^{tree}")"
+    UPSTREAM_TREE="$(git rev-parse "${UPSTREAM_SHA}^{tree}")"
+    if [[ "${FORK_TREE}" == "${UPSTREAM_TREE}" ]] && \
+       git merge-base --is-ancestor "${UPSTREAM_SHA}" "${FORK_SHA}" && \
+       is_signed_by_key "${FORK_SHA}"; then
+        printf '%s (%s) is already up to date at %s.\n' \
+            "${FORK_REPO}" "${BRANCH}" "${FORK_SHA}"
+        exit 0
+    fi
+elif [[ "${FORK_SHA}" == "${UPSTREAM_SHA}" ]]; then
     printf '%s (%s) is already up to date at %s.\n' \
         "${FORK_REPO}" "${BRANCH}" "${FORK_SHA}"
     exit 0
@@ -206,9 +285,31 @@ done < <(git diff --name-only --no-renames "${FORK_SHA}" "${UPSTREAM_SHA}")
 if (( ${#MATCHED_PATHS[@]} == 0 )); then
     printf 'No allowlisted, eclass/, metadata/, or profiles/ changes '
     printf 'in %s; syncing.\n' "${OVERLAY}"
+    TARGET_SHA="${UPSTREAM_SHA}"
+    if (( SIGN_COMMITS == 1 )); then
+        PARENT_ARGS=(-p "${FORK_SHA}")
+        if [[ "${FORK_SHA}" != "${UPSTREAM_SHA}" ]] && \
+           ! git merge-base --is-ancestor \
+               "${UPSTREAM_SHA}" "${FORK_SHA}"; then
+            PARENT_ARGS+=(-p "${UPSTREAM_SHA}")
+        fi
+        COMMIT_MSG="Sync ${UPSTREAM_REPO} (${BRANCH}) to ${UPSTREAM_SHA:0:12}"
+        TARGET_SHA="$(
+            GNUPGHOME="${SIGN_GNUPGHOME}" \
+            GIT_AUTHOR_NAME="${SIGNING_NAME}" \
+            GIT_AUTHOR_EMAIL="${SIGNING_EMAIL}" \
+            GIT_COMMITTER_NAME="${SIGNING_NAME}" \
+            GIT_COMMITTER_EMAIL="${SIGNING_EMAIL}" \
+            git commit-tree \
+                "${PARENT_ARGS[@]}" \
+                -S"${SIGNING_FPR}" \
+                -m "${COMMIT_MSG}" \
+                "${UPSTREAM_SHA}^{tree}"
+        )"
+    fi
     git push \
         --force-with-lease="refs/heads/${BRANCH}:${FORK_SHA}" \
-        fork "${UPSTREAM_SHA}:refs/heads/${BRANCH}"
+        fork "${TARGET_SHA}:refs/heads/${BRANCH}"
     exit 0
 fi
 
