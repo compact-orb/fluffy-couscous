@@ -731,11 +731,8 @@ publish_resume_stage() {
     local encrypted_filename="${stage_prefix}-resume-${resume_id}"
     encrypted_filename+=".img.tar.zst.gpg"
     local sig_filename="${encrypted_filename}.sig"
-    local archive_dir
-    archive_dir="$(mktemp --directory)"
-    local encrypted_file="${archive_dir}/${encrypted_filename}"
-    local sig_file="${archive_dir}/${sig_filename}"
-    local sign_fifo="${archive_dir}/sign.fifo"
+    local remote_resumes=":s3:${S3_BUCKET_NAME}/resumes"
+    local remote_object="${remote_resumes}/${encrypted_filename}"
 
     # Unmount tmpfs key directories and remove mountpoints before
     # snapshotting /btrfs.img.
@@ -750,7 +747,12 @@ publish_resume_stage() {
     sync
     mount --options "remount,ro" /mnt/btrfs 2> /dev/null || true
 
-    log_info "Creating resume filesystem image ${encrypted_file}"
+    local archive_dir
+    archive_dir="$(mktemp --directory)"
+    local sig_file="${archive_dir}/${sig_filename}"
+    local sign_fifo="${archive_dir}/sign.fifo"
+
+    log_info "Streaming resume filesystem image to ${remote_object}"
     if ! mkfifo --mode=0600 "${sign_fifo}"; then
         force_remove "${archive_dir}"
         return 1
@@ -762,7 +764,8 @@ publish_resume_stage() {
     local -a pipe_status=()
     if package_sparse_image /btrfs.img - \
         | encrypt_resume_file - - \
-        | tee "${sign_fifo}" > "${encrypted_file}"; then
+        | tee "${sign_fifo}" \
+        | s3_rclone rcat "${remote_object}"; then
         pipe_status=("${PIPESTATUS[@]}")
     else
         pipe_status=("${PIPESTATUS[@]}")
@@ -786,20 +789,20 @@ publish_resume_stage() {
     wait "${sign_pid}" || sign_rc="${?}"
 
     if (( pipeline_failed != 0 || sign_rc != 0 )); then
+        s3_rclone_delete_files "${remote_resumes}/" \
+            "${encrypted_filename}" > /dev/null 2>&1 || true
         force_remove "${sign_fifo}"
-        force_remove "${encrypted_file}"
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
         return 1
     fi
     force_remove "${sign_fifo}"
 
-    log_info \
-        "Uploading resume image ${encrypted_file} and signature ${sig_file}"
+    log_info "Uploading resume signature ${sig_file}"
     if ! s3_rclone_copy_files "${archive_dir}" \
-        ":s3:${S3_BUCKET_NAME}/resumes" \
-        "${encrypted_filename}" "${sig_filename}"; then
-        force_remove "${encrypted_file}"
+        "${remote_resumes}" "${sig_filename}"; then
+        s3_rclone_delete_files "${remote_resumes}/" \
+            "${encrypted_filename}" > /dev/null 2>&1 || true
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
         return 1
@@ -810,7 +813,6 @@ publish_resume_stage() {
         printf '%s\n' "${stage_type}" > "${RESUME_STAGE_FILE}"
     fi
 
-    force_remove "${encrypted_file}"
     force_remove "${sig_file}"
     force_remove "${archive_dir}"
 }
