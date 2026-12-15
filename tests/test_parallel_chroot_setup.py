@@ -759,6 +759,7 @@ umount() {{
 }}
 
 start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+wait "${{_binpkg_refresh_pid}}"
 cp "{host_binpkgs}/rclone-mount.log" "{log_snapshot}"
 """
             res = _run_bash(script)
@@ -809,19 +810,22 @@ umount() {{
 }}
 
 start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+wait "${{_binpkg_refresh_pid}}"
 get_host_binpkgs_dir > "{host_dir_file}"
 """
             res = _run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
-            host_dir = host_dir_file.read_text(encoding="utf-8").strip()
-            mount_target = mount_target_file.read_text(encoding="utf-8").strip()
+            host_dir = Path(host_dir_file.read_text(encoding="utf-8").strip())
+            mount_target = Path(
+                mount_target_file.read_text(encoding="utf-8").strip()
+            )
+            self.assertEqual(host_dir.parent, Path("/", "tmp"))
             self.assertTrue(
-                host_dir.startswith("/tmp/fluffy-binpkgs."),
+                host_dir.name.startswith("fluffy-binpkgs."),
                 msg=f"Unexpected default host binpkgs dir: {host_dir}",
             )
-            self.assertFalse(host_dir.startswith("/var/tmp/"))
-            self.assertEqual(mount_target, f"{host_dir}/lower")
-            self.assertFalse(Path(host_dir).exists())
+            self.assertEqual(mount_target, host_dir / "lower")
+            self.assertFalse(host_dir.exists())
 
 
 class TestParallelChrootSetupStatic(unittest.TestCase):
