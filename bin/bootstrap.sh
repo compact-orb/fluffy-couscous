@@ -296,10 +296,14 @@ if [[ "${resume_phase}" == "stage3" ]]; then
         exit 1
     fi
     log_info "Resuming stage3 on mounted filesystem for ${PROFILE}"
-    mount_repos "${STAGE_DIR}"
-    install_portage_gpg_key "${STAGE_DIR}"
-    install_secureboot_keys "${STAGE_DIR}"
-    mount_binary_packages "${STAGE_DIR}" "${PROFILE}"
+    start_binary_packages_mount "${PROFILE}"
+    if ! mount_repos "${STAGE_DIR}" \
+        || ! install_portage_gpg_key "${STAGE_DIR}" \
+        || ! install_secureboot_keys "${STAGE_DIR}"; then
+        cancel_binary_packages_mount
+        exit 1
+    fi
+    finish_binary_packages_mount "${STAGE_DIR}"
 else
     force_remove "${STAGE_CRIU_DIR}"
     if [[ "${resume_phase}" == "stage3-init" ]]; then
