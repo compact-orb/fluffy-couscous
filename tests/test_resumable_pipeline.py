@@ -734,7 +734,8 @@ handle_build_failure() {{
     exit "$4"
 }}
 finish_stage_build() {{
-    _record "finish_stage_build" "$4"
+    shift 3
+    _record "finish_stage_build" "$@"
 }}
 """
         (self.repo_dir / "lib" / "build.sh").write_text(
@@ -781,8 +782,12 @@ finish_stage_build() {{
             any(e.startswith("chroot_run stage3 ") for e in events),
             msg=events,
         )
-        self.assertIn("finish_stage_build stage3", events)
         self.assertIn(
+            "finish_stage_build stage3 stage3-init stage1 seed-ready"
+            " seed-update",
+            events,
+        )
+        self.assertNotIn(
             "clear_resume_stage stage3-init stage1 seed-ready seed-update",
             events,
         )
