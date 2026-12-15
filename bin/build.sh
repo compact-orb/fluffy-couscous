@@ -80,8 +80,8 @@ fi
 quoted_usepkg_exclude=""
 printf -v quoted_usepkg_exclude '%q' "${USEPKG_EXCLUDE}"
 
-# Emerge requested packages, rebuild reverse dependencies from source
-# (--usepkg=n) to fix broken links, then clean unused dependencies.
+# Emerge requested packages, clean unused dependencies, then rebuild
+# reverse dependencies from source (--usepkg=n) to fix broken links.
 # With --clean, remove old binary packages and refresh the binhost index.
 build_exit=0
 CHROOT_CRIU_RESUME="${RESUME}" \
@@ -104,10 +104,10 @@ CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
     MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
     emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
         --usepkg-exclude='"${quoted_usepkg_exclude}"' '"${quoted_packages}"'
+    emerge --depclean
     MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
         revdep-rebuild.sh -- \
         --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' --usepkg=n
-    emerge --depclean
     if (( '"${CLEAN_BINPKGS}"' == 1 )); then
         eclean-pkg --deep
         emaint --fix binhost
