@@ -120,7 +120,7 @@ class TestBuildScriptsParallelismCLI(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="build-cli-parallel-test-"))
         self.mock_bin = self.tmp / "bin"
         self.mock_bin.mkdir()
-        self.emerge_log = self.tmp / "emerge.log"
+        self.command_log = self.tmp / "commands.log"
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -133,16 +133,15 @@ class TestBuildScriptsParallelismCLI(unittest.TestCase):
     def _run_stage_script(
         self, script_name: str, extra_args: list[str], *, cpus: int
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-        self.emerge_log.unlink(missing_ok=True)
+        self.command_log.unlink(missing_ok=True)
         self._write_mock("nproc", f"printf '%s\\n' '{cpus}'")
-        self._write_mock(
-            "emerge",
-            f'printf "MAKEOPTS=[%s] ARGS=[%s]\\n" "${{MAKEOPTS:-}}" "$*" '
-            f'>> "{self.emerge_log}"',
-        )
+        for cmd in ("emerge", "revdep-rebuild.sh", "eclean-pkg"):
+            self._write_mock(
+                cmd,
+                f'printf "CMD=[{cmd}] MAKEOPTS=[%s] ARGS=[%s]\\n" '
+                f'"${{MAKEOPTS:-}}" "$*" >> "{self.command_log}"',
+            )
         self._write_mock("emaint", ":")
-        self._write_mock("revdep-rebuild.sh", ":")
-        self._write_mock("eclean-pkg", ":")
         self._write_mock("locale-gen", ":")
 
         script_src = (REPO_ROOT / "bin" / script_name).read_text(
@@ -214,8 +213,8 @@ class TestBuildScriptsParallelismCLI(unittest.TestCase):
             text=True,
         )
         lines = (
-            self.emerge_log.read_text(encoding="utf-8").splitlines()
-            if self.emerge_log.exists()
+            self.command_log.read_text(encoding="utf-8").splitlines()
+            if self.command_log.exists()
             else []
         )
         return res, lines
@@ -273,6 +272,63 @@ class TestBuildScriptsParallelismCLI(unittest.TestCase):
                         f"Expected emerge --jobs={expected_emerge} "
                         f"--load-average=4 in {makeopts_lines}",
                     )
+
+    def test_build_runs_depclean_before_revdep_rebuild(self) -> None:
+        cases = (
+            (
+                [
+                    "--packages=app-misc/hello",
+                    "--pre-packages=app-misc/pre",
+                    "--profile=gentoo:default/linux/amd64/23.0",
+                    "--skip-binhost-fix",
+                ],
+                4,
+                False,
+            ),
+            (
+                [
+                    "--clean",
+                    "--no-jobs",
+                    "--profile=automatic-journey:amd64/ps4/gnome",
+                    "--skip-binhost-fix",
+                ],
+                1,
+                True,
+            ),
+        )
+        for args, expected_jobs, expect_clean in cases:
+            with self.subTest(args=args):
+                res, lines = self._run_stage_script("build.sh", args, cpus=4)
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+                depclean_line = "CMD=[emerge] MAKEOPTS=[] ARGS=[--depclean]"
+                revdep_line = (
+                    "CMD=[revdep-rebuild.sh] "
+                    "MAKEOPTS=[--jobs=4 --load-average=4] "
+                    f"ARGS=[-- --jobs={expected_jobs} "
+                    "--load-average=4 --usepkg=n]"
+                )
+                self.assertIn(depclean_line, lines)
+                self.assertIn(revdep_line, lines)
+
+                depclean_idx = lines.index(depclean_line)
+                revdep_idx = lines.index(revdep_line)
+                pkg_emerge_indices = [
+                    idx
+                    for idx, line in enumerate(lines)
+                    if line.startswith("CMD=[emerge] ")
+                    and line != depclean_line
+                ]
+                self.assertTrue(pkg_emerge_indices, msg=f"No emerges: {lines}")
+                self.assertLess(max(pkg_emerge_indices), depclean_idx)
+                self.assertLess(depclean_idx, revdep_idx)
+
+                eclean_line = "CMD=[eclean-pkg] MAKEOPTS=[] ARGS=[--deep]"
+                if expect_clean:
+                    self.assertIn(eclean_line, lines)
+                    self.assertLess(revdep_idx, lines.index(eclean_line))
+                else:
+                    self.assertNotIn(eclean_line, lines)
 
     def test_scripts_reject_removed_jobs_flags(self) -> None:
         for script_name in ("build.sh", "update.sh", "bootstrap.sh"):
