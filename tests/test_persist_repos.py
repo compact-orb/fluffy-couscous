@@ -61,6 +61,62 @@ def _run_bash(script: str, env: dict[str, str] | None = None) -> (
     )
 
 
+def _can_run_as_root() -> bool:
+    """Return True if already root or passwordless sudo is available."""
+    if os.geteuid() == 0:
+        return True
+    res = subprocess.run(
+        ["sudo", "-n", "true"],
+        capture_output=True,
+        check=False,
+    )
+    return res.returncode == 0
+
+
+def _run_root_bash(script: str) -> subprocess.CompletedProcess[str]:
+    """Execute a strict-mode bash snippet as root."""
+    cmd = ["bash", "-euo", "pipefail", "-c", script]
+    if os.geteuid() != 0:
+        cmd = ["sudo", "-n", *cmd]
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def _init_local_git_repo(repo_dir: Path) -> None:
+    """Create a minimal local git repository for sync tests."""
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.test",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.test",
+    }
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "init", "--quiet"],
+        check=True,
+        env=git_env,
+    )
+    (repo_dir / "README").write_text("hello\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "add", "README"],
+        check=True,
+        env=git_env,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_dir),
+            "commit",
+            "--message",
+            "initial",
+            "--quiet",
+        ],
+        check=True,
+        env=git_env,
+    )
+
+
 class TestPersistReposStatic(unittest.TestCase):
     def test_required_commands_include_mv_and_stat_sorted(self) -> None:
         text = COMMON_SH.read_text(encoding="utf-8")
@@ -554,6 +610,297 @@ exit 1
             self.assertEqual(
                 umount_log.read_text(encoding="utf-8").splitlines(),
                 [str(expected_local_repos), str(target_root)],
+            )
+
+    def test_move_mode_skips_recursive_chown_when_portage_owned(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target_root = root / "target"
+            staging_dir = target_root / "var" / "db" / ".repos-tmp"
+            chown_log = root / "chown.log"
+            inodes = _create_fixture_repos(staging_dir)
+
+            script = f"""
+required_commands=()
+source "{COMMON_SH}"
+_repo_entries=(
+    "gentoo https://example.invalid/gentoo.git"
+    "automatic-journey https://example.invalid/aj.git"
+    "guru https://example.invalid/guru.git no-verify"
+    "steam-overlay https://example.invalid/steam.git no-verify"
+    "gentoo-zh https://example.invalid/zh.git no-verify"
+)
+stat() {{
+    if [[ "${{1:-}}" == "--format=%u:%g" ]]; then
+        printf "250:250\\n"
+    else
+        command stat "${{@}}"
+    fi
+}}
+chown() {{
+    printf "%s\\n" "$*" >> "{chown_log}"
+}}
+persist_ebuild_repositories "{target_root}" "move" "{staging_dir}"
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+            chown_lines = chown_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                chown_lines,
+                [f"250:250 {target_root}/var/db/repos"],
+            )
+            for repo in FIVE_REPOS:
+                dst_repo = target_root / "var" / "db" / "repos" / repo
+                self.assertEqual(dst_repo.stat().st_ino, inodes[repo])
+                self.assertTrue((dst_repo / ".git" / "HEAD").is_file())
+
+    def test_move_mode_runs_recursive_chown_when_head_mismatches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target_root = root / "target"
+            staging_dir = target_root / "var" / "db" / ".repos-tmp"
+            chown_log = root / "chown.log"
+            _create_fixture_repos(staging_dir)
+
+            script = f"""
+required_commands=()
+source "{COMMON_SH}"
+_repo_entries=(
+    "gentoo https://example.invalid/gentoo.git"
+    "automatic-journey https://example.invalid/aj.git"
+    "guru https://example.invalid/guru.git no-verify"
+    "steam-overlay https://example.invalid/steam.git no-verify"
+    "gentoo-zh https://example.invalid/zh.git no-verify"
+)
+stat() {{
+    if [[ "${{1:-}}" == "--format=%u:%g" ]]; then
+        if [[ "${{2:-}}" == */.git/HEAD ]]; then
+            printf "0:0\\n"
+        else
+            printf "250:250\\n"
+        fi
+    else
+        command stat "${{@}}"
+    fi
+}}
+chown() {{
+    printf "%s\\n" "$*" >> "{chown_log}"
+}}
+persist_ebuild_repositories "{target_root}" "move" "{staging_dir}"
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+            chown_lines = chown_log.read_text(encoding="utf-8").splitlines()
+            for repo in FIVE_REPOS:
+                dst_repo = target_root / "var" / "db" / "repos" / repo
+                self.assertIn(f"--recursive 250:250 {dst_repo}", chown_lines)
+
+    def test_copy_reflink_skips_recursive_chown_when_portage_owned(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src-repos"
+            target_root = root / "target"
+            cp_log = root / "cp.log"
+            chown_log = root / "chown.log"
+            _create_fixture_repos(src)
+
+            script = f"""
+required_commands=()
+source "{COMMON_SH}"
+_repo_entries=(
+    "gentoo https://example.invalid/gentoo.git"
+    "automatic-journey https://example.invalid/aj.git"
+    "guru https://example.invalid/guru.git no-verify"
+    "steam-overlay https://example.invalid/steam.git no-verify"
+    "gentoo-zh https://example.invalid/zh.git no-verify"
+)
+stat() {{
+    if [[ "${{1:-}}" == "--format=%u:%g" ]]; then
+        printf "250:250\\n"
+    else
+        command stat "${{@}}"
+    fi
+}}
+chown() {{
+    printf "%s\\n" "$*" >> "{chown_log}"
+}}
+cp() {{
+    printf "%s\\n" "$*" >> "{cp_log}"
+    command cp "${{@}}"
+}}
+persist_ebuild_repositories "{target_root}" "copy" "{src}"
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+            cp_lines = cp_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(cp_lines), 5)
+            chown_lines = chown_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                chown_lines,
+                [f"250:250 {target_root}/var/db/repos"],
+            )
+
+    def test_sync_uses_setpriv_as_root_on_traversable_staging_dir(
+        self,
+    ) -> None:
+        if not _can_run_as_root():
+            self.skipTest("Requires root or passwordless sudo")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root.chmod(0o755)
+            origin = root / "origin"
+            staging = root / "staging"
+            staging.mkdir(mode=0o755)
+            _init_local_git_repo(origin)
+            subprocess.run(["chmod", "--recursive", "a+rX", str(origin)],
+                           check=True)
+
+            setpriv_log = root / "setpriv.log"
+            chown_log = root / "chown.log"
+            dst_repo = staging / "demo"
+
+            script = f"""
+required_commands=()
+source "{COMMON_SH}"
+chown 250:250 "{staging}"
+setpriv() {{
+    printf "%s | GIT_CONFIG_GLOBAL=%s\\n" "$*" \\
+        "${{GIT_CONFIG_GLOBAL:-}}" >> "{setpriv_log}"
+    command setpriv "${{@}}"
+}}
+chown() {{
+    printf "%s\\n" "$*" >> "{chown_log}"
+    command chown "${{@}}"
+}}
+_sync_ebuild_repository "demo" "file://{origin}" "{dst_repo}"
+_sync_ebuild_repository "demo" "file://{origin}" "{dst_repo}"
+stat --format="%u:%g" "{dst_repo}"
+stat --format="%u:%g" "{dst_repo}/.git/HEAD"
+"""
+            try:
+                res = _run_root_bash(script)
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                out_lines = [
+                    line for line in res.stdout.splitlines()
+                    if line == "250:250"
+                ]
+                self.assertEqual(len(out_lines), 2, msg=res.stdout)
+                self.assertFalse(chown_log.exists())
+                setpriv_text = setpriv_log.read_text(encoding="utf-8")
+                self.assertIn(
+                    "--clear-groups --regid=250 --reuid=250 git clone "
+                    "--depth 1 --quiet",
+                    setpriv_text,
+                )
+                self.assertIn("GIT_CONFIG_GLOBAL=/dev/null", setpriv_text)
+                self.assertIn("fetch --depth 1 origin", setpriv_text)
+            finally:
+                _run_root_bash(f'rm --force --recursive "{staging}"')
+
+    def test_sync_falls_back_to_worker_chown_on_0700_and_root_cache(
+        self,
+    ) -> None:
+        if not _can_run_as_root():
+            self.skipTest("Requires root or passwordless sudo")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root.chmod(0o755)
+            origin = root / "origin"
+            _init_local_git_repo(origin)
+            subprocess.run(["chmod", "--recursive", "a+rX", str(origin)],
+                           check=True)
+
+            restricted = root / "restricted"
+            restricted.mkdir(mode=0o700)
+            restricted_repo = restricted / "demo"
+
+            traversable = root / "traversable"
+            traversable.mkdir(mode=0o755)
+            root_cache_repo = traversable / "cached"
+            chown_log = root / "chown.log"
+            git_log = root / "git.log"
+
+            script = f"""
+required_commands=()
+source "{COMMON_SH}"
+chown 0:0 "{restricted}"
+chown 250:250 "{traversable}"
+git clone --depth 1 --quiet "file://{origin}" "{root_cache_repo}"
+chown --recursive 0:0 "{root_cache_repo}"
+chown() {{
+    printf "%s\\n" "$*" >> "{chown_log}"
+    command chown "${{@}}"
+}}
+git() {{
+    printf "%s\\n" "$*" >> "{git_log}"
+    command git "${{@}}"
+}}
+_sync_ebuild_repository "demo" "file://{origin}" "{restricted_repo}"
+_sync_ebuild_repository "cached" "file://{origin}" "{root_cache_repo}"
+stat --format="%u:%g" "{restricted_repo}"
+stat --format="%u:%g" "{restricted_repo}/.git/HEAD"
+stat --format="%u:%g" "{root_cache_repo}"
+stat --format="%u:%g" "{root_cache_repo}/.git/HEAD"
+"""
+            try:
+                res = _run_root_bash(script)
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                owners = [
+                    line for line in res.stdout.splitlines()
+                    if line == "250:250"
+                ]
+                self.assertEqual(len(owners), 4, msg=res.stdout)
+                chown_lines = chown_log.read_text(
+                    encoding="utf-8"
+                ).splitlines()
+                self.assertIn(
+                    f"--recursive 250:250 {restricted_repo}", chown_lines
+                )
+                self.assertIn(
+                    f"--recursive 250:250 {root_cache_repo}", chown_lines
+                )
+                git_text = git_log.read_text(encoding="utf-8")
+                self.assertIn(
+                    f"-c safe.directory={root_cache_repo} fetch", git_text
+                )
+            finally:
+                _run_root_bash(
+                    f'rm --force --recursive "{restricted}" "{traversable}"'
+                )
+
+    def test_download_repos_sets_portage_ownership_on_local_repos_dir(
+        self,
+    ) -> None:
+        if not _can_run_as_root():
+            self.skipTest("Requires root or passwordless sudo")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            chown_log = Path(tmp) / "chown.log"
+            expected_local_repos = REPO_ROOT / "build" / "repos"
+            script = f"""
+required_commands=()
+source "{COMMON_SH}"
+_repo_entries=("demo https://example.invalid/demo.git no-verify")
+_ebuild_repositories_loaded=1
+create_directory() {{ :; }}
+_sync_ebuild_repository() {{ :; }}
+chown() {{
+    printf "%s\\n" "$*" >> "{chown_log}"
+}}
+download_ebuild_repositories
+"""
+            res = _run_root_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertEqual(
+                chown_log.read_text(encoding="utf-8").splitlines(),
+                [f"250:250 {expected_local_repos}"],
             )
 
 
