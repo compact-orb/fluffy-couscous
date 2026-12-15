@@ -393,6 +393,128 @@ download_ebuild_repositories
             "must specify a key file or 'no-verify'", missing_spec_res.stderr
         )
 
+    def test_verify_git_commit_passes_safe_directory_and_pins_key(
+        self,
+    ) -> None:
+        repo_a = self.tmp / "repo-safe-dir"
+        repo_a.mkdir()
+        git_env = {
+            **os.environ,
+            "GNUPGHOME": str(self.domain_a_home),
+            "GIT_AUTHOR_NAME": "Domain A",
+            "GIT_AUTHOR_EMAIL": "a@example.test",
+            "GIT_COMMITTER_NAME": "Domain A",
+            "GIT_COMMITTER_EMAIL": "a@example.test",
+        }
+        subprocess.run(
+            ["git", "-C", str(repo_a), "init", "--quiet"],
+            check=True,
+            env=git_env,
+        )
+        (repo_a / "README").write_text("signed\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(repo_a), "add", "README"],
+            check=True,
+            env=git_env,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_a),
+                "commit",
+                "--quiet",
+                f"--gpg-sign={self.fpr_a}",
+                "--message",
+                "signed commit",
+            ],
+            check=True,
+            env=git_env,
+        )
+
+        git_log = self.tmp / "git_args.log"
+        ok_res = self._run_bash(
+            f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+git() {{
+    printf "%s\\n" "$*" >> "{git_log}"
+    command git "${{@}}"
+}}
+verify_git_commit "{repo_a}" "HEAD" "{self.pub_a}"
+"""
+        )
+        self.assertEqual(ok_res.returncode, 0, msg=ok_res.stderr)
+        logged = git_log.read_text(encoding="utf-8")
+        self.assertIn(f"-c safe.directory={repo_a}", logged)
+        self.assertIn("verify-commit --raw HEAD", logged)
+
+        # Wrong key must still fail even with safe.directory passed.
+        bad_res = self._run_bash(
+            f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+verify_git_commit "{repo_a}" "HEAD" "{self.pub_b}"
+"""
+        )
+        self.assertNotEqual(bad_res.returncode, 0)
+
+        # Verify as root against a 250:250-owned repository when sudo works.
+        can_root = os.geteuid() == 0 or (
+            subprocess.run(
+                ["sudo", "-n", "true"],
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        )
+        if not can_root:
+            return
+
+        prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
+        subprocess.run(
+            [*prefix, "chown", "--recursive", "250:250", str(repo_a)],
+            check=True,
+        )
+        try:
+            root_ok = subprocess.run(
+                [
+                    *prefix,
+                    "bash",
+                    "-euo",
+                    "pipefail",
+                    "-c",
+                    f'source "{REPO_ROOT}/lib/common.sh"\n'
+                    f'verify_git_commit "{repo_a}" "HEAD" "{self.pub_a}"',
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(root_ok.returncode, 0, msg=root_ok.stderr)
+
+            root_bad = subprocess.run(
+                [
+                    *prefix,
+                    "bash",
+                    "-euo",
+                    "pipefail",
+                    "-c",
+                    f'source "{REPO_ROOT}/lib/common.sh"\n'
+                    f'verify_git_commit "{repo_a}" "HEAD" "{self.pub_b}"',
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(root_bad.returncode, 0)
+        finally:
+            uid_gid = f"{os.getuid()}:{os.getgid()}"
+            subprocess.run(
+                [*prefix, "chown", "--recursive", uid_gid, str(repo_a)],
+                check=False,
+            )
+
     def test_bundled_keys_pruned_and_config_scoped(self) -> None:
         gnupg_dir = self.tmp / "inspect-gnupg"
         gnupg_dir.mkdir(mode=0o700)

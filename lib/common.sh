@@ -958,6 +958,7 @@ verify_git_commit() {
     local raw_status=""
     local git_rc=0
     raw_status="$(GNUPGHOME="${tmp_gnupg}" git -C "${repo_dir}" \
+        -c safe.directory="${repo_dir}" \
         verify-commit --raw "${commit}" 2>&1)" || git_rc="${?}"
 
     cleanup_isolated_gnupghome "${tmp_gnupg}"
@@ -1592,18 +1593,80 @@ load_ebuild_repositories() {
     readonly _ebuild_repositories_loaded=1
 }
 
+_is_portage_owned_repo() {
+    local repo_dir="${1}"
+    local head_file="${repo_dir}/.git/HEAD"
+    if [[ ! -d "${repo_dir}" || ! -f "${head_file}" ]]; then
+        return 1
+    fi
+
+    local dir_owner head_owner
+    dir_owner="$(stat --format="%u:%g" "${repo_dir}" 2> /dev/null)" \
+        || return 1
+    head_owner="$(stat --format="%u:%g" "${head_file}" 2> /dev/null)" \
+        || return 1
+    [[ "${dir_owner}" == "250:250" && "${head_owner}" == "250:250" ]]
+}
+
+_can_sync_repo_as_portage() {
+    local parent_dir="${1}"
+    if (( EUID != 0 )); then
+        return 1
+    fi
+    if ! command -v setpriv > /dev/null 2>&1; then
+        return 1
+    fi
+    setpriv --clear-groups --regid=250 --reuid=250 \
+        test -w "${parent_dir}" 2> /dev/null \
+        && setpriv --clear-groups --regid=250 --reuid=250 \
+            test -x "${parent_dir}" 2> /dev/null
+}
+
 _sync_ebuild_repository() {
     local repo_name="${1}"
     local repo_url="${2}"
     local repo_dir="${3}"
+    local parent_dir
+    parent_dir="$(dirname "${repo_dir}")"
 
     if [[ -d "${repo_dir}" ]]; then
         log_info "Updating ${repo_name} in ${repo_dir}"
-        git -C "${repo_dir}" fetch --depth 1 origin && \
-            git -C "${repo_dir}" reset --hard FETCH_HEAD
+        if _can_sync_repo_as_portage "${parent_dir}" \
+            && _is_portage_owned_repo "${repo_dir}"; then
+            GIT_CONFIG_GLOBAL=/dev/null \
+                HOME=/nonexistent \
+                XDG_CONFIG_HOME=/nonexistent \
+                setpriv --clear-groups --regid=250 --reuid=250 \
+                git -C "${repo_dir}" fetch --depth 1 origin \
+                && GIT_CONFIG_GLOBAL=/dev/null \
+                    HOME=/nonexistent \
+                    XDG_CONFIG_HOME=/nonexistent \
+                    setpriv --clear-groups --regid=250 --reuid=250 \
+                    git -C "${repo_dir}" reset --hard FETCH_HEAD
+        else
+            git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
+                fetch --depth 1 origin \
+                && git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
+                    reset --hard FETCH_HEAD || return 1
+            if (( EUID == 0 )); then
+                chown --recursive 250:250 "${repo_dir}"
+            fi
+        fi
     else
         log_info "Cloning ${repo_url} into ${repo_dir}"
-        git clone --depth 1 --quiet "${repo_url}" "${repo_dir}"
+        if _can_sync_repo_as_portage "${parent_dir}"; then
+            GIT_CONFIG_GLOBAL=/dev/null \
+                HOME=/nonexistent \
+                XDG_CONFIG_HOME=/nonexistent \
+                setpriv --clear-groups --regid=250 --reuid=250 \
+                git clone --depth 1 --quiet "${repo_url}" "${repo_dir}"
+        else
+            git clone --depth 1 --quiet "${repo_url}" "${repo_dir}" \
+                || return 1
+            if (( EUID == 0 )); then
+                chown --recursive 250:250 "${repo_dir}"
+            fi
+        fi
     fi
 }
 
@@ -1624,6 +1687,9 @@ download_ebuild_repositories() {
     load_ebuild_repositories
 
     create_directory "${LOCAL_REPOS_DIR}"
+    if (( EUID == 0 )); then
+        chown 250:250 "${LOCAL_REPOS_DIR}"
+    fi
 
     local -a worker_pids=()
     local -a worker_repos=()
@@ -2992,7 +3058,9 @@ _persist_ebuild_repository() {
         move)
             log_info "Moving ${repo_name} repository to target"
             mv --no-target-directory "${source_repo_dir}" "${target_repo_dir}"
-            chown --recursive 250:250 "${target_repo_dir}"
+            if ! _is_portage_owned_repo "${target_repo_dir}"; then
+                chown --recursive 250:250 "${target_repo_dir}"
+            fi
             ;;
         copy-reflink)
             log_info "Copying ${repo_name} repository to target"
@@ -3000,7 +3068,9 @@ _persist_ebuild_repository() {
                 || return 1
             cp --archive --reflink=auto "${source_repo_dir}/." \
                 "${target_repo_dir}"
-            chown --recursive 250:250 "${target_repo_dir}"
+            if ! _is_portage_owned_repo "${target_repo_dir}"; then
+                chown --recursive 250:250 "${target_repo_dir}"
+            fi
             ;;
         copy-tar)
             log_info "Streaming ${repo_name} repository to target"
