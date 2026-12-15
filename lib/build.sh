@@ -1947,20 +1947,28 @@ prepare_stage_environment() {
             log_error "Resume requested but no resume ID provided"
             exit 1
         fi
-        if ! has_resume_stage "${profile}" "${resume_id}" "stage3"; then
-            log_error "Resume snapshot for ${profile} (${resume_id}) not found"
-            exit 1
-        fi
+        validate_path_segment "${resume_id}" "resume ID" || return 1
         if [[ ! -d "${criu_dir}" || -L "${criu_dir}" ]]; then
             log_error "CRIU checkpoint not found in ${criu_dir}"
             exit 1
         fi
         log_info "Resuming on mounted filesystem for ${profile}"
 
-        mount_repos "${stage_dir}"
-        install_portage_gpg_key "${stage_dir}"
-        install_secureboot_keys "${stage_dir}"
-        mount_binary_packages "${stage_dir}" "${profile}"
+        start_binary_packages_mount "${profile}" || return 1
+
+        if ! mount_repos "${stage_dir}"; then
+            cancel_binary_packages_mount
+            return 1
+        fi
+        if ! install_portage_gpg_key "${stage_dir}"; then
+            cancel_binary_packages_mount
+            return 1
+        fi
+        if ! install_secureboot_keys "${stage_dir}"; then
+            cancel_binary_packages_mount
+            return 1
+        fi
+        finish_binary_packages_mount "${stage_dir}"
     else
         force_remove "${criu_dir}"
         prepare_chroot_environment \

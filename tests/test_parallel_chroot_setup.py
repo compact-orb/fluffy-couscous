@@ -411,6 +411,210 @@ mount_binary_packages "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome"
             self.assertIn("vfs_refresh", events)
             self.assertIn(f"mount {stage_dir}/var/cache/binpkgs", events)
 
+    def test_prepare_stage_env_resume_skips_s3_and_overlaps_binpkg_mount(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            stage_dir.mkdir(parents=True)
+            criu_dir = build_dir / ".stage.criu"
+            criu_dir.mkdir(mode=0o700)
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            events_log = root / "events.log"
+
+            phase_sleep = 0.35
+            script = f"""
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+
+has_resume_stage() {{
+    printf "unexpected_has_resume_stage\\n" >> "{events_log}"
+    return 99
+}}
+
+rclone() {{
+    if [[ "${{1:-}}" == "rc" ]]; then
+        printf "start vfs_refresh\\n" >> "{events_log}"
+        sleep {phase_sleep}
+        printf "end vfs_refresh\\n" >> "{events_log}"
+        return 0
+    fi
+    local arg
+    for arg in "${{@}}"; do
+        if [[ "${{arg}}" == "lsf" ]]; then
+            printf "unexpected_s3_lsf\\n" >> "{events_log}"
+            return 98
+        fi
+    done
+    local target="${{*: -1}}"
+    printf "rclone %s fuse.rclone ro 0 0\\n" "${{target}}" >> "{proc_mounts}"
+    return 0
+}}
+
+mount() {{
+    local target="${{*: -1}}"
+    printf "mount %s\\n" "${{target}}" >> "{events_log}"
+    printf "overlay %s overlay rw 0 0\\n" "${{target}}" >> "{proc_mounts}"
+}}
+
+umount() {{
+    local target="${{*: -1}}"
+    printf "umount %s\\n" "${{target}}" >> "{events_log}"
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+}}
+
+mount_repos() {{
+    printf "mount_repos\\n" >> "{events_log}"
+    sleep {phase_sleep}
+}}
+
+install_portage_gpg_key() {{
+    printf "install_gpg_key\\n" >> "{events_log}"
+}}
+
+install_secureboot_keys() {{
+    printf "install_secureboot\\n" >> "{events_log}"
+}}
+
+prepare_stage_environment \\
+    "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "run-123"
+"""
+            start = time.monotonic()
+            res = _run_bash(script)
+            elapsed = time.monotonic() - start
+
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertLess(
+                elapsed,
+                phase_sleep * 1.8,
+                msg=(
+                    f"Expected overlapped resume setup "
+                    f"(< {phase_sleep * 1.8:.2f}s), got {elapsed:.2f}s"
+                ),
+            )
+
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            self.assertNotIn("unexpected_has_resume_stage", events)
+            self.assertNotIn("unexpected_s3_lsf", events)
+
+            repos_idx = events.index("mount_repos")
+            gpg_idx = events.index("install_gpg_key")
+            sb_idx = events.index("install_secureboot")
+            binpkgs_dir = f"{stage_dir}/var/cache/binpkgs"
+            lowerdir = f"{build_dir}/binpkgs/lower"
+            overlay_idx = events.index(f"mount {binpkgs_dir}")
+            self.assertLess(repos_idx, gpg_idx)
+            self.assertLess(gpg_idx, sb_idx)
+            self.assertLess(sb_idx, overlay_idx)
+            self.assertIn(f"umount {binpkgs_dir}", events)
+            self.assertIn(f"umount {lowerdir}", events)
+
+    def test_prepare_stage_env_resume_cancels_refresh_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            stage_dir.mkdir(parents=True)
+            criu_dir = build_dir / ".stage.criu"
+            criu_dir.mkdir(mode=0o700)
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            pid_log = root / "pids.log"
+            state_log = root / "state.log"
+
+            script = f"""
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+
+rclone() {{
+    if [[ "${{1:-}}" == "rc" ]]; then
+        printf "%s\\n" "${{BASHPID}}" >> "{pid_log}"
+        sleep 30
+        return 0
+    fi
+    local target="${{*: -1}}"
+    printf "rclone %s fuse.rclone ro 0 0\\n" "${{target}}" >> "{proc_mounts}"
+    return 0
+}}
+
+umount() {{
+    local target="${{*: -1}}"
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+}}
+
+mount_repos() {{
+    sleep 0.15
+    return 1
+}}
+
+rc=0
+prepare_stage_environment \\
+    "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "run-123" \\
+    || rc="${{?}}"
+printf "rc=%s\\n" "${{rc}}" > "{state_log}"
+printf "refresh_pid=%s\\n" "${{_binpkg_refresh_pid}}" >> "{state_log}"
+"""
+            start = time.monotonic()
+            res = _run_bash(script)
+            elapsed = time.monotonic() - start
+
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertLess(elapsed, 5.0, msg=f"Hung for {elapsed:.2f}s")
+            state = state_log.read_text(encoding="utf-8").splitlines()
+            self.assertIn("rc=1", state)
+            self.assertIn("refresh_pid=", state)
+
+            pids = [
+                int(line)
+                for line in pid_log.read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(len(pids), 1)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pids[0], 0)
+            self.assertEqual(proc_mounts.read_text(encoding="utf-8"), "")
+
+    def test_prepare_stage_env_resume_rejects_invalid_resume_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            stage_dir.mkdir(parents=True)
+            criu_dir = build_dir / ".stage.criu"
+            criu_dir.mkdir(mode=0o700)
+
+            script = f"""
+required_commands=()
+source "{common_sh}"
+source "{build_sh}"
+start_binary_packages_mount() {{ exit 99; }}
+prepare_stage_environment \\
+    "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "../escape"
+"""
+            res = _run_bash(script)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertNotEqual(res.returncode, 99)
+
 
 class TestParallelChrootSetupStatic(unittest.TestCase):
     def test_all_workflows_use_concurrent_prefetch_helpers(self) -> None:
@@ -432,13 +636,19 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
             self.assertNotIn("fetch_project_stage", text)
 
         # bin/bootstrap.sh uses prepare_chroot_environment in Phase 1 and
-        # split-phase binpkg mount in Phase 3 while preserving stage3 resume.
+        # split-phase binpkg mount in both Phase 3 branches.
         bootstrap_text = BIN_BOOTSTRAP_SH.read_text(encoding="utf-8")
         self.assertIn("prepare_chroot_environment", bootstrap_text)
-        self.assertIn("start_binary_packages_mount", bootstrap_text)
-        self.assertIn("finish_binary_packages_mount", bootstrap_text)
-        self.assertIn('if [[ "${resume_phase}" == "stage3" ]]; then',
-                      bootstrap_text)
+        stage3_marker = 'if [[ "${resume_phase}" == "stage3" ]]; then'
+        self.assertIn(stage3_marker, bootstrap_text)
+        resume_branch = bootstrap_text.split(stage3_marker, 1)[1].split(
+            "\nelse\n", 1
+        )[0]
+        self.assertIn("start_binary_packages_mount", resume_branch)
+        self.assertIn("finish_binary_packages_mount", resume_branch)
+        self.assertIn("cancel_binary_packages_mount", resume_branch)
+        self.assertNotIn("mount_binary_packages", resume_branch)
+        self.assertNotIn("mount_binary_packages", bootstrap_text)
 
         # bin/install.sh preserves REPO_STAGING_DIR bind mount before overlap.
         install_text = BIN_INSTALL_SH.read_text(encoding="utf-8")
