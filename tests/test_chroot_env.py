@@ -24,6 +24,7 @@ CANARY_SECRETS = {
 EXPECTED_PATH = (
     "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 )
+EXPECTED_CRIU_PY_DIR = str(Path("/", "var", "tmp", ".fluffy-criu-py"))
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -319,7 +320,7 @@ CHROOT_TIMEOUT="10s" chroot_run \\
                 criu_captured.get("GLIBC_TUNABLES"), expected_tunables
             )
             self.assertEqual(
-                criu_captured.get("PYTHONPATH"), "/var/tmp/.fluffy-criu-py"
+                criu_captured.get("PYTHONPATH"), EXPECTED_CRIU_PY_DIR
             )
 
     def test_chroot_run_rejects_invalid_env_and_unknown_options(self) -> None:
@@ -814,7 +815,7 @@ CHROOT_TIMEOUT="10s" chroot_run "{self.target_root}" "true"
                 "-c",
                 "import os, sys;"
                 f"sys.path.insert(0, {str(py_site_dir)!r});"
-                "os.environ['PYTHONPATH'] = '/var/tmp/.fluffy-criu-py';"
+                f"os.environ['PYTHONPATH'] = {EXPECTED_CRIU_PY_DIR!r};"
                 "import sitecustomize;"
                 "from portage.package.ebuild._config "
                 "import special_env_vars as s;"
