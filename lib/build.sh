@@ -1665,6 +1665,9 @@ chroot_run_criu() {
     local log_file="${real_target_root}/var/tmp/.fluffy-chroot.log"
     local exit_file="${real_target_root}/var/tmp/.fluffy-chroot.exit"
     local cmd_file="${real_target_root}/var/tmp/.fluffy-chroot-cmd.sh"
+    local criu_py_rel="/var/tmp/.fluffy-criu-py"
+    local criu_py_dir="${real_target_root}${criu_py_rel}"
+    local criu_sitecustomize="${criu_py_dir}/sitecustomize.py"
 
     local criu_tunables
     criu_tunables="$(get_criu_glibc_tunables)"
@@ -1672,7 +1675,8 @@ chroot_run_criu() {
     if [[ -n "${criu_tunables}" ]]; then
         local quoted_tunables=""
         printf -v quoted_tunables '%q' "${criu_tunables}"
-        tunables_export="export GLIBC_TUNABLES=${quoted_tunables}"
+        tunables_export="export GLIBC_TUNABLES=${quoted_tunables}
+export PYTHONPATH=\"${criu_py_rel}\""
     fi
 
     local criu_verbosity="${CRIU_VERBOSITY:-2}"
@@ -1703,6 +1707,7 @@ chroot_run_criu() {
         "${real_target_root}/var/tmp" || return 1
     validate_chroot_path "${real_target_root}" "${log_file}" || return 1
     validate_chroot_path "${real_target_root}" "${cmd_file}" || return 1
+    validate_chroot_path "${real_target_root}" "${criu_py_dir}" || return 1
 
     if [[ "${CHROOT_CRIU_RESUME:-0}" == "1" ]]; then
         if [[ ! -d "${criu_dir}" || -L "${criu_dir}" ]]; then
@@ -1756,7 +1761,25 @@ chroot_run_criu() {
     else
         force_remove "${criu_dir}"
         rm --force "${exit_file}" "${log_file}"
+        chroot_remove "${real_target_root}" "${criu_py_dir}" || return 1
         chroot_create_empty_file "${real_target_root}" "${log_file}" || return 1
+
+        if [[ -n "${criu_tunables}" ]]; then
+            chroot_create_directory "${real_target_root}" "${criu_py_dir}" \
+                || return 1
+            chroot_create_file "${real_target_root}" "${criu_sitecustomize}" \
+                'import os
+
+if os.environ.get("GLIBC_TUNABLES"):
+    try:
+        from portage.package.ebuild._config import special_env_vars
+
+        special_env_vars.environ_whitelist |= {"GLIBC_TUNABLES"}
+        if os.environ.get("PYTHONPATH") == "/var/tmp/.fluffy-criu-py":
+            special_env_vars.environ_filter |= {"PYTHONPATH"}
+    except Exception:
+        pass' "0644" || return 1
+        fi
 
         chroot_create_file "${real_target_root}" "${cmd_file}" "#!/bin/bash
 export TERM=\"dumb\"
@@ -1798,6 +1821,7 @@ exit \"\${rc}\"" "0755" || return 1
             cd "${target_root}"
             pivot_root . .oldroot
             mount --types proc proc /proc
+            mount --options ro --types sysfs sysfs /sys
             mount --options newinstance,ptmxmode=0666,mode=0620 \
                 --types devpts devpts /dev/pts
             umount --lazy /.oldroot
@@ -1975,6 +1999,8 @@ exit \"\${rc}\"" "0755" || return 1
         fi
     else
         rm --force "${cmd_file}" "${exit_file}" "${log_file}"
+        chroot_remove "${real_target_root}" "${criu_py_dir}" \
+            2> /dev/null || true
         force_remove "${criu_dir}"
     fi
     rmdir "${real_target_root}/.oldroot" 2> /dev/null || true
