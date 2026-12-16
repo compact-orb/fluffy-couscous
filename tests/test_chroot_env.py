@@ -24,6 +24,7 @@ CANARY_SECRETS = {
 EXPECTED_PATH = (
     "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 )
+EXPECTED_CRIU_PY_DIR = str(Path("/", "var", "tmp", ".fluffy-criu-py"))
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -317,6 +318,9 @@ CHROOT_TIMEOUT="10s" chroot_run \\
             )
             self.assertEqual(
                 criu_captured.get("GLIBC_TUNABLES"), expected_tunables
+            )
+            self.assertEqual(
+                criu_captured.get("PYTHONPATH"), EXPECTED_CRIU_PY_DIR
             )
 
     def test_chroot_run_rejects_invalid_env_and_unknown_options(self) -> None:
@@ -706,6 +710,163 @@ STAGE_DIR="{self.target_root}" upload_portage_failure_logs 1
         proc = run_upload()
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertIn("=== Chroot exit code file: 42 ===", proc.stderr)
+
+    def test_chroot_run_criu_mounts_ro_sysfs_and_manages_sitecustomize(
+        self,
+    ) -> None:
+        var_tmp = self.target_root / "var" / "tmp"
+        captured_sitecustomize = self.tmp / "captured_sitecustomize.py"
+        captured_unshare_args = self.tmp / "captured_unshare_args.txt"
+
+        self._write_mock(
+            "unshare",
+            f"""
+printf "%s\\n" "$*" > "{captured_unshare_args}"
+cp "{var_tmp}/.fluffy-criu-py/sitecustomize.py" "{captured_sitecustomize}"
+cmd_file="{var_tmp}/.fluffy-chroot-cmd.sh"
+patched="{var_tmp}/.fluffy-chroot-cmd-test.sh"
+sed "s|/var/tmp/.fluffy-chroot|{var_tmp}/.fluffy-chroot|g" \\
+    "${{cmd_file}}" > "${{patched}}"
+chmod 0755 "${{patched}}"
+exec /bin/bash "${{patched}}"
+""",
+        )
+
+        env = self._base_env()
+        env["CRIU_CPU_CLAMP"] = "auto"
+
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+uname() {{ printf "x86_64\\n"; }}
+prepare_criu_chroot_filesystem() {{ :; }}
+collect_criu_ext_mount_maps() {{ :; }}
+kill_chroot_processes() {{ :; }}
+is_chroot_process() {{ return 0; }}
+CHROOT_TIMEOUT="10s" chroot_run "{self.target_root}" "true"
+"""
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            env=env,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertTrue(captured_sitecustomize.exists())
+        self.assertFalse((var_tmp / ".fluffy-criu-py").exists())
+
+        unshare_text = captured_unshare_args.read_text(encoding="utf-8")
+        self.assertIn("mount --types proc proc /proc", unshare_text)
+        self.assertIn(
+            "mount --options ro --types sysfs sysfs /sys", unshare_text
+        )
+
+        py_site_dir = self.tmp / "py_site"
+        stub_cfg = py_site_dir / "portage" / "package" / "ebuild" / "_config"
+        stub_cfg.mkdir(parents=True)
+        for pkg_dir in (
+            py_site_dir / "portage",
+            py_site_dir / "portage" / "package",
+            py_site_dir / "portage" / "package" / "ebuild",
+            stub_cfg,
+        ):
+            (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+        (stub_cfg / "special_env_vars.py").write_text(
+            "environ_whitelist = frozenset(('HOME',))\n"
+            "environ_filter = frozenset(('FOO',))\n",
+            encoding="utf-8",
+        )
+        (py_site_dir / "sitecustomize.py").write_text(
+            captured_sitecustomize.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+        # Auto-imported via PYTHONPATH on startup when GLIBC_TUNABLES is set.
+        sub_env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "PYTHONPATH": str(py_site_dir),
+            "GLIBC_TUNABLES": "glibc.cpu.hwcaps=-AVX512F",
+        }
+        res_on = subprocess.run(
+            [
+                "python3",
+                "-c",
+                "from portage.package.ebuild._config "
+                "import special_env_vars as s;"
+                "assert 'GLIBC_TUNABLES' in s.environ_whitelist;"
+                "assert 'PYTHONPATH' not in s.environ_filter",
+            ],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_on.returncode, 0, msg=res_on.stderr)
+
+        # Filters PYTHONPATH when PYTHONPATH == /var/tmp/.fluffy-criu-py.
+        res_filter = subprocess.run(
+            [
+                "python3",
+                "-S",
+                "-c",
+                "import os, sys;"
+                f"sys.path.insert(0, {str(py_site_dir)!r});"
+                f"os.environ['PYTHONPATH'] = {EXPECTED_CRIU_PY_DIR!r};"
+                "import sitecustomize;"
+                "from portage.package.ebuild._config "
+                "import special_env_vars as s;"
+                "assert 'GLIBC_TUNABLES' in s.environ_whitelist;"
+                "assert 'PYTHONPATH' in s.environ_filter",
+            ],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_filter.returncode, 0, msg=res_filter.stderr)
+
+        # No-op when GLIBC_TUNABLES is unset or portage is absent.
+        res_off = subprocess.run(
+            [
+                "python3",
+                "-c",
+                "from portage.package.ebuild._config "
+                "import special_env_vars as s;"
+                "assert 'GLIBC_TUNABLES' not in s.environ_whitelist",
+            ],
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PYTHONPATH": str(py_site_dir),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_off.returncode, 0, msg=res_off.stderr)
+
+        no_portage_dir = self.tmp / "no_portage"
+        no_portage_dir.mkdir()
+        (no_portage_dir / "sitecustomize.py").write_text(
+            captured_sitecustomize.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        res_no_pkg = subprocess.run(
+            ["python3", "-c", "print('ok')"],
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PYTHONPATH": str(no_portage_dir),
+                "GLIBC_TUNABLES": "glibc.cpu.hwcaps=-AVX512F",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_no_pkg.returncode, 0, msg=res_no_pkg.stderr)
+        self.assertEqual(res_no_pkg.stdout.strip(), "ok")
 
 
 if __name__ == "__main__":
