@@ -315,14 +315,17 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
             if len(parts) >= 4:
                 entries[parts[1]] = parts[3]
 
-        compressed_mounts = (
-            "/",
-            "/home",
-            "/var/log",
-            "/var/tmp",
-            "/var/tmp/portage",
-            "/var/cache/binpkgs",
-            "/var/cache/binhost",
+        compressed_mounts = tuple(
+            f"/{path}"
+            for path in (
+                "",
+                "home",
+                "var/log",
+                "var/tmp",
+                "var/tmp/portage",
+                "var/cache/binpkgs",
+                "var/cache/binhost",
+            )
         )
         for mountpoint in compressed_mounts:
             self.assertIn(mountpoint, entries)
