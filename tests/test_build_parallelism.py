@@ -343,6 +343,120 @@ class TestBuildScriptsParallelismCLI(unittest.TestCase):
                 else:
                     self.assertNotIn(eclean_line, lines)
 
+    def test_build_merges_gentoolkit_into_main_emerge(self) -> None:
+        cases = (
+            (
+                "packages_only",
+                [
+                    "--packages=app-misc/hello",
+                    "--profile=gentoo:default/linux/amd64/23.0",
+                    "--skip-binhost-fix",
+                    "--usepkg-exclude=app-portage/gentoolkit",
+                ],
+                4,
+                None,
+                "app-portage/gentoolkit",
+                "app-misc/hello",
+            ),
+            (
+                "packages_with_pre",
+                [
+                    "--packages=app-misc/hello",
+                    "--pre-packages=app-misc/pre",
+                    "--profile=gentoo:default/linux/amd64/23.0",
+                    "--skip-binhost-fix",
+                ],
+                4,
+                "app-misc/pre",
+                "",
+                "app-misc/hello",
+            ),
+            (
+                "clean_profile",
+                [
+                    "--clean",
+                    "--no-jobs",
+                    "--profile=automatic-journey:amd64/ps4/gnome",
+                    "--skip-binhost-fix",
+                ],
+                1,
+                "llvm-runtimes/clang-runtime:21",
+                "",
+                None,
+            ),
+        )
+        for (
+            label,
+            args,
+            expected_jobs,
+            expected_pre,
+            expected_exclude,
+            expected_pkg,
+        ) in cases:
+            with self.subTest(case=label):
+                res, lines = self._run_stage_script("build.sh", args, cpus=4)
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+                depclean_line = "CMD=[emerge] MAKEOPTS=[] ARGS=[--depclean]"
+                self.assertIn(depclean_line, lines)
+                depclean_idx = lines.index(depclean_line)
+
+                pkg_emerges = [
+                    (idx, line)
+                    for idx, line in enumerate(lines)
+                    if line.startswith("CMD=[emerge] ")
+                    and line != depclean_line
+                ]
+                expected_count = 2 if expected_pre is not None else 1
+                self.assertEqual(
+                    len(pkg_emerges),
+                    expected_count,
+                    msg=f"Unexpected emerge invocations: {lines}",
+                )
+
+                standalone_gentoolkit = (
+                    "CMD=[emerge] MAKEOPTS=[--jobs=4 --load-average=4] "
+                    f"ARGS=[--jobs={expected_jobs} --load-average=4 "
+                    f"--usepkg-exclude={expected_exclude} "
+                    "app-portage/gentoolkit]"
+                )
+                self.assertNotIn(standalone_gentoolkit, lines)
+
+                expected_prefix = (
+                    "CMD=[emerge] MAKEOPTS=[--jobs=4 --load-average=4] "
+                    f"ARGS=[--jobs={expected_jobs} --load-average=4 "
+                    f"--usepkg-exclude={expected_exclude} "
+                )
+                if expected_pre is not None:
+                    pre_idx, pre_line = pkg_emerges[0]
+                    self.assertTrue(pre_line.startswith(expected_prefix))
+                    self.assertIn(expected_pre, pre_line)
+                    self.assertNotIn("app-portage/gentoolkit", pre_line)
+                    main_idx, main_line = pkg_emerges[1]
+                    self.assertLess(pre_idx, main_idx)
+                else:
+                    main_idx, main_line = pkg_emerges[0]
+
+                self.assertLess(main_idx, depclean_idx)
+                self.assertTrue(
+                    main_line.startswith(
+                        f"{expected_prefix}app-portage/gentoolkit "
+                    ),
+                    msg=f"Unexpected main emerge line: {main_line}",
+                )
+                if expected_pkg is not None:
+                    self.assertEqual(
+                        main_line,
+                        f"{expected_prefix}app-portage/gentoolkit "
+                        f"{expected_pkg}]",
+                    )
+                else:
+                    # Profile packages must follow app-portage/gentoolkit.
+                    tail = main_line[
+                        len(f"{expected_prefix}app-portage/gentoolkit ") : -1
+                    ]
+                    self.assertTrue(tail.strip(), msg=main_line)
+
     def test_update_skips_preserved_rebuild_when_registry_empty(self) -> None:
         base_args = [
             "--profile=gentoo:default/linux/amd64/23.0",

@@ -91,19 +91,17 @@ CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
         [[ ! -f /var/cache/binpkgs/Packages ]]; then
         emaint --fix binhost
     fi
-    MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
-    emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
-        --usepkg-exclude='"${quoted_usepkg_exclude}"' \
-        app-portage/gentoolkit
     # Skip emerge when no pre-packages were provided.
     if (( '"${#pre_packages_tokens[@]}"' > 0 )); then
         MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
         emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
-            --usepkg-exclude='"${quoted_usepkg_exclude}"' '"${quoted_pre_packages}"'
+            --usepkg-exclude='"${quoted_usepkg_exclude}"' \
+            '"${quoted_pre_packages}"'
     fi
     MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
     emerge --jobs='"${emerge_jobs}"' --load-average='"${cpus}"' \
-        --usepkg-exclude='"${quoted_usepkg_exclude}"' '"${quoted_packages}"'
+        --usepkg-exclude='"${quoted_usepkg_exclude}"' \
+        app-portage/gentoolkit '"${quoted_packages}"'
     emerge --depclean
     MAKEOPTS="--jobs='"${make_jobs}"' --load-average='"${make_jobs}"'" \
         revdep-rebuild.sh -- \
