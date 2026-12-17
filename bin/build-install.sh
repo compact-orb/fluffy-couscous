@@ -14,6 +14,7 @@ required_commands=(
     "mksquashfs"
     "realpath"
     "sed"
+    "storageto"
     "truncate"
     "xorriso"
 )

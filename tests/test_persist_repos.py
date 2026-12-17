@@ -794,12 +794,16 @@ stat --format="%u:%g" "{dst_repo}/.git/HEAD"
                 self.assertFalse(chown_log.exists())
                 setpriv_text = setpriv_log.read_text(encoding="utf-8")
                 self.assertIn(
-                    "--clear-groups --regid=250 --reuid=250 git clone "
-                    "--depth 1 --quiet",
+                    "--clear-groups --regid=250 --reuid=250 git "
+                    "-c checkout.workers=0 clone --depth 1 --no-tags --quiet",
                     setpriv_text,
                 )
                 self.assertIn("GIT_CONFIG_GLOBAL=/dev/null", setpriv_text)
-                self.assertIn("fetch --depth 1 origin", setpriv_text)
+                self.assertIn("fetch --depth 1 --no-tags origin", setpriv_text)
+                self.assertIn(
+                    "-c checkout.workers=0 reset --hard FETCH_HEAD",
+                    setpriv_text,
+                )
             finally:
                 _run_root_bash(f'rm --force --recursive "{staging}"')
 
@@ -868,7 +872,18 @@ stat --format="%u:%g" "{root_cache_repo}/.git/HEAD"
                 )
                 git_text = git_log.read_text(encoding="utf-8")
                 self.assertIn(
-                    f"-c safe.directory={root_cache_repo} fetch", git_text
+                    "-c checkout.workers=0 clone --depth 1 --no-tags --quiet",
+                    git_text,
+                )
+                self.assertIn(
+                    f"-c safe.directory={root_cache_repo} "
+                    "fetch --depth 1 --no-tags origin",
+                    git_text,
+                )
+                self.assertIn(
+                    f"-c safe.directory={root_cache_repo} "
+                    "-c checkout.workers=0 reset --hard FETCH_HEAD",
+                    git_text,
                 )
             finally:
                 _run_root_bash(
@@ -901,6 +916,104 @@ download_ebuild_repositories
             self.assertEqual(
                 chown_log.read_text(encoding="utf-8").splitlines(),
                 [f"250:250 {expected_local_repos}"],
+            )
+
+    def test_sync_uses_parallel_checkout_and_skips_tags_on_clone_and_update(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            origin = root / "origin"
+            dst_repo = root / "dst" / "demo"
+            dst_repo.parent.mkdir()
+            git_log = root / "git.log"
+
+            _init_local_git_repo(origin)
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.test",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.test",
+            }
+            subprocess.run(
+                ["git", "-C", str(origin), "tag", "v1.0"],
+                check=True,
+                env=git_env,
+            )
+
+            sync_script = f"""
+required_commands=()
+source "{COMMON_SH}"
+git() {{
+    printf "%s\\n" "$*" >> "{git_log}"
+    command git "${{@}}"
+}}
+_sync_ebuild_repository "demo" "file://{origin}" "{dst_repo}"
+"""
+            res = _run_bash(sync_script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+            clone_tags = subprocess.run(
+                ["git", "-C", str(dst_repo), "tag", "--list"],
+                capture_output=True,
+                check=True,
+                text=True,
+            ).stdout.strip()
+            self.assertEqual(clone_tags, "")
+            git_config = (dst_repo / ".git" / "config").read_text(
+                encoding="utf-8"
+            )
+            self.assertNotIn("checkout", git_config)
+
+            (origin / "README").write_text("updated\n", encoding="utf-8")
+            subprocess.run(
+                ["git", "-C", str(origin), "add", "README"],
+                check=True,
+                env=git_env,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(origin),
+                    "commit",
+                    "--message",
+                    "second",
+                    "--quiet",
+                ],
+                check=True,
+                env=git_env,
+            )
+            subprocess.run(
+                ["git", "-C", str(origin), "tag", "v2.0"],
+                check=True,
+                env=git_env,
+            )
+
+            res = _run_bash(sync_script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+            update_tags = subprocess.run(
+                ["git", "-C", str(dst_repo), "tag", "--list"],
+                capture_output=True,
+                check=True,
+                text=True,
+            ).stdout.strip()
+            self.assertEqual(update_tags, "")
+            self.assertEqual(
+                (dst_repo / "README").read_text(encoding="utf-8"),
+                "updated\n",
+            )
+
+            git_text = git_log.read_text(encoding="utf-8")
+            self.assertIn(
+                "-c checkout.workers=0 clone --depth 1 --no-tags --quiet",
+                git_text,
+            )
+            self.assertIn("fetch --depth 1 --no-tags origin", git_text)
+            self.assertIn(
+                "-c checkout.workers=0 reset --hard FETCH_HEAD", git_text
             )
 
 
