@@ -45,6 +45,7 @@ flowchart TD
   - `keys/`: isolates public verification trust domains:
     - `gentoo-release.asc`: verifies upstream Gentoo seed `stage3` manifests/tarballs and `gentoo-mirror` `HEAD` commits.
     - `repo.asc`: verifies `automatic-journey` and `potential-memory` `HEAD` commits.
+    - `overlay.asc`: verifies `guru`, `steam-overlay`, and `gentoo-zh` `HEAD` commits (contains primary key `3AF47EC70CD27137E91501F62C5FE00C0D72D365` with both signing subkeys plus maintainer key `4AE7DCC17F4ABB003EA160098950A0E3CC0E6D61`; omits `github.asc`, which `verify_git_commit` loads automatically for GitHub HTTPS URLs).
     - `signing.asc`: matches `SIGNING_KEY`; verifies `stage3`, CRIU resumes, and Portage binary packages (imported with ultimate ownertrust by `configure_portage` after `getuto` initializes `/etc/portage/gnupg`), while release images are signed (`sign_file`) with `.sig` for external verification.
     - `github.asc`: active GitHub web-flow signing key (`968479A1AFF927E37D1A566BB5690EEEBB952194`); never referenced in `config/env`, and loaded by `verify_git_commit` only for `https://github.com/<owner>/<repo>` repositories.
     - `secureboot.pem`: X.509 certificate matching `SECUREBOOT_KEY` for kernel/bootloader signing and DER export (`Secure Boot Certificate.der`).
@@ -62,7 +63,7 @@ flowchart TD
 - **CRIU safe-point handoff**: On timeout, `wait_for_criu_safe_point` waits until unsafe binaries, critical `ebuild.sh` phases, or open file descriptors (`FDs`) to binpkgs, distfiles, or keys clear, kills GnuPG daemons, removes `S.*` Unix sockets, and runs `criu dump`; `chroot_run_criu` returns sentinel exit code `124` (checkpointed cleanly, skipping failure-log upload) so `publish_resume_stage` uploads `/btrfs.img` to S3 `resumes/`.
 - **Last-In, First-Out (`LIFO`) cleanup & scrubbed failure logs**: `managed_cleanup_all` (`EXIT` trap) runs failure hooks (`upload_portage_failure_logs`, collecting only allowlisted `build.log`/`emerge*.log`/host-side `.<root>.criu/*.log` files while excluding `environment*` dumps) before unmounting filesystems, closing LUKS2 mappers, and detaching loop devices in reverse order.
 - **External interface contracts**:
-  - **Repo signing**: `gentoo-mirror` (`stable`), `automatic-journey`, and `potential-memory` must carry GPG-signed `HEAD` commits matching `keys/` (non-verified overlays require explicit `no-verify` in `config/env`).
+  - **Repo signing**: all configured repositories (`gentoo-mirror`, `automatic-journey`, `guru`, `steam-overlay`, `gentoo-zh`, and `potential-memory`) must carry GPG-signed `HEAD` commits matching `keys/`.
   - **OverlayFS binpkg uploads**: New/updated archives are uploaded before the `Packages` index (preventing broken client fetches), switching to `s3_rclone sync` when OverlayFS whiteouts or opaque directories exist.
   - **Overlay sync PR gating**: `sync-overlay.sh` opens or updates a Pull Request instead of pushing `<branch>` whenever upstream changes touch `eclass/`, `metadata/`, `profiles/`, or that overlay's entries in `portage/stage3/package.unmask/overlays`.
 

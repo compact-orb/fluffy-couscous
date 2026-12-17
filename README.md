@@ -66,10 +66,10 @@ Non-secret configuration is tracked directly in the repository:
   `emerge` call before the profile's configured sets (`common`, `goldmont-plus`,
   `x86-64-v3`, etc.).
 - **`keys/`**: Bundled public PGP keys (`*.asc`, including `signing.asc` for
-  binary package and stage verification, `repo.asc` for Git commit
-  verification, and `github.asc` for GitHub web-flow commits on
-  `https://github.com` repositories) and the Secure Boot public certificate
-  (`secureboot.pem`).
+  binary package and stage verification, `repo.asc` for repository commit
+  verification, `overlay.asc` for community overlay commit verification, and
+  `github.asc` for GitHub web-flow commits on `https://github.com`
+  repositories) and the Secure Boot public certificate (`secureboot.pem`).
 
 Secrets stay out of git. For local runs, copy `.env.example` to `.env` and fill
 in your private keys and credentials:

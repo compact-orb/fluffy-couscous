@@ -115,16 +115,57 @@ class OverlayMaskingConfigTests(unittest.TestCase):
     """Verify Portage default-deny masks and explicit allowlist."""
 
     def test_stage3_and_stage1_mask_all_community_overlays(self) -> None:
-        no_verify = {
-            name for name, mode in _configured_repos() if mode == "no-verify"
+        repos = _configured_repos()
+        self.assertFalse(
+            any(mode == "no-verify" for _, mode in repos),
+            "No repository in config/env may use no-verify",
+        )
+        overlay_verified = {
+            name for name, mode in repos if mode == "overlay.asc"
         }
-        self.assertEqual(no_verify, set(COMMUNITY_OVERLAYS))
-        expected = {f"*/*::{overlay}" for overlay in no_verify}
+        self.assertEqual(overlay_verified, set(COMMUNITY_OVERLAYS))
+        expected = {f"*/*::{overlay}" for overlay in COMMUNITY_OVERLAYS}
         self.assertEqual(set(_non_comment_lines(STAGE3_MASK)), expected)
         self.assertEqual(set(_non_comment_lines(STAGE1_MASK)), expected)
         self.assertEqual(set(_non_comment_lines(INSTALL_MASK)), expected)
         self.assertTrue(INSTALL_MASK.is_symlink())
         self.assertEqual(INSTALL_MASK.resolve(), STAGE3_MASK.resolve())
+
+    def test_overlay_key_bundle_has_expected_keys_without_github(self) -> None:
+        overlay_key = REPO_ROOT / "keys" / "overlay.asc"
+        self.assertTrue(overlay_key.is_file())
+        with tempfile.TemporaryDirectory() as td:
+            gnupg_dir = Path(td) / "gnupg"
+            gnupg_dir.mkdir(mode=0o700)
+            try:
+                out = subprocess.run(
+                    [
+                        "gpg",
+                        "--batch",
+                        "--homedir",
+                        str(gnupg_dir),
+                        "--show-keys",
+                        "--with-colons",
+                        str(overlay_key),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+            finally:
+                subprocess.run(
+                    ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
+                    check=False,
+                    capture_output=True,
+                )
+        # Primary key + both signing subkeys (SIGNING_KEY & repo.asc).
+        self.assertIn("3AF47EC70CD27137E91501F62C5FE00C0D72D365", out)
+        self.assertIn("DBA6B12EF2CE6CA9DBD2F8BE1D2A13B25A671C2C", out)
+        self.assertIn("D1B68046F702EBDDFFE2BBE73C6B69B5598441B9", out)
+        # Maintainer key.
+        self.assertIn("4AE7DCC17F4ABB003EA160098950A0E3CC0E6D61", out)
+        # GitHub web-flow key is loaded separately via keys/github.asc.
+        self.assertNotIn("968479A1AFF927E37D1A566BB5690EEEBB952194", out)
 
     def test_stage3_unmask_contains_exact_allowlist(self) -> None:
         atoms = _non_comment_lines(STAGE3_UNMASK)
@@ -1122,6 +1163,287 @@ class SyncWorkflowParallelTests(unittest.TestCase):
             str(e["target"]) for e in events if e["event"] == "end"
         }
         self.assertEqual(ended_targets, {"gentoo-mirror", *COMMUNITY_OVERLAYS})
+
+
+class OverlayDownloadVerificationTests(unittest.TestCase):
+    """Verify download_ebuild_repositories enforces GPG checks on overlays."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self._gpg_dirs: list[Path] = []
+
+    def tearDown(self) -> None:
+        for gnupg_dir in self._gpg_dirs:
+            subprocess.run(
+                ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
+                check=False,
+                capture_output=True,
+            )
+        self._tmp.cleanup()
+
+    def _generate_keypair(
+        self, uid: str, with_signing_subkey: bool = False
+    ) -> tuple[str, Path, Path]:
+        gnupg_dir = self.root / f"gpg-{time.monotonic_ns()}"
+        gnupg_dir.mkdir(mode=0o700)
+        self._gpg_dirs.append(gnupg_dir)
+        env = os.environ.copy()
+        env["GNUPGHOME"] = str(gnupg_dir)
+        usage = "cert" if with_signing_subkey else "default"
+        algo = "ed25519" if with_signing_subkey else "default"
+        subprocess.run(
+            [
+                "gpg",
+                "--batch",
+                "--passphrase",
+                "",
+                "--quick-generate-key",
+                uid,
+                algo,
+                usage,
+                "never",
+            ],
+            check=True,
+            env=env,
+            capture_output=True,
+        )
+        colons = subprocess.run(
+            ["gpg", "--batch", "--list-keys", "--with-colons"],
+            check=True,
+            env=env,
+            capture_output=True,
+            text=True,
+        ).stdout
+        fpr = ""
+        for line in colons.splitlines():
+            if line.startswith("fpr:"):
+                fpr = line.split(":")[9]
+                break
+        self.assertTrue(fpr)
+        if with_signing_subkey:
+            subprocess.run(
+                [
+                    "gpg",
+                    "--batch",
+                    "--passphrase",
+                    "",
+                    "--quick-add-key",
+                    fpr,
+                    "ed25519",
+                    "sign",
+                    "never",
+                ],
+                check=True,
+                env=env,
+                capture_output=True,
+            )
+        pub_armored = subprocess.run(
+            ["gpg", "--armor", "--batch", "--export", fpr],
+            check=True,
+            env=env,
+            capture_output=True,
+            text=True,
+        ).stdout
+        pub_file = self.root / f"{fpr}.asc"
+        pub_file.write_text(pub_armored, encoding="utf-8")
+        return fpr, gnupg_dir, pub_file
+
+    def _prepare_work_copy(
+        self,
+        name: str,
+        overlay_key: Path | None = None,
+        github_key: Path | None = None,
+    ) -> Path:
+        work_copy = self.root / name
+        (work_copy / "lib").mkdir(parents=True)
+        shutil.copy2(COMMON_SH, work_copy / "lib" / "common.sh")
+        os.symlink(REPO_ROOT / "config", work_copy / "config")
+        if overlay_key is None and github_key is None:
+            os.symlink(REPO_ROOT / "keys", work_copy / "keys")
+        else:
+            keys_dir = work_copy / "keys"
+            keys_dir.mkdir()
+            assert overlay_key is not None and github_key is not None
+            shutil.copy2(overlay_key, keys_dir / "overlay.asc")
+            shutil.copy2(github_key, keys_dir / "github.asc")
+        return work_copy
+
+    def _create_bare_overlay(
+        self,
+        remotes_dir: Path,
+        overlay: str,
+        gnupg_home: Path | None = None,
+        fpr: str | None = None,
+    ) -> Path:
+        bare = remotes_dir / f"{overlay}.git"
+        work = remotes_dir / f"{overlay}-src"
+        remotes_dir.mkdir(parents=True, exist_ok=True)
+        work.mkdir()
+        _git(remotes_dir, "init", "--bare", "--quiet", str(bare))
+        git_env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Overlay Tester",
+            "GIT_AUTHOR_EMAIL": "tester@example.test",
+            "GIT_COMMITTER_NAME": "Overlay Tester",
+            "GIT_COMMITTER_EMAIL": "tester@example.test",
+        }
+        if gnupg_home is not None:
+            git_env["GNUPGHOME"] = str(gnupg_home)
+        subprocess.run(
+            ["git", "-C", str(work), "init", "--quiet"],
+            check=True,
+            env=git_env,
+        )
+        (work / "metadata").mkdir()
+        (work / "metadata" / "layout.conf").write_text(
+            "masters = gentoo\n", encoding="utf-8"
+        )
+        subprocess.run(
+            ["git", "-C", str(work), "add", "metadata/layout.conf"],
+            check=True,
+            env=git_env,
+        )
+        commit_cmd = [
+            "git",
+            "-C",
+            str(work),
+            "commit",
+            "--quiet",
+            "--message",
+            f"init {overlay}",
+        ]
+        if fpr is not None:
+            commit_cmd.append(f"--gpg-sign={fpr}")
+        else:
+            commit_cmd.append("--no-gpg-sign")
+        subprocess.run(commit_cmd, check=True, env=git_env)
+        subprocess.run(
+            ["git", "-C", str(work), "push", "--quiet", str(bare), "HEAD"],
+            check=True,
+            env=git_env,
+        )
+        return bare
+
+    def _download_overlays(
+        self,
+        work_copy: Path,
+        remotes_dir: Path,
+        overlays: tuple[str, ...],
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env.pop("GNUPGHOME", None)
+        env["GIT_CONFIG_COUNT"] = str(len(overlays))
+        for idx, overlay in enumerate(overlays):
+            bare = remotes_dir / f"{overlay}.git"
+            env[f"GIT_CONFIG_KEY_{idx}"] = f"url.file://{bare}.insteadOf"
+            env[f"GIT_CONFIG_VALUE_{idx}"] = (
+                f"https://github.com/compact-orb/{overlay}.git"
+            )
+        wanted = "|".join(overlays)
+        script = (
+            "set -euo pipefail\n"
+            "IFS=$'\\n\\t'\n"
+            f'source "{work_copy}/lib/common.sh"\n'
+            "load_ebuild_repositories\n"
+            "filtered=()\n"
+            'for entry in "${_repo_entries[@]}"; do\n'
+            '    case "${entry%% *}" in\n'
+            f'        {wanted}) filtered+=("${{entry}}") ;;\n'
+            "    esac\n"
+            "done\n"
+            '_repo_entries=("${filtered[@]}")\n'
+            "download_ebuild_repositories\n"
+        )
+        return subprocess.run(
+            ["bash", "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_download_rejects_unsigned_community_overlay_heads(self) -> None:
+        remotes_dir = self.root / "unsigned-remotes"
+        for overlay in COMMUNITY_OVERLAYS:
+            self._create_bare_overlay(remotes_dir, overlay)
+
+        for overlay in COMMUNITY_OVERLAYS:
+            with self.subTest(overlay=overlay):
+                work_copy = self._prepare_work_copy(f"work-unsigned-{overlay}")
+                res = self._download_overlays(
+                    work_copy, remotes_dir, (overlay,)
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("Git commit verification failed", res.stderr)
+                self.assertNotIn(
+                    "Commit signature verification skipped", res.stderr
+                )
+
+    def test_download_accepts_signing_and_github_keys_rejects_untrusted(
+        self,
+    ) -> None:
+        signing_fpr, signing_home, signing_pub = self._generate_keypair(
+            "Overlay Sync Signer <sync@example.test>",
+            with_signing_subkey=True,
+        )
+        github_fpr, github_home, github_pub = self._generate_keypair(
+            "GitHub Web-Flow <noreply@github.example>",
+            with_signing_subkey=False,
+        )
+        untrusted_fpr, untrusted_home, _ = self._generate_keypair(
+            "Untrusted Signer <untrusted@example.test>",
+            with_signing_subkey=False,
+        )
+
+        # Signed by SIGNING_KEY-style subkey in keys/overlay.asc -> accepted.
+        signing_remotes = self.root / "signing-remotes"
+        for overlay in COMMUNITY_OVERLAYS:
+            self._create_bare_overlay(
+                signing_remotes, overlay, signing_home, signing_fpr
+            )
+        work_signing = self._prepare_work_copy(
+            "work-signing", overlay_key=signing_pub, github_key=github_pub
+        )
+        res_signing = self._download_overlays(
+            work_signing, signing_remotes, COMMUNITY_OVERLAYS
+        )
+        self.assertEqual(res_signing.returncode, 0, msg=res_signing.stderr)
+
+        # Signed by GitHub web-flow key in keys/github.asc -> accepted.
+        github_remotes = self.root / "github-remotes"
+        for overlay in COMMUNITY_OVERLAYS:
+            self._create_bare_overlay(
+                github_remotes, overlay, github_home, github_fpr
+            )
+        work_github = self._prepare_work_copy(
+            "work-github", overlay_key=signing_pub, github_key=github_pub
+        )
+        res_github = self._download_overlays(
+            work_github, github_remotes, COMMUNITY_OVERLAYS
+        )
+        self.assertEqual(res_github.returncode, 0, msg=res_github.stderr)
+
+        # Signed by untrusted key -> rejected for every community overlay.
+        untrusted_remotes = self.root / "untrusted-remotes"
+        for overlay in COMMUNITY_OVERLAYS:
+            self._create_bare_overlay(
+                untrusted_remotes, overlay, untrusted_home, untrusted_fpr
+            )
+        for overlay in COMMUNITY_OVERLAYS:
+            with self.subTest(untrusted_overlay=overlay):
+                work_untrusted = self._prepare_work_copy(
+                    f"work-untrusted-{overlay}",
+                    overlay_key=signing_pub,
+                    github_key=github_pub,
+                )
+                res_untrusted = self._download_overlays(
+                    work_untrusted, untrusted_remotes, (overlay,)
+                )
+                self.assertNotEqual(res_untrusted.returncode, 0)
+                self.assertIn(
+                    "Git commit verification failed", res_untrusted.stderr
+                )
 
 
 if __name__ == "__main__":
