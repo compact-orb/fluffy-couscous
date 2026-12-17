@@ -408,6 +408,143 @@ dec_stream="$(decrypt_resume_file "{stream_enc}")"
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
 
+    def test_encrypt_resume_file_uses_aead_ocb_and_decrypts_legacy_cfb(
+        self,
+    ) -> None:
+        key = "ocb-regression-key-12345"
+        plain_file = self.tmp / "plain.bin"
+        ocb_file = self.tmp / "ocb.gpg"
+        tampered_file = self.tmp / "tampered.gpg"
+        legacy_file = self.tmp / "legacy-cfb.gpg"
+        gnupg_dir = self.tmp / "inspect-gnupg"
+        gnupg_dir.mkdir(mode=0o700)
+        payload = b"aead-ocb-regression-payload\n" * 64
+        plain_file.write_bytes(payload)
+
+        env = os.environ.copy()
+        env["TMPDIR"] = str(self.tmp)
+        env["RESUME_ENCRYPTION_KEY"] = key
+
+        try:
+            enc = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'encrypt_resume_file - - < "{plain_file}" '
+                    f'> "{ocb_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+                text=True,
+            )
+            self.assertEqual(enc.returncode, 0, msg=enc.stderr)
+
+            inspect = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'gpg --batch --homedir "{gnupg_dir}" --list-packets '
+                    f"--no-symkey-cache --passphrase-fd 3 "
+                    f'--pinentry-mode loopback -- "{ocb_file}" '
+                    f'3<<< "${{RESUME_ENCRYPTION_KEY}}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+                text=True,
+            )
+            self.assertEqual(inspect.returncode, 0, msg=inspect.stderr)
+            self.assertIn("aead 2", inspect.stdout)
+            self.assertIn(
+                ":aead encrypted packet: cipher=9 aead=2 cb=16",
+                inspect.stdout,
+            )
+            self.assertNotIn("mdc_method: 2", inspect.stdout)
+
+            dec_stream = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'decrypt_resume_file - < "{ocb_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+            )
+            self.assertEqual(dec_stream.returncode, 0, msg=dec_stream.stderr)
+            self.assertEqual(dec_stream.stdout, payload)
+
+            wrong_env = env.copy()
+            wrong_env["RESUME_ENCRYPTION_KEY"] = "wrong-resume-key"
+            wrong = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'decrypt_resume_file "{ocb_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=wrong_env,
+            )
+            self.assertNotEqual(wrong.returncode, 0)
+
+            tampered = bytearray(ocb_file.read_bytes())
+            tampered[-1] ^= 0xFF
+            tampered_file.write_bytes(bytes(tampered))
+            bad_ct = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'decrypt_resume_file "{tampered_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+            )
+            self.assertNotEqual(bad_ct.returncode, 0)
+
+            legacy_enc = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f"gpg --batch --cipher-algo AES256 --compress-algo none "
+                    f'--homedir "{gnupg_dir}" --no-symkey-cache '
+                    f'--output "{legacy_file}" --passphrase-fd 3 '
+                    f"--pinentry-mode loopback --symmetric --yes "
+                    f'-- "{plain_file}" 3<<< "${{RESUME_ENCRYPTION_KEY}}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+                text=True,
+            )
+            self.assertEqual(legacy_enc.returncode, 0, msg=legacy_enc.stderr)
+
+            legacy_dec = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'decrypt_resume_file "{legacy_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+            )
+            self.assertEqual(legacy_dec.returncode, 0, msg=legacy_dec.stderr)
+            self.assertEqual(legacy_dec.stdout, payload)
+        finally:
+            subprocess.run(
+                ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
+                capture_output=True,
+                check=False,
+            )
+
 
 class TestResumableWorkflowStructure(unittest.TestCase):
     @staticmethod
