@@ -402,7 +402,9 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
             " as f:\n"
             "    f.write(json.dumps(args) + '\\n')\n"
             "rc = subprocess.run([real_git, *args]).returncode\n"
-            "if counts_path and args and args[0] == 'push':\n"
+            "if counts_path and args and args[0] in (\n"
+            "    'cat-file', 'fetch', 'push', 'rev-parse', 'verify-commit'\n"
+            "):\n"
             "    out = subprocess.run(\n"
             "        [real_git, 'cat-file',\n"
             "         '--batch-check=%(objecttype)',\n"
@@ -1045,6 +1047,170 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
             sens_sha,
         )
         self.assertEqual(self._gh_calls()[1][:2], ["pr", "create"])
+
+    def test_signed_noop_sync_fetches_only_tip_commit_headers(self) -> None:
+        _git(self.fork_bare, "config", "uploadpack.allowFilter", "true")
+        _git(self.upstream_bare, "config", "uploadpack.allowFilter", "true")
+        for idx in range(20):
+            pkg = f"pkg-{idx % 4}"
+            _commit_file(
+                self.work,
+                f"app-misc/{pkg}/{pkg}-1.{idx}.ebuild",
+                f"EAPI=8\n# history {idx}\n",
+                f"add {pkg} rev {idx}",
+            )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+        _git(self.work, "push", "--quiet", "fork", "master")
+
+        _, sec_a, _ = self._generate_signing_keypair(
+            "Overlay Signer <signer@example.test>", with_signing_subkey=True
+        )
+        self._run_sync(
+            "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_a}
+        )
+        signed_head = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+
+        counts_path = self.root / "signed_noop_objects.txt"
+        self._install_git_wrapper(object_counts_path=counts_path)
+        res = self._run_sync(
+            "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_a}
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(
+            "compact-orb/guru (master) is already up to date at "
+            f"{signed_head}.",
+            res.stdout,
+        )
+        self.assertEqual(
+            _git(self.fork_bare, "rev-parse", "refs/heads/master"), signed_head
+        )
+        self.assertEqual(self._gh_calls(), [])
+
+        calls = self._git_calls()
+        fetch_calls = [c for c in calls if c and c[0] == "fetch"]
+        self.assertEqual(
+            fetch_calls,
+            [
+                [
+                    "fetch",
+                    "--depth=1",
+                    "--filter=tree:0",
+                    "--no-tags",
+                    "--quiet",
+                    "fork",
+                    "master",
+                ],
+                [
+                    "fetch",
+                    "--depth=1",
+                    "--filter=tree:0",
+                    "--no-tags",
+                    "--quiet",
+                    "upstream",
+                    "master",
+                ],
+            ],
+        )
+        self.assertFalse(
+            any(
+                c and c[0] == "rev-parse" and any("^{tree}" in a for a in c)
+                for c in calls
+            )
+        )
+
+        obj_types = counts_path.read_text(encoding="utf-8").splitlines()
+        self.assertLessEqual(obj_types.count("commit"), 2)
+        self.assertEqual(obj_types.count("tree"), 0)
+        self.assertEqual(obj_types.count("blob"), 0)
+
+    def test_signed_noop_matching_tip_skips_upstream_fetch(self) -> None:
+        _git(self.fork_bare, "config", "uploadpack.allowFilter", "true")
+        _git(self.upstream_bare, "config", "uploadpack.allowFilter", "true")
+        _, sec_a, _ = self._generate_signing_keypair(
+            "Overlay Signer <signer@example.test>", with_signing_subkey=True
+        )
+        self._run_sync(
+            "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_a}
+        )
+        signed_head = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+        # Point upstream at the same signed commit so FORK_SHA == UPSTREAM_SHA.
+        _git(
+            self.fork_bare,
+            "push",
+            "--quiet",
+            str(self.upstream_bare),
+            "master",
+        )
+
+        counts_path = self.root / "matching_tip_objects.txt"
+        self._install_git_wrapper(object_counts_path=counts_path)
+        res = self._run_sync(
+            "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_a}
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("already up to date", res.stdout)
+        self.assertEqual(
+            _git(self.fork_bare, "rev-parse", "refs/heads/master"), signed_head
+        )
+
+        fetch_calls = [c for c in self._git_calls() if c and c[0] == "fetch"]
+        self.assertEqual(
+            fetch_calls,
+            [
+                [
+                    "fetch",
+                    "--depth=1",
+                    "--filter=tree:0",
+                    "--no-tags",
+                    "--quiet",
+                    "fork",
+                    "master",
+                ],
+            ],
+        )
+        obj_types = counts_path.read_text(encoding="utf-8").splitlines()
+        self.assertLessEqual(obj_types.count("commit"), 1)
+        self.assertEqual(obj_types.count("tree"), 0)
+        self.assertEqual(obj_types.count("blob"), 0)
+
+    def test_signed_sync_key_rotation_and_multihop_ancestry(self) -> None:
+        _git(self.fork_bare, "config", "uploadpack.allowFilter", "true")
+        _git(self.upstream_bare, "config", "uploadpack.allowFilter", "true")
+        _, sec_a, _ = self._generate_signing_keypair(
+            "Signer A <a@example.test>", with_signing_subkey=True
+        )
+        _, sec_b, pub_b = self._generate_signing_keypair(
+            "Signer B <b@example.test>", with_signing_subkey=True
+        )
+
+        # Initial signed commit with key A.
+        self._run_sync(
+            "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_a}
+        )
+        signed_a = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+
+        # Key rotation to key B must fall through probe and re-sign with key B.
+        res_rot = self._run_sync(
+            "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_b}
+        )
+        self.assertEqual(res_rot.returncode, 0, res_rot.stderr)
+        signed_b = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+        self.assertNotEqual(signed_b, signed_a)
+        self.assertEqual(self._verify_fork_head(pub_b).returncode, 0)
+
+        # Now upstream is a grandparent (2 hops) of signed_b with matching tree.
+        # Shallow probe falls through, unshallows, and exits 0 via merge-base.
+        self._install_git_wrapper()
+        res_multi = self._run_sync(
+            "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_b}
+        )
+        self.assertEqual(res_multi.returncode, 0, res_multi.stderr)
+        self.assertIn("already up to date", res_multi.stdout)
+        self.assertEqual(
+            _git(self.fork_bare, "rev-parse", "refs/heads/master"), signed_b
+        )
+        calls = self._git_calls()
+        self.assertFalse(any(c and c[0] == "push" for c in calls))
 
 
 class SyncWorkflowParallelTests(unittest.TestCase):
