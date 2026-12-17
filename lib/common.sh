@@ -1959,6 +1959,9 @@ configure_ebuild_repositories() {
         local repo_name repo_url
         IFS=" " read -r repo_name repo_url _ <<< "${repo_entry}"
 
+        # Omit clone-depth and sync-depth: Portage's git sync module
+        # (portage(5) / portage.sync.modules.git.GitSync) defaults both to 1
+        # for non-volatile /var/db/repos/* repos owned by root or portage.
         local repo_conf="[${repo_name}]
 location = /var/db/repos/${repo_name}
 sync-type = git
