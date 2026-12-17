@@ -8,14 +8,13 @@ GENTOO_MIRROR_URL="https://distfiles.gentoo.org"
 # Newline-separated list of "<repo_name> <git_url> <key_file|no-verify>"
 # entries. Every repository's HEAD commit must be signed by a PGP key present
 # in keys/<key_file> (verified via `git verify-commit HEAD` in an isolated
-# keyring), unless explicitly marked with "no-verify" (e.g. for contributor
-# overlays like guru).
+# keyring); all configured repositories enforce GPG verification.
 REPOS="
 gentoo https://github.com/compact-orb/gentoo-mirror.git gentoo-release.asc
 automatic-journey https://github.com/compact-orb/automatic-journey.git repo.asc
-guru https://github.com/compact-orb/guru.git no-verify
-steam-overlay https://github.com/compact-orb/steam-overlay.git no-verify
-gentoo-zh https://github.com/compact-orb/gentoo-zh.git no-verify"
+guru https://github.com/compact-orb/guru.git overlay.asc
+steam-overlay https://github.com/compact-orb/steam-overlay.git overlay.asc
+gentoo-zh https://github.com/compact-orb/gentoo-zh.git overlay.asc"
 
 # Newline-separated list of "<repo_name> <base_url>" binary package mirrors.
 # Used by install.sh to generate /etc/portage/binrepos.conf/<repo_name>.conf
