@@ -12,6 +12,7 @@ required_commands=(
     "fstrim"
     "mkfs.btrfs"
     "realpath"
+    "storageto"
     "tar"
     "truncate"
     "udevadm"

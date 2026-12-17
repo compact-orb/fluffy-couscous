@@ -39,7 +39,6 @@ jobs:
         with:
           packages: |
             btrfs-progs
-            criu
             dosfstools
             pigz
 

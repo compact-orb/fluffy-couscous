@@ -14,6 +14,7 @@ required_commands=(
     "partx"
     "realpath"
     "sfdisk"
+    "storageto"
     "tar"
     "truncate"
     "udevadm"
