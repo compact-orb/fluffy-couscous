@@ -244,6 +244,41 @@ is_signed_by_key() {
     ' <<< "${raw_out}"
 }
 
+commit_tree_sha() {
+    local raw_commit
+    raw_commit="$(git cat-file -p "${1}")"
+    awk '
+        /^$/ { exit }
+        $1 == "tree" { print $2; exit }
+    ' <<< "${raw_commit}"
+}
+
+commit_has_parent() {
+    local commit_sha="${1}"
+    local expected_parent="${2}"
+    local raw_commit
+    raw_commit="$(git cat-file -p "${commit_sha}")"
+    awk -v parent="${expected_parent}" '
+        /^$/ { exit }
+        $1 == "parent" && $2 == parent { found = 1; exit }
+        END { exit(found ? 0 : 1) }
+    ' <<< "${raw_commit}"
+}
+
+fetch_full_remote() {
+    local filter="${1}"
+    local remote="${2}"
+    local fetch_args=(
+        "--filter=${filter}"
+        --no-tags
+        --quiet
+    )
+    if [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
+        fetch_args+=(--unshallow)
+    fi
+    git fetch "${fetch_args[@]}" "${remote}" "${BRANCH}"
+}
+
 cd "${TMP_DIR}"
 git init --quiet
 git config core.quotePath false
@@ -252,17 +287,44 @@ git remote add fork "${FORK_URL}"
 
 printf 'Fetching %s (%s) and %s (%s)...\n' \
     "${FORK_REPO}" "${BRANCH}" "${UPSTREAM_REPO}" "${BRANCH}"
-git fetch --filter=tree:0 --no-tags --quiet fork "${BRANCH}"
-git fetch --filter=blob:none --no-tags --quiet upstream "${BRANCH}"
+
+if (( SIGN_COMMITS == 1 )); then
+    git fetch --depth=1 --filter=tree:0 --no-tags --quiet fork "${BRANCH}"
+    FORK_SHA="$(git rev-parse "refs/remotes/fork/${BRANCH}")"
+    setup_signing_keyring
+    if is_signed_by_key "${FORK_SHA}"; then
+        if [[ "${FORK_SHA}" == "${UPSTREAM_SHA}" ]]; then
+            printf '%s (%s) is already up to date at %s.\n' \
+                "${FORK_REPO}" "${BRANCH}" "${FORK_SHA}"
+            exit 0
+        elif commit_has_parent "${FORK_SHA}" "${UPSTREAM_SHA}"; then
+            PROBED_UPSTREAM_SHA="${UPSTREAM_SHA}"
+            git fetch --depth=1 --filter=tree:0 --no-tags --quiet \
+                upstream "${BRANCH}"
+            UPSTREAM_SHA="$(git rev-parse "refs/remotes/upstream/${BRANCH}")"
+            FORK_TREE="$(commit_tree_sha "${FORK_SHA}")"
+            UPSTREAM_TREE="$(commit_tree_sha "${UPSTREAM_SHA}")"
+            if [[ "${UPSTREAM_SHA}" == "${PROBED_UPSTREAM_SHA}" && \
+                  -n "${FORK_TREE}" && \
+                  "${FORK_TREE}" == "${UPSTREAM_TREE}" ]]; then
+                printf '%s (%s) is already up to date at %s.\n' \
+                    "${FORK_REPO}" "${BRANCH}" "${FORK_SHA}"
+                exit 0
+            fi
+        fi
+    fi
+fi
+
+fetch_full_remote "tree:0" fork
+fetch_full_remote "blob:none" upstream
 
 FORK_SHA="$(git rev-parse "refs/remotes/fork/${BRANCH}")"
 UPSTREAM_SHA="$(git rev-parse "refs/remotes/upstream/${BRANCH}")"
 
 if (( SIGN_COMMITS == 1 )); then
-    setup_signing_keyring
-    FORK_TREE="$(git rev-parse "${FORK_SHA}^{tree}")"
-    UPSTREAM_TREE="$(git rev-parse "${UPSTREAM_SHA}^{tree}")"
-    if [[ "${FORK_TREE}" == "${UPSTREAM_TREE}" ]] && \
+    FORK_TREE="$(commit_tree_sha "${FORK_SHA}")"
+    UPSTREAM_TREE="$(commit_tree_sha "${UPSTREAM_SHA}")"
+    if [[ -n "${FORK_TREE}" && "${FORK_TREE}" == "${UPSTREAM_TREE}" ]] && \
        git merge-base --is-ancestor "${UPSTREAM_SHA}" "${FORK_SHA}" && \
        is_signed_by_key "${FORK_SHA}"; then
         printf '%s (%s) is already up to date at %s.\n' \
