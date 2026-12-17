@@ -223,6 +223,116 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         )
         self.assertIn("/swap/swapfile none swap defaults 0 0", fstab_pos)
 
+    def test_btrfs_base_opts_uses_heuristic_compression(self) -> None:
+        common_text = COMMON_SH.read_text(encoding="utf-8")
+        self.assertNotIn("compress-force", common_text)
+
+        res = self._run_bash(
+            f'required_commands=()\nsource "{COMMON_SH}"\n'
+            'printf "BASE=%s\\n" "${BTRFS_BASE_OPTS}"\n'
+            'printf "ROOT=%s\\n" "${ROOT_MOUNT_OPTIONS}"\n'
+            'printf "HOME=%s\\n" "${HOME_MOUNT_OPTIONS}"\n'
+            'printf "VAR_LOG=%s\\n" "${VAR_LOG_MOUNT_OPTIONS}"\n'
+            'printf "VAR_TMP=%s\\n" "${VAR_TMP_MOUNT_OPTIONS}"\n'
+            'printf "PORTAGE=%s\\n" "${PORTAGE_TMP_MOUNT_OPTIONS}"\n'
+            'printf "BINPKGS=%s\\n" "${VAR_CACHE_BINPKGS_MOUNT_OPTIONS}"\n'
+            'printf "BINHOST=%s\\n" "${VAR_CACHE_BINHOST_MOUNT_OPTIONS}"\n'
+            'printf "SWAP=%s\\n" "${SWAP_MOUNT_OPTIONS}"\n',
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        values = dict(
+            line.split("=", 1) for line in res.stdout.strip().splitlines()
+        )
+        expected_base = "defaults,noatime,compress=zstd:3,discard=async"
+        self.assertEqual(values["BASE"], expected_base)
+        self.assertEqual(values["ROOT"], expected_base)
+        self.assertEqual(values["HOME"], f"{expected_base},nodev,nosuid")
+        self.assertEqual(
+            values["VAR_LOG"], f"{expected_base},nodev,nosuid,noexec"
+        )
+        self.assertEqual(
+            values["VAR_TMP"], f"{expected_base},nodev,nosuid,noexec"
+        )
+        self.assertEqual(values["PORTAGE"], f"{expected_base},nodev,nosuid")
+        self.assertEqual(
+            values["BINPKGS"], f"{expected_base},nodev,nosuid,noexec"
+        )
+        self.assertEqual(
+            values["BINHOST"], f"{expected_base},nodev,nosuid,noexec"
+        )
+        self.assertNotIn("compress", values["SWAP"])
+
+    def test_mount_target_subvolumes_uses_heuristic_compression(self) -> None:
+        self._install_base_mocks()
+        self._write_mock("chown", ":")
+        res = self._run_bash(
+            f'required_commands=()\nsource "{COMMON_SH}"\n'
+            "_mounts=()\n"
+            'register_mount_array "_mounts"\n'
+            'mount_target_subvolumes "_mounts" "/dev/null" "/dev/boot" '
+            '"$1" "4"\n',
+            args=[str(self.target_root)],
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        calls = self.call_log.read_text(encoding="utf-8").splitlines()
+        mount_calls = [line for line in calls if line.startswith("mount ")]
+        self.assertNotIn("compress-force", "\n".join(mount_calls))
+
+        compressed_subvols = (
+            "subvol=@ ",
+            "subvol=@home ",
+            "subvol=@var_log ",
+            "subvol=@var_tmp ",
+            "subvol=@var_tmp_portage ",
+            "subvol=@var_cache_binpkgs ",
+            "subvol=@var_cache_binhost ",
+        )
+        for subvol in compressed_subvols:
+            matches = [line for line in mount_calls if subvol in line]
+            self.assertEqual(len(matches), 1, msg=f"Missing {subvol}")
+            self.assertIn("compress=zstd:3", matches[0])
+            self.assertNotIn("compress-force", matches[0])
+
+        swap_matches = [line for line in mount_calls if "subvol=@swap " in line]
+        self.assertEqual(len(swap_matches), 1)
+        self.assertNotIn("compress", swap_matches[0])
+
+    def test_generate_target_fstab_uses_heuristic_compression(self) -> None:
+        res = self._run_bash(
+            f'required_commands=()\nsource "{COMMON_SH}"\n'
+            'generate_target_fstab "$1" "root-uuid" "boot-uuid" "4"\n',
+            args=[str(self.target_root)],
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        fstab = (self.target_root / "etc" / "fstab").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("compress-force", fstab)
+
+        entries: dict[str, str] = {}
+        for line in fstab.splitlines():
+            parts = line.split()
+            if len(parts) >= 4:
+                entries[parts[1]] = parts[3]
+
+        compressed_mounts = (
+            "/",
+            "/home",
+            "/var/log",
+            "/var/tmp",
+            "/var/tmp/portage",
+            "/var/cache/binpkgs",
+            "/var/cache/binhost",
+        )
+        for mountpoint in compressed_mounts:
+            self.assertIn(mountpoint, entries)
+            opts = entries[mountpoint].split(",")
+            self.assertIn("compress=zstd:3", opts)
+            self.assertNotIn("compress-force=zstd:3", opts)
+
+        self.assertIn("/swap", entries)
+        self.assertNotIn("compress", entries["/swap"])
+
     def test_install_cli_rejects_non_integer_swap(self) -> None:
         self._install_base_mocks()
         canary = self.tmp / "cli_swap_canary"
