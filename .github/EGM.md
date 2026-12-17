@@ -35,7 +35,7 @@
 - **Adding a community overlay to `sync.yml`**: Update `REPOS` in `config/env`, `portage/stage{1,3}/package.mask/overlays`, `portage/stage3/package.unmask/overlays` (if unmasking packages from it), and add a `./bin/sync-overlay.sh` call (passing `--branch` explicitly; `sync.yml` uses `--branch "master"`) in `sync.yml`, updating `COMMUNITY_OVERLAYS`, `EXPECTED_UNMASKED`, and `atom_re` in `tests/test_overlay_masking_and_sync.py`.
 
 ## Side Effects
-- `run-resumable-attempt` and image workflows install Ubuntu apt packages (`run-resumable-attempt` also sets `kernel.io_uring_disabled=2` and runs `setup-tools` to write `/usr/local/bin/{rclone,storageto}` even when `github_hosted == 'false'`); when `github_hosted == 'true'`, `run-resumable-attempt` also mounts `/btrfs.img` over `${GITHUB_WORKSPACE}` and adds git `safe.directory` entries.
+- `run-resumable-attempt` and image workflows install Ubuntu apt packages (`run-resumable-attempt` also sets `kernel.io_uring_disabled=2` and runs `setup-tools` with `storageto: "false"` to write `/usr/local/bin/rclone` even when `github_hosted == 'false'`); when `github_hosted == 'true'`, `run-resumable-attempt` also mounts `/btrfs.img` over `${GITHUB_WORKSPACE}` and adds git `safe.directory` entries.
 - Reads/writes/deletes S3 `:s3:${S3_BUCKET_NAME}/resumes/` snapshots (24h age pruning in parallel `prune` job; run-scoped deletion in `cleanup`).
 - `sync.yml` force-syncs `gentoo-mirror` (`stable`) and pushes branches / opens PRs on overlay forks under `${github.repository_owner}`.
 
