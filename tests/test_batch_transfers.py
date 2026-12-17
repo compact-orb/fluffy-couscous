@@ -1020,6 +1020,94 @@ upload_to_storageto "{img}" "{sig}"
         self.assertLess(copy_pos, verify_pos)
         self.assertLess(verify_pos, extract_pos)
 
+    def _install_logging_zstd(self, zstd_log: Path) -> None:
+        real_zstd = shutil.which("zstd") or ""
+        self._write_mock_executable(
+            "zstd",
+            f"""
+printf '%s\\n' "$*" >> "{zstd_log}"
+if [[ -n "{real_zstd}" ]]; then
+    exec "{real_zstd}" "$@"
+fi
+for arg in "$@"; do
+    if [[ "${{arg}}" == "-d" || "${{arg}}" == "--decompress" ]]; then
+        exec gzip -dc
+    fi
+done
+exec gzip -c
+""",
+        )
+
+    def test_tar_create_defaults_to_zstd_level_3_and_extracts_cleanly(
+        self,
+    ) -> None:
+        zstd_log = self.tmp / "zstd-default.log"
+        self._install_logging_zstd(zstd_log)
+        src_dir = self.tmp / "tar-src"
+        (src_dir / "etc").mkdir(parents=True)
+        (src_dir / "etc" / "hello.txt").write_text(
+            "gentoo-stage-data\n", encoding="utf-8"
+        )
+        archive = self.tmp / "stage3.tar.zst"
+        dst_dir = self.tmp / "tar-dst"
+        dst_dir.mkdir()
+
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+unset TAR_COMPRESS_PROGRAM
+source "{REPO_ROOT}/lib/common.sh"
+
+tar_create "{archive}" "{src_dir}" .
+tar_extract "{archive}" "{dst_dir}"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        zstd_calls = zstd_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(zstd_calls), 2)
+        self.assertEqual(zstd_calls[0], "--threads=0 -3")
+        self.assertNotIn("--long=31", zstd_calls[0])
+        self.assertNotIn("-9", zstd_calls[0])
+        self.assertEqual(zstd_calls[1], "--long=31 -d")
+        self.assertEqual(
+            (dst_dir / "etc" / "hello.txt").read_text(encoding="utf-8"),
+            "gentoo-stage-data\n",
+        )
+
+    def test_tar_create_respects_tar_compress_program_override(self) -> None:
+        zstd_log = self.tmp / "zstd-override.log"
+        self._install_logging_zstd(zstd_log)
+        src_dir = self.tmp / "tar-override-src"
+        src_dir.mkdir()
+        (src_dir / "marker.txt").write_text("override-ok\n", encoding="utf-8")
+        archive = self.tmp / "override.tar.zst"
+        dst_dir = self.tmp / "tar-override-dst"
+        dst_dir.mkdir()
+
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+
+tar_create "{archive}" "{src_dir}" .
+tar_extract "{archive}" "{dst_dir}"
+"""
+        res = self._run_bash(
+            script,
+            extra_env={"TAR_COMPRESS_PROGRAM": "zstd --threads=0 -6"},
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        zstd_calls = zstd_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(zstd_calls), 2)
+        self.assertEqual(zstd_calls[0], "--threads=0 -6")
+        self.assertEqual(zstd_calls[1], "--long=31 -d")
+        self.assertEqual(
+            (dst_dir / "marker.txt").read_text(encoding="utf-8"),
+            "override-ok\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
