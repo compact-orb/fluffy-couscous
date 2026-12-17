@@ -1603,7 +1603,10 @@ out="$(decrypt_resume_file - < "{enc_file}")"
         s3_dir = case_dir / "s3"
         s3_dir.mkdir()
         root_dir = case_dir / "root"
-        (root_dir / "tmp").mkdir(parents=True)
+        tmp_dir = root_dir / "tmp"
+        tmp_dir.mkdir(parents=True)
+        resume_dir = tmp_dir / "resume"
+        resume_extract_dir = tmp_dir / "resume-extract"
         workspace = case_dir / "workspace"
         workspace.mkdir()
         github_env = case_dir / "github_env"
@@ -1721,7 +1724,7 @@ case "$subcmd" in
     ;;
   cat)
     printf 'rclone_cat_start %s\\n' "$*" >> "{events_log}"
-    ls -A "{root_dir}/tmp/resume" >> "{resume_dir_listing}" 2>/dev/null || true
+    ls -A "{resume_dir}" >> "{resume_dir_listing}" 2>/dev/null || true
     if [[ "{fail_stage}" == "s3_rclone_cat" ]]; then
       exit 1
     fi
@@ -1773,12 +1776,13 @@ exit 0
         raw_script = self._extract_download_step_script()
         # Rewrite host paths (/tmp/resume, /tmp/resume-extract, /btrfs.img,
         # /mnt/btrfs, --tmpdir="/tmp") into the isolated case root_dir.
+        host_tmp = f"{os.sep}tmp"
         rewritten = (
             raw_script.replace("${{ github.run_id }}", run_id)
-            .replace("/tmp/resume-extract", f"{root_dir}/tmp/resume-extract")
-            .replace("/tmp/resume", f"{root_dir}/tmp/resume")
-            .replace("/mnt/btrfs", f"{root_dir}/mnt/btrfs")
-            .replace('--tmpdir="/tmp"', f'--tmpdir="{root_dir}/tmp"')
+            .replace(f"{host_tmp}/resume-extract", str(resume_extract_dir))
+            .replace(f"{host_tmp}/resume", str(resume_dir))
+            .replace("/mnt/btrfs", str(root_dir / "mnt" / "btrfs"))
+            .replace(f'--tmpdir="{host_tmp}"', f'--tmpdir="{tmp_dir}"')
             .replace(
                 '"${SIGNING_PUBLIC_KEY_FILE}"',
                 f'"{self.pub_key}"',
