@@ -1075,7 +1075,7 @@ encrypt_resume_file() {
     fi
 
     local gpg_rc=0
-    gpg --batch --cipher-algo AES256 --compress-algo none \
+    gpg --batch --cipher-algo AES256 --compress-algo none --force-ocb \
         --homedir "${tmp_gnupg}" --no-symkey-cache "${out_args[@]}" \
         --passphrase-fd 3 --pinentry-mode loopback --symmetric --yes \
         "${in_args[@]}" 3<<< "${RESUME_ENCRYPTION_KEY}" || gpg_rc="${?}"
