@@ -48,7 +48,7 @@
 
 ## Invariants
 - All `bin/*.sh` scripts using `lib/common.sh` reject unknown options and unexpected positional arguments (`cli_parse`), validate package atoms via `validate_package_atoms`, and pass atoms safely via `printf -v ... '%q'` or positional args to `chroot_run`.
-- `build-gce.sh`, `build-oci.sh`, `build-ps4.sh`, and `install.sh` run `cli_parse`, `check_root`, and `check_required_commands` first, then re-exec under `unshare --mount --propagation private` with a unique `_${TARGET}_UNSHARED=1` guard and register mounts/cryptsetup/loops with `managed_*` so `managed_cleanup_all` tears down in Last-In, First-Out (`LIFO`) order.
+- `build-gce.sh`, `build-oci.sh`, `build-ps4.sh`, and `install.sh` run `cli_parse`, `check_root`, and `check_required_commands` first, then re-exec under `unshare --mount --propagation private` with a unique `_${TARGET}_UNSHARED=1` guard and register mounts/cryptsetup/loops with `managed_*` so `managed_cleanup_all` tears down in Last-In, First-Out (`LIFO`) order. The disk image builders (`build-gce.sh`, `build-oci.sh`, `build-ps4.sh`) call idempotent `start_binary_packages_mount "${PROFILE}"` right after `unshare` so S3 `vfs/refresh` warmup overlaps local disk and Btrfs preparation.
 - Signing keys (`SIGNING_KEY`, `SECUREBOOT_KEY`) and read-write S3 credentials (`S3_SECRET_ACCESS_KEY`) never enter built target images or live ISOs (`build-install.sh` writes only `S3_RO_SECRET_ACCESS_KEY`).
 - GCE, OCI, and PS4 images strip `/etc/machine-id`, `/var/lib/dbus/machine-id`, `/etc/hostname`, `/root/.ansible`, and `/etc/ssh/ssh_host_*` before packaging.
 - `sync-overlay.sh` deletes its temp directory on `EXIT` and guards direct branch pushes with `--force-with-lease`.

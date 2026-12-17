@@ -408,6 +408,143 @@ dec_stream="$(decrypt_resume_file "{stream_enc}")"
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
 
+    def test_encrypt_resume_file_uses_aead_ocb_and_decrypts_legacy_cfb(
+        self,
+    ) -> None:
+        key = "ocb-regression-key-12345"
+        plain_file = self.tmp / "plain.bin"
+        ocb_file = self.tmp / "ocb.gpg"
+        tampered_file = self.tmp / "tampered.gpg"
+        legacy_file = self.tmp / "legacy-cfb.gpg"
+        gnupg_dir = self.tmp / "inspect-gnupg"
+        gnupg_dir.mkdir(mode=0o700)
+        payload = b"aead-ocb-regression-payload\n" * 64
+        plain_file.write_bytes(payload)
+
+        env = os.environ.copy()
+        env["TMPDIR"] = str(self.tmp)
+        env["RESUME_ENCRYPTION_KEY"] = key
+
+        try:
+            enc = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'encrypt_resume_file - - < "{plain_file}" '
+                    f'> "{ocb_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+                text=True,
+            )
+            self.assertEqual(enc.returncode, 0, msg=enc.stderr)
+
+            inspect = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'gpg --batch --homedir "{gnupg_dir}" --list-packets '
+                    f"--no-symkey-cache --passphrase-fd 3 "
+                    f'--pinentry-mode loopback -- "{ocb_file}" '
+                    f'3<<< "${{RESUME_ENCRYPTION_KEY}}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+                text=True,
+            )
+            self.assertEqual(inspect.returncode, 0, msg=inspect.stderr)
+            self.assertIn("aead 2", inspect.stdout)
+            self.assertIn(
+                ":aead encrypted packet: cipher=9 aead=2 cb=16",
+                inspect.stdout,
+            )
+            self.assertNotIn("mdc_method: 2", inspect.stdout)
+
+            dec_stream = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'decrypt_resume_file - < "{ocb_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+            )
+            self.assertEqual(dec_stream.returncode, 0, msg=dec_stream.stderr)
+            self.assertEqual(dec_stream.stdout, payload)
+
+            wrong_env = env.copy()
+            wrong_env["RESUME_ENCRYPTION_KEY"] = "wrong-resume-key"
+            wrong = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'decrypt_resume_file "{ocb_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=wrong_env,
+            )
+            self.assertNotEqual(wrong.returncode, 0)
+
+            tampered = bytearray(ocb_file.read_bytes())
+            tampered[-1] ^= 0xFF
+            tampered_file.write_bytes(bytes(tampered))
+            bad_ct = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'decrypt_resume_file "{tampered_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+            )
+            self.assertNotEqual(bad_ct.returncode, 0)
+
+            legacy_enc = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f"gpg --batch --cipher-algo AES256 --compress-algo none "
+                    f'--homedir "{gnupg_dir}" --no-symkey-cache '
+                    f'--output "{legacy_file}" --passphrase-fd 3 '
+                    f"--pinentry-mode loopback --symmetric --yes "
+                    f'-- "{plain_file}" 3<<< "${{RESUME_ENCRYPTION_KEY}}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+                text=True,
+            )
+            self.assertEqual(legacy_enc.returncode, 0, msg=legacy_enc.stderr)
+
+            legacy_dec = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'decrypt_resume_file "{legacy_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+            )
+            self.assertEqual(legacy_dec.returncode, 0, msg=legacy_dec.stderr)
+            self.assertEqual(legacy_dec.stdout, payload)
+        finally:
+            subprocess.run(
+                ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
+                capture_output=True,
+                check=False,
+            )
+
 
 class TestResumableWorkflowStructure(unittest.TestCase):
     @staticmethod
@@ -550,6 +687,12 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         self.assertEqual(
             text.count("uses: ./.github/actions/setup-tools"), 1
         )
+        self.assertRegex(
+            text,
+            r"uses:\s*\./\.github/actions/setup-tools\s*\n"
+            r"\s*with:\s*\n"
+            r'\s*storageto:\s*"false"',
+        )
         self.assertNotIn("Reinstall Verified Tools", text)
         self.assertNotIn("/mnt/btrfs/usr/local", text)
         self.assertIn(
@@ -587,10 +730,18 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         self.assertIn(".img.tar.zst.gpg", text)
         self.assertNotIn(".img.zst", text)
         self.assertIn("RESUME_ENCRYPTION_KEY", text)
-        self.assertIn("decrypt_resume_file", text)
-        self.assertIn('sudo tar --directory="/" --extract', text)
+        self.assertIn("decrypt_resume_file -", text)
+        self.assertIn("s3_rclone cat", text)
+        self.assertIn("mkfifo --mode=0600", text)
+        self.assertIn(
+            'sudo tar --directory="/tmp/resume-extract" --extract', text
+        )
         self.assertIn("--sparse", text)
-        self.assertIn('--use-compress-program="zstd"', text)
+        self.assertIn('--use-compress-program="zstd --threads=0"', text)
+        self.assertIn("BINPKGS_HOST_DIR", text)
+        self.assertIn("--daemon", text)
+        self.assertIn('"_async=true"', text)
+        self.assertIn("trap cleanup_resume_restore EXIT", text)
         self.assertNotIn("zstd --decompress", text)
 
         profile_text = PROFILE_YML.read_text(encoding="utf-8")
@@ -667,6 +818,29 @@ class TestResumableWorkflowStructure(unittest.TestCase):
             "xz-utils",
         ):
             self.assertIn(required_pkg, keep_pkgs)
+
+    def test_composite_action_uses_heuristic_btrfs_compression(self) -> None:
+        text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        self.assertNotIn("compress-force=zstd:3", text)
+        self.assertNotIn("compress-force", text)
+        self.assertEqual(
+            text.count("--options=loop,noatime,compress=zstd:3"), 2
+        )
+
+        for step_name in (
+            "Initialize Runner Filesystem",
+            "Download & Mount Resume Filesystem",
+        ):
+            step_match = re.search(
+                rf"^    - name: {re.escape(step_name)}\n"
+                r"(.*?)(?=^    - (?:name|uses): |\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(step_match, f"Missing step: {step_name}")
+            step_body = step_match.group(1)
+            self.assertIn("--options=loop,noatime,compress=zstd:3", step_body)
+            self.assertNotIn("compress-force=zstd:3", step_body)
 
 
 class TestSparseImagePackaging(unittest.TestCase):
@@ -1200,6 +1374,781 @@ finish_stage_build() {{
         self.assertLess(cfg_idx, sb_idx, msg=events)
         self.assertLess(sb_idx, seed_idx, msg=events)
         self.assertEqual(events.count("configure_portage stage1"), 1)
+
+
+class TestStreamingResumeRestore(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="stream-restore-test-"))
+        self.gnupg = self.tmp / "gnupg"
+        self.gnupg.mkdir(mode=0o700)
+        self.other_gnupg = self.tmp / "other-gnupg"
+        self.other_gnupg.mkdir(mode=0o700)
+        self.pub_key = self.tmp / "signing.asc"
+        self.other_pub_key = self.tmp / "other.asc"
+        self._init_key(
+            self.gnupg, "Test Signer <signer@example.invalid>", self.pub_key
+        )
+        self._init_key(
+            self.other_gnupg,
+            "Other Signer <other@example.invalid>",
+            self.other_pub_key,
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _init_key(homedir: Path, uid: str, pub_out: Path) -> None:
+        subprocess.run(
+            [
+                "gpg",
+                "--batch",
+                "--homedir",
+                str(homedir),
+                "--passphrase",
+                "",
+                "--quick-generate-key",
+                uid,
+                "default",
+                "default",
+                "never",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        exported = subprocess.run(
+            [
+                "gpg",
+                "--batch",
+                "--homedir",
+                str(homedir),
+                "--armor",
+                "--export",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        pub_out.write_text(exported.stdout, encoding="utf-8")
+
+    @staticmethod
+    def _extract_download_step_script() -> str:
+        text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        marker = "    - name: Download & Mount Resume Filesystem\n"
+        run_marker = "    - name: Run ${{ fromJson(inputs.config).mode }}.sh\n"
+        step = text.split(marker, 1)[1].split(run_marker, 1)[0]
+        run_body = step.split("      run: |\n", 1)[1]
+        lines = [
+            line[8:] if line.startswith("        ") else line
+            for line in run_body.splitlines()
+        ]
+        return "\n".join(lines) + "\n"
+
+    def _create_signed_encrypted_archive(
+        self,
+        *,
+        out_dir: Path,
+        image_filename: str,
+        key: str = "test-resume-key",
+        payload: bytes = b"btrfs-image-payload-bytes",
+        sign_homedir: Path | None = None,
+    ) -> tuple[Path, Path]:
+        if sign_homedir is None:
+            sign_homedir = self.gnupg
+        raw_tar = self.tmp / "raw.tar"
+        img_src = self.tmp / "btrfs.img"
+        img_src.write_bytes(payload)
+        subprocess.run(
+            [
+                "tar",
+                "--create",
+                "--file",
+                str(raw_tar),
+                "-C",
+                str(self.tmp),
+                "btrfs.img",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        enc_path = out_dir / image_filename
+        sig_path = out_dir / f"{image_filename}.sig"
+        enc_script = f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+export RESUME_ENCRYPTION_KEY="{key}"
+encrypt_resume_file "{raw_tar}" "{enc_path}"
+"""
+        subprocess.run(
+            ["bash", "-c", enc_script],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            [
+                "gpg",
+                "--batch",
+                "--homedir",
+                str(sign_homedir),
+                "--detach-sign",
+                "--output",
+                str(sig_path),
+                "--yes",
+                str(enc_path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return enc_path, sig_path
+
+    def test_verify_file_and_decrypt_resume_file_stdin_modes(self) -> None:
+        payload = self.tmp / "payload.bin"
+        payload.write_text(
+            "stream-verify-and-decrypt-payload", encoding="utf-8"
+        )
+        enc_file = self.tmp / "payload.gpg"
+        sig_file = self.tmp / "payload.gpg.sig"
+
+        enc_script = f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+export RESUME_ENCRYPTION_KEY="stream-secret"
+encrypt_resume_file - - < "{payload}" > "{enc_file}"
+"""
+        res = subprocess.run(
+            ["bash", "-c", enc_script],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        subprocess.run(
+            [
+                "gpg",
+                "--batch",
+                "--homedir",
+                str(self.gnupg),
+                "--detach-sign",
+                "--output",
+                str(sig_file),
+                "--yes",
+                str(enc_file),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        # Valid stdin verify and decrypt succeed.
+        ok_script = f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+export RESUME_ENCRYPTION_KEY="stream-secret"
+verify_file "{sig_file}" - "{self.pub_key}" < "{enc_file}"
+out="$(decrypt_resume_file - < "{enc_file}")"
+[[ "${{out}}" == "stream-verify-and-decrypt-payload" ]]
+"""
+        ok_res = subprocess.run(
+            ["bash", "-c", ok_script],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(ok_res.returncode, 0, msg=ok_res.stderr)
+
+        # Tampered stdin fails verify_file.
+        tampered = self.tmp / "tampered.gpg"
+        data = bytearray(enc_file.read_bytes())
+        data[-1] ^= 0xFF
+        tampered.write_bytes(bytes(data))
+        bad_verify = subprocess.run(
+            [
+                "bash",
+                "-euo",
+                "pipefail",
+                "-c",
+                f'source "{REPO_ROOT}/lib/common.sh"\n'
+                f'verify_file "{sig_file}" - "{self.pub_key}" < "{tampered}"',
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertNotEqual(bad_verify.returncode, 0)
+
+        # Wrong public key fails fingerprint pinning in verify_file stdin mode.
+        wrong_key = subprocess.run(
+            [
+                "bash",
+                "-euo",
+                "pipefail",
+                "-c",
+                f'source "{REPO_ROOT}/lib/common.sh"\n'
+                f'verify_file "{sig_file}" - "{self.other_pub_key}"'
+                f' < "{enc_file}"',
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertNotEqual(wrong_key.returncode, 0)
+
+        # Wrong passphrase fails decrypt_resume_file stdin mode.
+        wrong_pass = subprocess.run(
+            [
+                "bash",
+                "-euo",
+                "pipefail",
+                "-c",
+                f'source "{REPO_ROOT}/lib/common.sh"\n'
+                'RESUME_ENCRYPTION_KEY="wrong" decrypt_resume_file -'
+                f' < "{enc_file}"',
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertNotEqual(wrong_pass.returncode, 0)
+
+    def _run_action_download_step(
+        self,
+        *,
+        mode: str = "build",
+        resume_stage: str = "stage3",
+        profile: str = "automatic-journey:amd64/x86-64-v3/gnome",
+        run_id: str = "55555",
+        tamper_stream: bool = False,
+        sign_with_other_key: bool = False,
+        fail_stage: str = "",
+        stream_sleep: float = 0.0,
+        verify_sleep: float = 0.0,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, Path]]:
+        case_dir = Path(tempfile.mkdtemp(dir=self.tmp, prefix="case-"))
+        s3_dir = case_dir / "s3"
+        s3_dir.mkdir()
+        root_dir = case_dir / "root"
+        tmp_dir = root_dir / "tmp"
+        tmp_dir.mkdir(parents=True)
+        resume_dir = tmp_dir / "resume"
+        resume_extract_dir = tmp_dir / "resume-extract"
+        workspace = case_dir / "workspace"
+        workspace.mkdir()
+        github_env = case_dir / "github_env"
+        github_env.write_text("", encoding="utf-8")
+        events_log = case_dir / "events.log"
+        resume_dir_listing = case_dir / "resume_listing.log"
+        bin_dir = case_dir / "bin"
+        bin_dir.mkdir()
+
+        repo_profile = profile.split(":", 1)[1]
+        stage_prefix = f"{resume_stage}-{repo_profile.replace('/', '-')}"
+        image_filename = f"{stage_prefix}-resume-{run_id}.img.tar.zst.gpg"
+        if verify_sleep > 0:
+            # Write raw uncompressed tar directly into s3_dir so the
+            # pass-through decrypt_resume_file stub feeds tar cleanly.
+            raw_tar = case_dir / "raw.tar"
+            img_src = case_dir / "btrfs.img"
+            img_src.write_bytes(b"btrfs-image-payload-bytes")
+            subprocess.run(
+                [
+                    "tar",
+                    "--create",
+                    "--file",
+                    str(raw_tar),
+                    "-C",
+                    str(case_dir),
+                    "btrfs.img",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            shutil.copy2(raw_tar, s3_dir / image_filename)
+            (s3_dir / f"{image_filename}.sig").write_text(
+                "mock-sig", encoding="utf-8"
+            )
+            enc_path = s3_dir / image_filename
+        else:
+            enc_path, _ = self._create_signed_encrypted_archive(
+                out_dir=s3_dir,
+                image_filename=image_filename,
+                sign_homedir=(
+                    self.other_gnupg if sign_with_other_key else self.gnupg
+                ),
+            )
+        if tamper_stream:
+            buf = bytearray(enc_path.read_bytes())
+            buf[0] ^= 0xFF
+            enc_path.write_bytes(bytes(buf))
+
+        # Provide a zstd shim that passes through uncompressed test tar data.
+        zstd_shim = bin_dir / "zstd"
+        zstd_shim.write_text("#!/usr/bin/env bash\ncat\n", encoding="utf-8")
+        zstd_shim.chmod(0o755)
+
+        # Provide a sudo shim that strips sudo flags and executes commands.
+        sudo_shim = bin_dir / "sudo"
+        sudo_shim.write_text(
+            """#!/usr/bin/env bash
+while [[ "${1:-}" == -* ]]; do
+  shift
+done
+exec "$@"
+""",
+            encoding="utf-8",
+        )
+        sudo_shim.chmod(0o755)
+
+        # Provide an rclone shim for mount --daemon, rc vfs/refresh, copy, cat.
+        rclone_shim = bin_dir / "rclone"
+        rclone_shim.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+args=("$@")
+subcmd=""
+for a in "${{args[@]}}"; do
+  case "$a" in
+    mount|rc|copy|cat) subcmd="$a"; break ;;
+  esac
+done
+case "$subcmd" in
+  mount)
+    printf 'rclone_mount %s\\n' "$*" >> "{events_log}"
+    if [[ "{fail_stage}" == "rclone_mount" ]]; then
+      exit 1
+    fi
+    target="${{args[${{#args[@]}}-1]}}"
+    mkdir --parents "${{target}}"
+    : > "${{target}}/.mounted"
+    exit 0
+    ;;
+  rc)
+    printf 'rclone_rc %s\\n' "$*" >> "{events_log}"
+    if [[ "{fail_stage}" == "rclone_rc" ]]; then
+      exit 1
+    fi
+    printf '{{"jobid": 7}}\\n'
+    exit 0
+    ;;
+  copy)
+    printf 'rclone_copy %s\\n' "$*" >> "{events_log}"
+    files_list=""
+    prev=""
+    for a in "${{args[@]}}"; do
+      if [[ "$prev" == "--files-from-raw" ]]; then
+        files_list="$a"
+        break
+      fi
+      prev="$a"
+    done
+    dst="${{args[${{#args[@]}}-1]}}"
+    while IFS= read -r fname; do
+      cp "{s3_dir}/${{fname}}" "${{dst}}/${{fname}}"
+    done < "${{files_list}}"
+    exit 0
+    ;;
+  cat)
+    printf 'rclone_cat_start %s\\n' "$*" >> "{events_log}"
+    ls -A "{resume_dir}" >> "{resume_dir_listing}" 2>/dev/null || true
+    if [[ "{fail_stage}" == "s3_rclone_cat" ]]; then
+      exit 1
+    fi
+    if [[ "{stream_sleep}" != "0.0" ]]; then
+      sleep {stream_sleep}
+    fi
+    obj="${{args[${{#args[@]}}-1]##*/}}"
+    cat "{s3_dir}/${{obj}}"
+    printf 'rclone_cat_end\\n' >> "{events_log}"
+    exit 0
+    ;;
+esac
+exit 1
+""",
+            encoding="utf-8",
+        )
+        rclone_shim.chmod(0o755)
+
+        if fail_stage == "tar":
+            tar_shim = bin_dir / "tar"
+            tar_shim.write_text(
+                "#!/usr/bin/env bash\nexit 1\n", encoding="utf-8"
+            )
+            tar_shim.chmod(0o755)
+
+        for cmd_name in ("mount", "umount", "chown", "git"):
+            shim = bin_dir / cmd_name
+            if cmd_name == "mount":
+                body = f"""#!/usr/bin/env bash
+printf 'mount %s\\n' "$*" >> "{events_log}"
+if [[ "{fail_stage}" == "mount" ]]; then
+  exit 1
+fi
+exit 0
+"""
+            elif cmd_name == "umount":
+                body = f"""#!/usr/bin/env bash
+printf 'umount %s\\n' "$*" >> "{events_log}"
+exit 0
+"""
+            else:
+                body = f"""#!/usr/bin/env bash
+printf '{cmd_name} %s\\n' "$*" >> "{events_log}"
+exit 0
+"""
+            shim.write_text(body, encoding="utf-8")
+            shim.chmod(0o755)
+
+        raw_script = self._extract_download_step_script()
+        # Rewrite host paths (/tmp/resume, /tmp/resume-extract, /btrfs.img,
+        # /mnt/btrfs, --tmpdir="/tmp") into the isolated case root_dir.
+        host_tmp = f"{os.sep}tmp"
+        rewritten = (
+            raw_script.replace("${{ github.run_id }}", run_id)
+            .replace(f"{host_tmp}/resume-extract", str(resume_extract_dir))
+            .replace(f"{host_tmp}/resume", str(resume_dir))
+            .replace("/mnt/btrfs", str(root_dir / "mnt" / "btrfs"))
+            .replace(f'--tmpdir="{host_tmp}"', f'--tmpdir="{tmp_dir}"')
+            .replace(
+                '"${SIGNING_PUBLIC_KEY_FILE}"',
+                f'"{self.pub_key}"',
+            )
+        )
+        rewritten = re.sub(
+            r"(?<=[\s\"'])/btrfs\.img\b", f"{root_dir}/btrfs.img", rewritten
+        )
+
+        extra_overrides = ""
+        if verify_sleep > 0:
+            extra_overrides += f"""
+verify_file() {{
+    printf 'verify_start\\n' >> "{events_log}"
+    sleep {verify_sleep}
+    cat > /dev/null
+    printf 'verify_end\\n' >> "{events_log}"
+    return 0
+}}
+decrypt_resume_file() {{
+    cat
+}}
+"""
+        if fail_stage == "decrypt":
+            extra_overrides += "decrypt_resume_file() { return 1; }\n"
+        elif fail_stage == "tee":
+            extra_overrides += "tee() { return 1; }\n"
+
+        if extra_overrides:
+            rewritten = rewritten.replace(
+                "source lib/common.sh\n",
+                f"source lib/common.sh\n{extra_overrides}\n",
+                1,
+            )
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        env["S3_SECRET_ACCESS_KEY"] = "test-s3-secret"
+        env["RESUME_ENCRYPTION_KEY"] = "test-resume-key"
+        env["MODE"] = mode
+        env["TARGET_PROFILE"] = profile
+        env["RESUME_STAGE"] = resume_stage
+        env["SUDO_PRESERVE_ENV"] = "S3_SECRET_ACCESS_KEY,RESUME_ENCRYPTION_KEY"
+        env["GITHUB_WORKSPACE"] = str(workspace)
+        env["GITHUB_ENV"] = str(github_env)
+
+        proc = subprocess.run(
+            ["bash", "-e", "-c", rewritten],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        paths = {
+            "case_dir": case_dir,
+            "root_dir": root_dir,
+            "github_env": github_env,
+            "events_log": events_log,
+            "resume_listing": resume_dir_listing,
+        }
+        return proc, paths
+
+    def test_streaming_restore_prewarms_fuse_for_binpkg_modes(self) -> None:
+        for mode, stage in (
+            ("build", "stage3"),
+            ("update", "stage3"),
+            ("bootstrap", "stage3"),
+            ("bootstrap", "stage3-init"),
+        ):
+            with self.subTest(mode=mode, stage=stage):
+                proc, paths = self._run_action_download_step(
+                    mode=mode, resume_stage=stage
+                )
+                self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+                events = paths["events_log"].read_text(encoding="utf-8")
+                self.assertIn("rclone_mount ", events)
+                self.assertIn("--daemon", events)
+                self.assertIn("--rc-job-expire-duration 1h", events)
+                self.assertIn("rclone_rc ", events)
+                self.assertIn("vfs/refresh recursive=true _async=true", events)
+                self.assertIn("rclone_cat_start ", events)
+                # Ensure rclone_mount and vfs/refresh started before streaming.
+                self.assertLess(
+                    events.index("rclone_mount "),
+                    events.index("rclone_cat_start "),
+                )
+                self.assertLess(
+                    events.index("rclone_rc "),
+                    events.index("rclone_cat_start "),
+                )
+                # /tmp/resume must never contain the encrypted archive.
+                listing = paths["resume_listing"].read_text(encoding="utf-8")
+                self.assertNotRegex(listing, r"\.img\.tar\.zst\.gpg$")
+                # btrfs.img moved to root and staging dirs removed.
+                self.assertTrue((paths["root_dir"] / "btrfs.img").is_file())
+                self.assertFalse(
+                    (paths["root_dir"] / "tmp" / "resume").exists()
+                )
+                self.assertFalse(
+                    (paths["root_dir"] / "tmp" / "resume-extract").exists()
+                )
+                # BINPKGS_HOST_DIR exported to GITHUB_ENV with saved job ID.
+                gh_env = paths["github_env"].read_text(encoding="utf-8").strip()
+                self.assertTrue(
+                    gh_env.startswith("BINPKGS_HOST_DIR="), msg=gh_env
+                )
+                binpkg_dir = Path(gh_env.split("=", 1)[1])
+                self.assertTrue(binpkg_dir.is_dir())
+                self.assertEqual(
+                    (binpkg_dir / "vfs-refresh.jobid")
+                    .read_text(encoding="utf-8")
+                    .strip(),
+                    "7",
+                )
+
+    def test_early_bootstrap_phases_skip_fuse_prewarm(self) -> None:
+        for stage in ("seed-update", "seed-ready", "stage1"):
+            with self.subTest(stage=stage):
+                proc, paths = self._run_action_download_step(
+                    mode="bootstrap", resume_stage=stage
+                )
+                self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+                events = paths["events_log"].read_text(encoding="utf-8")
+                self.assertNotIn("rclone_mount ", events)
+                self.assertNotIn("rclone_rc ", events)
+                self.assertIn("rclone_cat_start ", events)
+                self.assertTrue((paths["root_dir"] / "btrfs.img").is_file())
+                self.assertEqual(
+                    paths["github_env"].read_text(encoding="utf-8").strip(), ""
+                )
+
+    def test_tampered_or_failed_stream_fails_closed_and_cleans_prewarm(
+        self,
+    ) -> None:
+        cases = (
+            ("tampered_archive", {"tamper_stream": True}),
+            ("wrong_signing_key", {"sign_with_other_key": True}),
+            ("s3_cat_error", {"fail_stage": "s3_rclone_cat"}),
+            ("tee_error", {"fail_stage": "tee"}),
+            ("decrypt_error", {"fail_stage": "decrypt"}),
+            ("tar_error", {"fail_stage": "tar"}),
+            ("mount_error", {"fail_stage": "mount"}),
+        )
+        for label, kwargs in cases:
+            with self.subTest(case=label):
+                proc, paths = self._run_action_download_step(
+                    mode="build", resume_stage="stage3", **kwargs
+                )
+                self.assertNotEqual(proc.returncode, 0, msg=proc.stdout)
+                self.assertFalse(
+                    (paths["root_dir"] / "tmp" / "resume").exists()
+                )
+                self.assertFalse(
+                    (paths["root_dir"] / "tmp" / "resume-extract").exists()
+                )
+                if label != "mount_error":
+                    self.assertFalse(
+                        (paths["root_dir"] / "btrfs.img").exists()
+                    )
+                events = paths["events_log"].read_text(encoding="utf-8")
+                self.assertIn("umount ", events)
+                self.assertEqual(
+                    list((paths["root_dir"] / "tmp").glob("fluffy-binpkgs.*")),
+                    [],
+                )
+                self.assertEqual(
+                    paths["github_env"].read_text(encoding="utf-8").strip(), ""
+                )
+
+    def test_verify_and_stream_overlap_concurrently(self) -> None:
+        phase_sleep = 0.60
+        start = time.monotonic()
+        proc, paths = self._run_action_download_step(
+            mode="build",
+            resume_stage="stage3",
+            stream_sleep=phase_sleep,
+            verify_sleep=phase_sleep,
+        )
+        elapsed = time.monotonic() - start
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        events = paths["events_log"].read_text(encoding="utf-8").splitlines()
+        self.assertIn("verify_start", events)
+        self.assertIn("rclone_cat_end", events)
+        self.assertLess(
+            events.index("verify_start"),
+            events.index("rclone_cat_end"),
+            msg=f"verify_file did not start concurrently with stream: {events}",
+        )
+        # Verify and stream both sleep 0.60s; sequential would take >= 1.20s.
+        self.assertLess(
+            elapsed,
+            phase_sleep * 1.9,
+            msg=f"Expected overlapped verify+stream, got {elapsed:.2f}s",
+        )
+
+
+class TestScopedCriuRequirement(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="scoped-criu-req-"))
+        self.work_dir = self.tmp / "work"
+        (self.work_dir / "bin").mkdir(parents=True)
+        (self.work_dir / "lib").mkdir(parents=True)
+        shutil.copy2(
+            REPO_ROOT / "lib" / "common.sh",
+            self.work_dir / "lib" / "common.sh",
+        )
+        shutil.copy2(
+            REPO_ROOT / "bin" / "bootstrap.sh",
+            self.work_dir / "bin" / "bootstrap.sh",
+        )
+        for name in ("config", "keys", "portage"):
+            os.symlink(REPO_ROOT / name, self.work_dir / name)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run_init_stage_build_cmds(
+        self,
+        *,
+        timeout: str = "",
+        resume: str = "0",
+        env_extra: dict[str, str] | None = None,
+    ) -> list[str]:
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT / "lib" / "common.sh"}"
+source "{REPO_ROOT / "lib" / "build.sh"}"
+check_root() {{ :; }}
+init_timeout_deadline() {{ :; }}
+init_build_parallelism() {{ :; }}
+prepare_stage_environment() {{ :; }}
+check_required_commands() {{
+    printf '%s\\n' "${{required_commands[@]}}"
+}}
+init_stage_build 0 "{timeout}" "" "gentoo:default/linux/amd64/23.0" \
+    "{resume}" ""
+"""
+        env = os.environ.copy()
+        env.pop("CHROOT_TIMEOUT", None)
+        env.pop("CRIU_DIR", None)
+        if env_extra:
+            env.update(env_extra)
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        return [line for line in res.stdout.splitlines() if line]
+
+    def _run_bootstrap_cmds(
+        self,
+        extra_args: list[str] | None = None,
+        env_extra: dict[str, str] | None = None,
+    ) -> list[str]:
+        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        stubs = """
+check_root() { :; }
+check_required_commands() {
+    printf '%s\\n' "${required_commands[@]}"
+    exit 0
+}
+"""
+        (self.work_dir / "lib" / "build.sh").write_text(
+            build_sh + "\n" + stubs, encoding="utf-8"
+        )
+        cmd = [
+            "bash",
+            str(self.work_dir / "bin" / "bootstrap.sh"),
+            "--profile",
+            "automatic-journey:amd64/server",
+        ]
+        if extra_args:
+            cmd.extend(extra_args)
+        env = os.environ.copy()
+        env.pop("CHROOT_TIMEOUT", None)
+        env.pop("CRIU_DIR", None)
+        if env_extra:
+            env.update(env_extra)
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        return [line for line in res.stdout.splitlines() if line]
+
+    def test_init_stage_build_requires_criu_only_when_enabled(self) -> None:
+        base_cmds = self._run_init_stage_build_cmds()
+        self.assertNotIn("criu", base_cmds)
+        self.assertNotIn("storageto", base_cmds)
+
+        self.assertIn(
+            "criu", self._run_init_stage_build_cmds(timeout="30m")
+        )
+        self.assertIn(
+            "criu", self._run_init_stage_build_cmds(resume="1")
+        )
+        self.assertIn(
+            "criu",
+            self._run_init_stage_build_cmds(
+                env_extra={"CHROOT_TIMEOUT": "10m"}
+            ),
+        )
+        self.assertIn(
+            "criu",
+            self._run_init_stage_build_cmds(
+                env_extra={"CRIU_DIR": str(self.tmp / "criu")}
+            ),
+        )
+
+    def test_bootstrap_requires_criu_only_when_enabled(self) -> None:
+        base_cmds = self._run_bootstrap_cmds()
+        self.assertNotIn("criu", base_cmds)
+        self.assertNotIn("storageto", base_cmds)
+
+        self.assertIn(
+            "criu", self._run_bootstrap_cmds(extra_args=["--timeout", "30m"])
+        )
+        self.assertIn(
+            "criu", self._run_bootstrap_cmds(extra_args=["--resume"])
+        )
+        self.assertIn(
+            "criu",
+            self._run_bootstrap_cmds(env_extra={"CHROOT_TIMEOUT": "10m"}),
+        )
+        self.assertIn(
+            "criu",
+            self._run_bootstrap_cmds(
+                env_extra={"CRIU_DIR": str(self.tmp / "criu")}
+            ),
+        )
 
 
 if __name__ == "__main__":

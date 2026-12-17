@@ -678,6 +678,106 @@ STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
         self.assertIn(".stage.criu/dump.log", listed.stdout)
         self.assertNotIn("restore.log", listed.stdout)
 
+    def test_upload_failure_logs_uses_zstd_level_3_and_allows_override(
+        self,
+    ) -> None:
+        var_log = self.fake_stage / "var" / "log"
+        var_log.mkdir(parents=True)
+        (var_log / "emerge.log").write_text(
+            "emerge failure compression test\n", encoding="utf-8"
+        )
+
+        real_zstd = shutil.which("zstd") or ""
+        for label, extra_env, expected_args in (
+            ("default", {}, "--threads=0 -3"),
+            (
+                "override",
+                {"TAR_COMPRESS_PROGRAM": "zstd --threads=0 -6"},
+                "--threads=0 -6",
+            ),
+        ):
+            with self.subTest(case=label):
+                zstd_log = self.tmp / f"zstd-{label}.log"
+                captured = self.tmp / f"failure-{label}.tar.zst"
+                self._write_stub(
+                    "zstd",
+                    f"""
+printf '%s\\n' "$*" >> "{zstd_log}"
+if [[ -n "{real_zstd}" ]]; then
+    exec "{real_zstd}" "$@"
+fi
+for arg in "$@"; do
+    if [[ "${{arg}}" == "-d" || "${{arg}}" == "--decompress" ]]; then
+        exec gzip -dc
+    fi
+done
+exec gzip -c
+""",
+                )
+                self._write_stub(
+                    "rclone",
+                    f"""
+for arg in "$@"; do
+    if [[ "${{arg}}" == *.tar.zst && -f "${{arg}}" ]]; then
+        cp "${{arg}}" "{captured}"
+    fi
+done
+""",
+                )
+                unset_line = (
+                    "unset TAR_COMPRESS_PROGRAM" if not extra_env else ""
+                )
+                script = f"""
+set -euo pipefail
+{unset_line}
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
+"""
+                run_env = {"S3_SECRET_ACCESS_KEY": "INERT_S3_TEST_KEY"}
+                run_env.update(extra_env)
+                res = subprocess.run(
+                    ["bash", "-c", script],
+                    capture_output=True,
+                    check=False,
+                    env=self._base_env(run_env),
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                self.assertTrue(captured.is_file())
+                zstd_calls = zstd_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(zstd_calls, [expected_args])
+                self.assertNotIn("--long=31", zstd_calls[0])
+                self.assertNotIn("-9", zstd_calls[0])
+
+                extract_dir = self.tmp / f"extract-{label}"
+                extract_dir.mkdir()
+                extract_script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+
+tar_extract "{captured}" "{extract_dir}"
+"""
+                extract_res = subprocess.run(
+                    ["bash", "-c", extract_script],
+                    capture_output=True,
+                    check=False,
+                    env=self._base_env(),
+                    text=True,
+                )
+                self.assertEqual(
+                    extract_res.returncode, 0, msg=extract_res.stderr
+                )
+                extracted = list(extract_dir.rglob("emerge.log"))
+                self.assertEqual(len(extracted), 1)
+                self.assertEqual(
+                    extracted[0].read_text(encoding="utf-8"),
+                    "emerge failure compression test\n",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

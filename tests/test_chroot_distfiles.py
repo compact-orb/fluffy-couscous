@@ -302,12 +302,16 @@ source "{work}/lib/build.sh"
 _PROC_MOUNTS_FILE="{proc_mounts}"
 s3_rclone() {{ :; }}
 rclone() {{ :; }}
-managed_unmount_all() {{ :; }}
+managed_unmount_all() {{
+    declare -n _arr="${{1}}"
+    _arr=()
+}}
 cleanup_binary_packages_dir() {{ :; }}
 umount() {{ :; }}
 chattr() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chattr_log}"; }}
 start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
 wait "${{_binpkg_refresh_pid}}" || true
+unmount_binary_packages
 : > "{upperdir}/Packages"
 start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
 wait "${{_binpkg_refresh_pid}}" || true

@@ -113,7 +113,7 @@ runs:
 
         sudo mkdir --parents /mnt/btrfs
         sudo mount \
-          --options=loop,noatime,compress-force=zstd:3 \
+          --options=loop,noatime,compress=zstd:3 \
           /btrfs.img /mnt/btrfs
 
         sudo mkdir --parents /mnt/btrfs/workspace "${GITHUB_WORKSPACE}"
@@ -127,6 +127,8 @@ runs:
         persist-credentials: false
 
     - uses: ./.github/actions/setup-tools
+      with:
+        storageto: "false"
 
     - name: Download & Mount Resume Filesystem
       if: ${{ inputs.attempt != '1' }}
@@ -134,6 +136,7 @@ runs:
       env:
         S3_SECRET_ACCESS_KEY: ${{ inputs.s3_secret_access_key }}
         RESUME_ENCRYPTION_KEY: ${{ inputs.resume_encryption_key }}
+        MODE: ${{ fromJson(inputs.config).mode }}
         TARGET_PROFILE: ${{ inputs.profile }}
         RESUME_STAGE: ${{ inputs.resume_stage }}
         SUDO_PRESERVE_ENV: "S3_SECRET_ACCESS_KEY,RESUME_ENCRYPTION_KEY"
@@ -145,27 +148,145 @@ runs:
 
         source lib/common.sh
 
-        repo_profile="${TARGET_PROFILE#*:}"
+        restore_complete=0
+        prewarm_binpkgs_dir=""
+        cleanup_resume_restore() {
+          local rc="${?}"
+          sudo rm --force --recursive /tmp/resume /tmp/resume-extract \
+            2>/dev/null || true
+          if (( rc != 0 || restore_complete == 0 )); then
+            if [[ -n "${prewarm_binpkgs_dir}" ]]; then
+              sudo umount "${prewarm_binpkgs_dir}/lower" 2>/dev/null || true
+              sudo rm --force --recursive "${prewarm_binpkgs_dir}" \
+                2>/dev/null || true
+            fi
+          fi
+          cleanup_ephemeral_gnupghome 2>/dev/null || true
+          exit "${rc}"
+        }
+        trap cleanup_resume_restore EXIT
+
+        parsed_profile="$(parse_profile "${TARGET_PROFILE}")"
+        IFS=" " read -r _ repo_profile <<< "${parsed_profile}"
+        validate_relative_path "${repo_profile}" "profile path"
+
+        prewarm_binpkgs=0
+        case "${MODE}" in
+          build|update)
+            prewarm_binpkgs=1
+            ;;
+          bootstrap)
+            if [[ "${RESUME_STAGE}" == "stage3" \
+              || "${RESUME_STAGE}" == "stage3-init" ]]; then
+              prewarm_binpkgs=1
+            fi
+            ;;
+        esac
+
+        if (( prewarm_binpkgs == 1 )); then
+          prewarm_binpkgs_dir="$(sudo mktemp --directory --tmpdir="/tmp" \
+            "fluffy-binpkgs.XXXXXX")"
+          prewarm_lower="${prewarm_binpkgs_dir}/lower"
+          prewarm_rc_sock="${prewarm_binpkgs_dir}/rc.sock"
+          prewarm_log="${prewarm_binpkgs_dir}/rclone-mount.log"
+          prewarm_job_file="${prewarm_binpkgs_dir}/vfs-refresh.jobid"
+          sudo mkdir --parents "${prewarm_lower}"
+
+          log_info "Pre-warming binary packages mount at ${prewarm_lower}"
+          if ! sudo --preserve-env=S3_SECRET_ACCESS_KEY \
+            bash -euo pipefail -c '
+              source lib/common.sh
+              s3_rclone mount --attr-timeout "24h" --buffer-size "64M" \
+                --daemon --daemon-timeout "30s" --dir-cache-time "24h" \
+                --log-file "${3}" --poll-interval "0" --rc \
+                --rc-addr "unix://${2}" --rc-job-expire-duration "1h" \
+                --rc-no-auth --read-only --vfs-cache-max-age "24h" \
+                --vfs-cache-mode "full" --vfs-read-ahead "128M" \
+                ":s3:${S3_BUCKET_NAME}/binpkgs/${1}" "${4}"
+            ' _ "${repo_profile}" "${prewarm_rc_sock}" "${prewarm_log}" \
+              "${prewarm_lower}"; then
+            if sudo test -s "${prewarm_log}"; then
+              log_warn "rclone mount output:"
+              sudo tail --lines=50 "${prewarm_log}" >&2 || true
+            fi
+            exit 1
+          fi
+
+          refresh_json="$(sudo rclone rc --unix-socket "${prewarm_rc_sock}" \
+            "vfs/refresh" "recursive=true" "_async=true")"
+          refresh_job_id="$(python3 -c \
+            'import json, sys; print(json.load(sys.stdin)["jobid"])' \
+            <<< "${refresh_json}")"
+          validate_non_negative_integer "${refresh_job_id}" \
+            "rclone rc job ID"
+          printf '%s\n' "${refresh_job_id}" \
+            | sudo tee "${prewarm_job_file}" >/dev/null
+        fi
+
         stage_prefix="${RESUME_STAGE}-${repo_profile//\//-}"
         image_filename="${stage_prefix}-resume-${{ github.run_id }}.img.tar.zst.gpg"
         sig_filename="${image_filename}.sig"
 
-        mkdir --parents /tmp/resume
-        s3_rclone_copy_files ":s3:${S3_BUCKET_NAME}/resumes" /tmp/resume \
-          "${image_filename}" "${sig_filename}"
-
-        verify_file "/tmp/resume/${sig_filename}" \
-          "/tmp/resume/${image_filename}" \
-          "${SIGNING_PUBLIC_KEY_FILE}"
-
-        decrypt_resume_file "/tmp/resume/${image_filename}" | \
-          sudo tar --directory="/" --extract --file="-" --sparse \
-            --use-compress-program="zstd"
         rm --force --recursive /tmp/resume
+        sudo rm --force --recursive /tmp/resume-extract
+        mkdir --mode=0700 --parents /tmp/resume
+        sudo mkdir --mode=0700 --parents /tmp/resume-extract
+
+        s3_rclone_copy_files ":s3:${S3_BUCKET_NAME}/resumes" /tmp/resume \
+          "${sig_filename}"
+
+        verify_fifo="/tmp/resume/verify.fifo"
+        mkfifo --mode=0600 "${verify_fifo}"
+
+        verify_file "/tmp/resume/${sig_filename}" - \
+          "${SIGNING_PUBLIC_KEY_FILE}" < "${verify_fifo}" &
+        verify_pid="${!}"
+
+        pipe_status=()
+        if s3_rclone cat ":s3:${S3_BUCKET_NAME}/resumes/${image_filename}" \
+          | tee "${verify_fifo}" \
+          | decrypt_resume_file - \
+          | sudo tar --directory="/tmp/resume-extract" --extract --file="-" \
+              --sparse --use-compress-program="zstd --threads=0"; then
+          pipe_status=("${PIPESTATUS[@]}")
+        else
+          pipe_status=("${PIPESTATUS[@]}")
+        fi
+
+        pipeline_failed=0
+        for rc in "${pipe_status[@]}"; do
+          if (( rc != 0 )); then
+            pipeline_failed=1
+            break
+          fi
+        done
+
+        # Unblock background verify_file if tee failed before opening the FIFO.
+        if (( pipeline_failed != 0 )); then
+          kill "${verify_pid}" 2>/dev/null || true
+        fi
+
+        verify_rc=0
+        wait "${verify_pid}" || verify_rc="${?}"
+
+        if (( pipeline_failed != 0 || verify_rc != 0 )); then
+          log_error "Resume snapshot verification or extraction failed"
+          exit 1
+        fi
+
+        if ! sudo test -f /tmp/resume-extract/btrfs.img \
+          || sudo test -L /tmp/resume-extract/btrfs.img; then
+          log_error "Extracted resume archive did not produce regular btrfs.img"
+          exit 1
+        fi
+
+        sudo mv --force /tmp/resume-extract/btrfs.img /btrfs.img
+        rm --force --recursive /tmp/resume
+        sudo rm --force --recursive /tmp/resume-extract
 
         sudo mkdir --parents /mnt/btrfs
         sudo mount \
-          --options=loop,noatime,compress-force=zstd:3 \
+          --options=loop,noatime,compress=zstd:3 \
           /btrfs.img /mnt/btrfs
 
         sudo mkdir --parents /mnt/btrfs/workspace "${GITHUB_WORKSPACE}"
@@ -174,6 +295,12 @@ runs:
 
         git config --add --global safe.directory "${GITHUB_WORKSPACE}"
         sudo git config --add --global safe.directory "${GITHUB_WORKSPACE}"
+
+        if (( prewarm_binpkgs == 1 )); then
+          printf "BINPKGS_HOST_DIR=%s\n" "${prewarm_binpkgs_dir}" \
+            >> "${GITHUB_ENV}"
+        fi
+        restore_complete=1
 
     - name: Run ${{ fromJson(inputs.config).mode }}.sh
       id: run
@@ -203,7 +330,8 @@ runs:
         RESUME_STAGE_FILE: ${{ runner.temp }}/resume-stage
         SUDO_PRESERVE_ENV: "\
           SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,STORAGETO_KEY,\
-          RESUME_ENCRYPTION_KEY,CRIU_CPU_CLAMP,RESUME_STAGE_FILE"
+          RESUME_ENCRYPTION_KEY,CRIU_CPU_CLAMP,RESUME_STAGE_FILE,\
+          BINPKGS_HOST_DIR"
       run: |
         # Workaround for stripping carriage return characters from GitHub
         # Actions environment variables set via the web interface.
