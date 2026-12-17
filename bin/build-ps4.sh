@@ -40,6 +40,8 @@ if [[ "${_PS4_UNSHARED:-0}" != "1" ]]; then
         env _PS4_UNSHARED=1 "$0" "${@}"
 fi
 
+start_binary_packages_mount "${PROFILE}"
+
 readonly DISK_SIZE_GIB=10
 readonly PS4_DIR="${BUILD_DIR}/ps4"
 readonly RAW_DIR="${PS4_DIR}/raw"
