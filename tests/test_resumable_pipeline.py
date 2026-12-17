@@ -765,7 +765,7 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertNotIn("RESUME_ENCRYPTION_KEY", build_install_text)
 
-    def test_composite_action_start_time_and_storage_inputs(
+    def test_composite_action_preserves_host_packages_and_start_time(
         self,
     ) -> None:
         text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
@@ -779,14 +779,18 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         )
         self.assertIsNotNone(first_step)
 
-        storage_match = re.search(
+        keep_match = re.search(
             r"uses:\s*compact-orb/maximize-runner-storage@v4\n"
             r"      with:\n"
-            r"        create-filesystem:\s*'false'\n\n",
+            r"        create-filesystem:\s*'false'\n"
+            r"        keep-packages:\s*\|\n"
+            r"((?:          [a-z0-9.+-]+\n)+)",
             text,
         )
-        self.assertIsNotNone(storage_match)
-        self.assertNotIn("keep-packages", text)
+        self.assertIsNotNone(keep_match)
+        keep_pkgs = [
+            line.strip() for line in keep_match.group(1).splitlines()
+        ]
 
         install_match = re.search(
             r"name:\s*Install Host Dependencies\n"
@@ -802,6 +806,7 @@ class TestResumableWorkflowStructure(unittest.TestCase):
             line.strip() for line in install_match.group(1).splitlines()
         ]
 
+        self.assertEqual(keep_pkgs, install_pkgs)
         for required_pkg in (
             "btrfs-progs",
             "curl",
@@ -812,7 +817,7 @@ class TestResumableWorkflowStructure(unittest.TestCase):
             "unzip",
             "xz-utils",
         ):
-            self.assertIn(required_pkg, install_pkgs)
+            self.assertIn(required_pkg, keep_pkgs)
 
     def test_composite_action_uses_heuristic_btrfs_compression(self) -> None:
         text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
