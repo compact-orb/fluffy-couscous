@@ -814,6 +814,29 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         ):
             self.assertIn(required_pkg, install_pkgs)
 
+    def test_composite_action_uses_heuristic_btrfs_compression(self) -> None:
+        text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        self.assertNotIn("compress-force=zstd:3", text)
+        self.assertNotIn("compress-force", text)
+        self.assertEqual(
+            text.count("--options=loop,noatime,compress=zstd:3"), 2
+        )
+
+        for step_name in (
+            "Initialize Runner Filesystem",
+            "Download & Mount Resume Filesystem",
+        ):
+            step_match = re.search(
+                rf"^    - name: {re.escape(step_name)}\n"
+                r"(.*?)(?=^    - (?:name|uses): |\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(step_match, f"Missing step: {step_name}")
+            step_body = step_match.group(1)
+            self.assertIn("--options=loop,noatime,compress=zstd:3", step_body)
+            self.assertNotIn("compress-force=zstd:3", step_body)
+
 
 class TestSparseImagePackaging(unittest.TestCase):
     def test_publish_resume_stage_uses_sparse_tar_not_raw_zstd(self) -> None:
