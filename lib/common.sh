@@ -851,7 +851,13 @@ verify_file() {
         return 1
     fi
 
-    log_info "Verifying signature for ${file} using $(basename "${key_file}")"
+    local target_label="${file}"
+    if [[ "${file}" == "-" ]]; then
+        target_label="stdin"
+    fi
+    local key_name
+    key_name="$(basename "${key_file}")"
+    log_info "Verifying signature for ${target_label} using ${key_name}"
 
     local tmp_gnupg=""
     create_isolated_gnupghome "${key_file}" tmp_gnupg || return 1
@@ -873,12 +879,13 @@ verify_file() {
     cleanup_isolated_gnupghome "${tmp_gnupg}"
 
     if (( gpg_rc != 0 )); then
-        log_error "GPG signature verification failed for ${file}"
+        log_error "GPG signature verification failed for ${target_label}"
         return 1
     fi
 
     if ! _check_validsig_fingerprint "${status_output}" "${expected_fprs}"; then
-        log_error "Signature for ${file} did not match any key in ${key_file}"
+        log_error \
+            "Signature for ${target_label} did not match any key in ${key_file}"
         return 1
     fi
 }
@@ -1111,11 +1118,15 @@ decrypt_resume_file() {
     if [[ -n "${output_file}" && "${output_file}" != "-" ]]; then
         out_args=(--output "${output_file}" --yes)
     fi
+    local -a in_args=()
+    if [[ "${input_file}" != "-" ]]; then
+        in_args=(-- "${input_file}")
+    fi
 
     local gpg_rc=0
     gpg --batch --decrypt --homedir "${tmp_gnupg}" --no-symkey-cache \
         "${out_args[@]}" --passphrase-fd 3 --pinentry-mode loopback \
-        --quiet -- "${input_file}" 3<<< "${RESUME_ENCRYPTION_KEY}" \
+        --quiet "${in_args[@]}" 3<<< "${RESUME_ENCRYPTION_KEY}" \
         || gpg_rc="${?}"
 
     cleanup_isolated_gnupghome "${tmp_gnupg}"

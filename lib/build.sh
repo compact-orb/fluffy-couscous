@@ -910,6 +910,7 @@ clear_resume_stage() {
 _active_binpkg_mounts=()
 _active_binpkg_chroot_mounts=()
 _binpkg_refresh_pid=""
+_binpkg_refresh_job_id=""
 _binpkg_upload_pid=""
 _host_binpkgs_dir=""
 
@@ -970,6 +971,35 @@ start_binary_packages_mount() {
 
     local rc_sock="${host_binpkgs_base}/rc.sock"
     local mount_log="${host_binpkgs_base}/rclone-mount.log"
+    local job_id_file="${host_binpkgs_base}/vfs-refresh.jobid"
+    local proc_mounts="${_PROC_MOUNTS_FILE:-/proc/mounts}"
+
+    if [[ "$(<"${proc_mounts}")" == *" ${lowerdir} "* ]]; then
+        log_info "Adopting pre-warmed binary packages mount at ${lowerdir}"
+        local already_tracked=0 existing_mount
+        for existing_mount in "${_active_binpkg_mounts[@]}"; do
+            if [[ "${existing_mount}" == "${lowerdir}" ]]; then
+                already_tracked=1
+                break
+            fi
+        done
+        if (( already_tracked == 0 )); then
+            _active_binpkg_mounts+=("${lowerdir}")
+            register_mount_array "_active_binpkg_mounts"
+        fi
+        _binpkg_refresh_pid=""
+        _binpkg_refresh_job_id=""
+        if [[ -s "${job_id_file}" ]]; then
+            local job_id
+            job_id="$(tr --delete '[:space:]' < "${job_id_file}")"
+            force_remove "${job_id_file}"
+            validate_non_negative_integer "${job_id}" \
+                "rclone rc job ID" || return 1
+            _binpkg_refresh_job_id="${job_id}"
+        fi
+        return 0
+    fi
+
     force_remove "${rc_sock}"
     force_remove "${mount_log}"
     log_info "Mounting ${lowerdir}"
@@ -983,7 +1013,6 @@ start_binary_packages_mount() {
         > "${mount_log}" 2>&1 &
     local mount_pid="${!}"
 
-    local proc_mounts="${_PROC_MOUNTS_FILE:-/proc/mounts}"
     local timeout="${_BINPKG_MOUNT_TIMEOUT_TICKS:-300}"
     local mount_exited=0
     while [[ "$(<"${proc_mounts}")" != *" ${lowerdir} "* ]]; do
@@ -1030,6 +1059,50 @@ start_binary_packages_mount() {
     _binpkg_refresh_pid="${!}"
 }
 
+_wait_for_binpkg_refresh_job() {
+    local rc_sock="${1}"
+    local job_id="${2}"
+    local poll_interval="${_BINPKG_REFRESH_POLL_INTERVAL:-0.2}"
+
+    log_info "Waiting for pre-warmed binary packages refresh job ${job_id}"
+    local status_json="" status_state=""
+    while true; do
+        if ! status_json="$(rclone rc --unix-socket "${rc_sock}" \
+            "job/status" "jobid=${job_id}")"; then
+            log_error \
+                "Failed to query binary packages refresh job ${job_id}"
+            return 1
+        fi
+        status_state="$(python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+if not data.get("finished"):
+    print("running")
+elif data.get("success"):
+    print("ok")
+else:
+    print("error:" + str(data.get("error", "")))
+' <<< "${status_json}")" || {
+            log_error \
+                "Invalid JSON from rclone job/status for job ${job_id}"
+            return 1
+        }
+        case "${status_state}" in
+            ok)
+                return 0
+                ;;
+            running)
+                sleep "${poll_interval}"
+                ;;
+            error:*)
+                log_error \
+                    "Binary packages refresh failed: ${status_state#error:}"
+                return 1
+                ;;
+        esac
+    done
+}
+
 finish_binary_packages_mount() {
     local target_root="${1}"
 
@@ -1042,6 +1115,19 @@ finish_binary_packages_mount() {
             log_error "Failed to pre-load metadata for binary packages"
             return 1
         fi
+    fi
+
+    if [[ -n "${_binpkg_refresh_job_id}" ]]; then
+        local job_id="${_binpkg_refresh_job_id}"
+        _binpkg_refresh_job_id=""
+        local refresh_host_dir
+        refresh_host_dir="$(get_host_binpkgs_dir)"
+        if [[ -z "${refresh_host_dir}" ]]; then
+            log_error "Host binary package directory is not initialized"
+            return 1
+        fi
+        _wait_for_binpkg_refresh_job \
+            "${refresh_host_dir}/rc.sock" "${job_id}" || return 1
     fi
 
     log_info "Mounting binary packages for ${target_root}"
@@ -1072,6 +1158,18 @@ cancel_binary_packages_mount() {
         local refresh_pid="${_binpkg_refresh_pid}"
         _binpkg_refresh_pid=""
         _terminate_background_worker "${refresh_pid}"
+    fi
+    if [[ -n "${_binpkg_refresh_job_id}" ]]; then
+        local job_id="${_binpkg_refresh_job_id}"
+        _binpkg_refresh_job_id=""
+        local host_binpkgs_base
+        host_binpkgs_base="$(get_host_binpkgs_dir)"
+        if [[ -n "${host_binpkgs_base}" \
+            && -S "${host_binpkgs_base}/rc.sock" ]]; then
+            rclone rc --no-output \
+                --unix-socket "${host_binpkgs_base}/rc.sock" \
+                "job/stop" "jobid=${job_id}" > /dev/null 2>&1 || true
+        fi
     fi
 }
 

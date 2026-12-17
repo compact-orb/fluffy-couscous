@@ -827,6 +827,296 @@ get_host_binpkgs_dir > "{host_dir_file}"
             self.assertEqual(mount_target, host_dir / "lower")
             self.assertFalse(host_dir.exists())
 
+    def test_adopt_prewarmed_binpkg_mount_polls_job_status_and_cleans_up_lifo(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            stage_dir.mkdir(parents=True)
+            host_binpkgs = root / "host-binpkgs"
+            lowerdir = host_binpkgs / "lower"
+            lowerdir.mkdir(parents=True)
+            (host_binpkgs / "vfs-refresh.jobid").write_text(
+                "42\n", encoding="utf-8"
+            )
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text(
+                f"rclone {lowerdir} fuse.rclone ro 0 0\n", encoding="utf-8"
+            )
+            events_log = root / "events.log"
+            poll_count_file = root / "polls.txt"
+            poll_count_file.write_text("0\n", encoding="utf-8")
+
+            script = f"""
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+BINPKGS_HOST_DIR="{host_binpkgs}"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+_BINPKG_REFRESH_POLL_INTERVAL="0.05"
+
+rclone() {{
+    if [[ "${{1:-}}" == "rc" ]]; then
+        printf "rc %s\\n" "$*" >> "{events_log}"
+        if [[ "$*" == *"job/status"* && "$*" == *"jobid=42"* ]]; then
+            local n
+            n="$(<"{poll_count_file}")"
+            n=$(( n + 1 ))
+            printf "%s\\n" "${{n}}" > "{poll_count_file}"
+            if (( n == 1 )); then
+                printf '{{"finished": false, "success": false}}\\n'
+            else
+                printf '{{"finished": true, "success": true}}\\n'
+            fi
+            return 0
+        fi
+        printf "unexpected_rc %s\\n" "$*" >> "{events_log}"
+        return 99
+    fi
+    printf "unexpected_mount %s\\n" "$*" >> "{events_log}"
+    return 98
+}}
+
+mount() {{
+    local target="${{*: -1}}"
+    printf "mount %s\\n" "${{target}}" >> "{events_log}"
+    printf "overlay %s overlay rw 0 0\\n" "${{target}}" >> "{proc_mounts}"
+}}
+
+umount() {{
+    local target="${{*: -1}}"
+    printf "umount %s\\n" "${{target}}" >> "{events_log}"
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \\
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+}}
+
+start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+finish_binary_packages_mount "{stage_dir}"
+unmount_binary_packages
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            self.assertFalse(
+                any(e.startswith("unexpected_") for e in events), msg=events
+            )
+            self.assertEqual(
+                int(poll_count_file.read_text(encoding="utf-8").strip()), 2
+            )
+            mergeddir = f"{host_binpkgs}/merged"
+            binpkgs_dir = f"{stage_dir}/var/cache/binpkgs"
+            self.assertIn(f"mount {mergeddir}", events)
+            self.assertIn(f"mount {binpkgs_dir}", events)
+            self.assertLess(
+                events.index(f"umount {binpkgs_dir}"),
+                events.index(f"umount {mergeddir}"),
+            )
+            self.assertLess(
+                events.index(f"umount {mergeddir}"),
+                events.index(f"umount {lowerdir}"),
+            )
+            self.assertFalse(host_binpkgs.exists())
+            self.assertEqual(proc_mounts.read_text(encoding="utf-8"), "")
+
+    def test_adopt_prewarmed_binpkg_mount_fails_on_refresh_job_error(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            stage_dir.mkdir(parents=True)
+            host_binpkgs = root / "host-binpkgs"
+            lowerdir = host_binpkgs / "lower"
+            lowerdir.mkdir(parents=True)
+            (host_binpkgs / "vfs-refresh.jobid").write_text(
+                "9\n", encoding="utf-8"
+            )
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text(
+                f"rclone {lowerdir} fuse.rclone ro 0 0\n", encoding="utf-8"
+            )
+            unmount_log = root / "unmounts.log"
+
+            script = f"""
+required_commands=()
+BINPKGS_HOST_DIR="{host_binpkgs}"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+_BINPKG_REFRESH_POLL_INTERVAL="0.05"
+
+rclone() {{
+    printf '{{"finished": true, "success": false, "error": "s3 timeout"}}\\n'
+    return 0
+}}
+
+umount() {{
+    local target="${{*: -1}}"
+    printf "%s\\n" "${{target}}" >> "{unmount_log}"
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \\
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+}}
+
+start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+finish_binary_packages_mount "{stage_dir}"
+"""
+            res = _run_bash(script)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("s3 timeout", res.stderr)
+            self.assertIn(
+                str(lowerdir), unmount_log.read_text(encoding="utf-8")
+            )
+            self.assertFalse(host_binpkgs.exists())
+
+    def test_cancel_binary_packages_mount_stops_adopted_async_job(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            stage_dir.mkdir(parents=True)
+            criu_dir = build_dir / ".stage.criu"
+            criu_dir.mkdir(mode=0o700)
+            host_binpkgs = root / "host-binpkgs"
+            lowerdir = host_binpkgs / "lower"
+            lowerdir.mkdir(parents=True)
+            (host_binpkgs / "vfs-refresh.jobid").write_text(
+                "11\n", encoding="utf-8"
+            )
+            rc_sock = host_binpkgs / "rc.sock"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text(
+                f"rclone {lowerdir} fuse.rclone ro 0 0\n", encoding="utf-8"
+            )
+            rc_log = root / "rc.log"
+
+            # Create an actual unix socket path so -S "${rc_sock}" is true.
+            import socket
+
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(str(rc_sock))
+            try:
+                script = f"""
+required_commands=()
+BINPKGS_HOST_DIR="{host_binpkgs}"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+
+rclone() {{
+    printf "%s\\n" "$*" >> "{rc_log}"
+    return 0
+}}
+
+umount() {{
+    local target="${{*: -1}}"
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \\
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+}}
+
+mount_repos() {{ return 1; }}
+
+prepare_stage_environment \\
+    "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "run-123"
+"""
+                res = _run_bash(script)
+            finally:
+                sock.close()
+
+            self.assertNotEqual(res.returncode, 0)
+            rc_calls = rc_log.read_text(encoding="utf-8")
+            self.assertIn("job/stop", rc_calls)
+            self.assertIn("jobid=11", rc_calls)
+            self.assertFalse(host_binpkgs.exists())
+
+    def test_prewarmed_resume_overlaps_restore_and_refresh_vs_sequential(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            stage_dir.mkdir(parents=True)
+            criu_dir = build_dir / ".stage.criu"
+            criu_dir.mkdir(mode=0o700)
+            host_binpkgs = root / "host-binpkgs"
+            lowerdir = host_binpkgs / "lower"
+            lowerdir.mkdir(parents=True)
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text(
+                f"rclone {lowerdir} fuse.rclone ro 0 0\n", encoding="utf-8"
+            )
+            done_marker = root / "refresh.done"
+            phase_sleep = 0.35
+
+            script = f"""
+required_commands=()
+BINPKGS_HOST_DIR="{host_binpkgs}"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+_BINPKG_REFRESH_POLL_INTERVAL="0.05"
+
+# Simulate async vfs/refresh running in background during snapshot restore.
+( sleep {phase_sleep}; : > "{done_marker}" ) &
+bg_refresh_pid="$!"
+printf "15\\n" > "{host_binpkgs}/vfs-refresh.jobid"
+
+# Simulate snapshot restore stream running concurrently with refresh.
+sleep {phase_sleep}
+
+rclone() {{
+    if [[ -f "{done_marker}" ]]; then
+        printf '{{"finished": true, "success": true}}\\n'
+    else
+        printf '{{"finished": false, "success": false}}\\n'
+    fi
+}}
+
+mount() {{
+    local target="${{*: -1}}"
+    printf "overlay %s overlay rw 0 0\\n" "${{target}}" >> "{proc_mounts}"
+}}
+
+umount() {{
+    local target="${{*: -1}}"
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \\
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+}}
+
+mount_repos() {{ :; }}
+install_portage_gpg_key() {{ :; }}
+install_secureboot_keys() {{ :; }}
+
+prepare_stage_environment \\
+    "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "run-123"
+wait "${{bg_refresh_pid}}"
+"""
+            start = time.monotonic()
+            res = _run_bash(script)
+            elapsed = time.monotonic() - start
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            # Sequential restore (0.35s) + refresh (0.35s) would take >= 0.70s.
+            self.assertLess(
+                elapsed,
+                phase_sleep * 1.8,
+                msg=(
+                    f"Expected overlapped restore+refresh "
+                    f"(< {phase_sleep * 1.8:.2f}s), got {elapsed:.2f}s"
+                ),
+            )
+
 
 class TestParallelChrootSetupStatic(unittest.TestCase):
     def test_all_workflows_use_concurrent_prefetch_helpers(self) -> None:
