@@ -1169,7 +1169,7 @@ tar_create() {
     shift 2
 
     local compress_program
-    compress_program="${TAR_COMPRESS_PROGRAM:-zstd --long=31 --threads=0 -9}"
+    compress_program="${TAR_COMPRESS_PROGRAM:-zstd --threads=0 -3}"
 
     tar --create \
         --directory="${source_dir}" \

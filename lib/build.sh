@@ -242,7 +242,7 @@ upload_portage_failure_logs() {
     archive="${archive_dir}/${archive_name}"
 
     tar --create --file="${archive}" \
-        --use-compress-program="zstd --long=31 --threads=0 -9" \
+        --use-compress-program="${TAR_COMPRESS_PROGRAM:-zstd --threads=0 -3}" \
         --directory="/" \
         "${log_files[@]#/}" 2>/dev/null || true
 
