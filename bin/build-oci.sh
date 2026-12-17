@@ -15,6 +15,7 @@ required_commands=(
     "qemu-img"
     "realpath"
     "sfdisk"
+    "storageto"
     "truncate"
     "udevadm"
     "unshare"

@@ -12,7 +12,6 @@ required_commands+=(
     "basename"
     "btrfs"
     "chmod"
-    "criu"
     "curl"
     "date"
     "dirname"
@@ -39,7 +38,6 @@ required_commands+=(
     "sed"
     "setsid"
     "sleep"
-    "storageto"
     "sync"
     "tail"
     "tar"
@@ -2035,6 +2033,11 @@ init_stage_build() {
     init_build_parallelism "${no_jobs}"
 
     check_root
+    if [[ -n "${timeout}" || "${resume}" == "1" || \
+        ( -v CHROOT_TIMEOUT && -n "${CHROOT_TIMEOUT}" ) || \
+        ( -v CRIU_DIR && -n "${CRIU_DIR}" ) ]]; then
+        required_commands+=("criu")
+    fi
     check_required_commands
 
     readonly STAGE_DIR="${BUILD_DIR}/stage"
