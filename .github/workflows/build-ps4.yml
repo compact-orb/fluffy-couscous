@@ -36,7 +36,6 @@ jobs:
         with:
           packages: |
             btrfs-progs
-            criu
             zstd
 
       - name: Run build-ps4.sh

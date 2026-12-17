@@ -408,6 +408,143 @@ dec_stream="$(decrypt_resume_file "{stream_enc}")"
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
 
+    def test_encrypt_resume_file_uses_aead_ocb_and_decrypts_legacy_cfb(
+        self,
+    ) -> None:
+        key = "ocb-regression-key-12345"
+        plain_file = self.tmp / "plain.bin"
+        ocb_file = self.tmp / "ocb.gpg"
+        tampered_file = self.tmp / "tampered.gpg"
+        legacy_file = self.tmp / "legacy-cfb.gpg"
+        gnupg_dir = self.tmp / "inspect-gnupg"
+        gnupg_dir.mkdir(mode=0o700)
+        payload = b"aead-ocb-regression-payload\n" * 64
+        plain_file.write_bytes(payload)
+
+        env = os.environ.copy()
+        env["TMPDIR"] = str(self.tmp)
+        env["RESUME_ENCRYPTION_KEY"] = key
+
+        try:
+            enc = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'encrypt_resume_file - - < "{plain_file}" '
+                    f'> "{ocb_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+                text=True,
+            )
+            self.assertEqual(enc.returncode, 0, msg=enc.stderr)
+
+            inspect = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'gpg --batch --homedir "{gnupg_dir}" --list-packets '
+                    f"--no-symkey-cache --passphrase-fd 3 "
+                    f'--pinentry-mode loopback -- "{ocb_file}" '
+                    f'3<<< "${{RESUME_ENCRYPTION_KEY}}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+                text=True,
+            )
+            self.assertEqual(inspect.returncode, 0, msg=inspect.stderr)
+            self.assertIn("aead 2", inspect.stdout)
+            self.assertIn(
+                ":aead encrypted packet: cipher=9 aead=2 cb=16",
+                inspect.stdout,
+            )
+            self.assertNotIn("mdc_method: 2", inspect.stdout)
+
+            dec_stream = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'decrypt_resume_file - < "{ocb_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+            )
+            self.assertEqual(dec_stream.returncode, 0, msg=dec_stream.stderr)
+            self.assertEqual(dec_stream.stdout, payload)
+
+            wrong_env = env.copy()
+            wrong_env["RESUME_ENCRYPTION_KEY"] = "wrong-resume-key"
+            wrong = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'decrypt_resume_file "{ocb_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=wrong_env,
+            )
+            self.assertNotEqual(wrong.returncode, 0)
+
+            tampered = bytearray(ocb_file.read_bytes())
+            tampered[-1] ^= 0xFF
+            tampered_file.write_bytes(bytes(tampered))
+            bad_ct = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'decrypt_resume_file "{tampered_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+            )
+            self.assertNotEqual(bad_ct.returncode, 0)
+
+            legacy_enc = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f"gpg --batch --cipher-algo AES256 --compress-algo none "
+                    f'--homedir "{gnupg_dir}" --no-symkey-cache '
+                    f'--output "{legacy_file}" --passphrase-fd 3 '
+                    f"--pinentry-mode loopback --symmetric --yes "
+                    f'-- "{plain_file}" 3<<< "${{RESUME_ENCRYPTION_KEY}}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+                text=True,
+            )
+            self.assertEqual(legacy_enc.returncode, 0, msg=legacy_enc.stderr)
+
+            legacy_dec = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"; '
+                    f'decrypt_resume_file "{legacy_file}"',
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+            )
+            self.assertEqual(legacy_dec.returncode, 0, msg=legacy_dec.stderr)
+            self.assertEqual(legacy_dec.stdout, payload)
+        finally:
+            subprocess.run(
+                ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
+                capture_output=True,
+                check=False,
+            )
+
 
 class TestResumableWorkflowStructure(unittest.TestCase):
     @staticmethod
@@ -549,6 +686,12 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         )
         self.assertEqual(
             text.count("uses: ./.github/actions/setup-tools"), 1
+        )
+        self.assertRegex(
+            text,
+            r"uses:\s*\./\.github/actions/setup-tools\s*\n"
+            r"\s*with:\s*\n"
+            r'\s*storageto:\s*"false"',
         )
         self.assertNotIn("Reinstall Verified Tools", text)
         self.assertNotIn("/mnt/btrfs/usr/local", text)
@@ -1830,6 +1973,149 @@ decrypt_resume_file() {{
             elapsed,
             phase_sleep * 1.9,
             msg=f"Expected overlapped verify+stream, got {elapsed:.2f}s",
+        )
+
+
+class TestScopedCriuRequirement(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="scoped-criu-req-"))
+        self.work_dir = self.tmp / "work"
+        (self.work_dir / "bin").mkdir(parents=True)
+        (self.work_dir / "lib").mkdir(parents=True)
+        shutil.copy2(
+            REPO_ROOT / "lib" / "common.sh",
+            self.work_dir / "lib" / "common.sh",
+        )
+        shutil.copy2(
+            REPO_ROOT / "bin" / "bootstrap.sh",
+            self.work_dir / "bin" / "bootstrap.sh",
+        )
+        for name in ("config", "keys", "portage"):
+            os.symlink(REPO_ROOT / name, self.work_dir / name)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run_init_stage_build_cmds(
+        self,
+        *,
+        timeout: str = "",
+        resume: str = "0",
+        env_extra: dict[str, str] | None = None,
+    ) -> list[str]:
+        script = f"""
+set -euo pipefail
+required_commands=()
+source "{REPO_ROOT / "lib" / "common.sh"}"
+source "{REPO_ROOT / "lib" / "build.sh"}"
+check_root() {{ :; }}
+init_timeout_deadline() {{ :; }}
+init_build_parallelism() {{ :; }}
+prepare_stage_environment() {{ :; }}
+check_required_commands() {{
+    printf '%s\\n' "${{required_commands[@]}}"
+}}
+init_stage_build 0 "{timeout}" "" "gentoo:default/linux/amd64/23.0" \
+    "{resume}" ""
+"""
+        env = os.environ.copy()
+        env.pop("CHROOT_TIMEOUT", None)
+        env.pop("CRIU_DIR", None)
+        if env_extra:
+            env.update(env_extra)
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        return [line for line in res.stdout.splitlines() if line]
+
+    def _run_bootstrap_cmds(
+        self,
+        extra_args: list[str] | None = None,
+        env_extra: dict[str, str] | None = None,
+    ) -> list[str]:
+        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        stubs = """
+check_root() { :; }
+check_required_commands() {
+    printf '%s\\n' "${required_commands[@]}"
+    exit 0
+}
+"""
+        (self.work_dir / "lib" / "build.sh").write_text(
+            build_sh + "\n" + stubs, encoding="utf-8"
+        )
+        cmd = [
+            "bash",
+            str(self.work_dir / "bin" / "bootstrap.sh"),
+            "--profile",
+            "automatic-journey:amd64/server",
+        ]
+        if extra_args:
+            cmd.extend(extra_args)
+        env = os.environ.copy()
+        env.pop("CHROOT_TIMEOUT", None)
+        env.pop("CRIU_DIR", None)
+        if env_extra:
+            env.update(env_extra)
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        return [line for line in res.stdout.splitlines() if line]
+
+    def test_init_stage_build_requires_criu_only_when_enabled(self) -> None:
+        base_cmds = self._run_init_stage_build_cmds()
+        self.assertNotIn("criu", base_cmds)
+        self.assertNotIn("storageto", base_cmds)
+
+        self.assertIn(
+            "criu", self._run_init_stage_build_cmds(timeout="30m")
+        )
+        self.assertIn(
+            "criu", self._run_init_stage_build_cmds(resume="1")
+        )
+        self.assertIn(
+            "criu",
+            self._run_init_stage_build_cmds(
+                env_extra={"CHROOT_TIMEOUT": "10m"}
+            ),
+        )
+        self.assertIn(
+            "criu",
+            self._run_init_stage_build_cmds(
+                env_extra={"CRIU_DIR": str(self.tmp / "criu")}
+            ),
+        )
+
+    def test_bootstrap_requires_criu_only_when_enabled(self) -> None:
+        base_cmds = self._run_bootstrap_cmds()
+        self.assertNotIn("criu", base_cmds)
+        self.assertNotIn("storageto", base_cmds)
+
+        self.assertIn(
+            "criu", self._run_bootstrap_cmds(extra_args=["--timeout", "30m"])
+        )
+        self.assertIn(
+            "criu", self._run_bootstrap_cmds(extra_args=["--resume"])
+        )
+        self.assertIn(
+            "criu",
+            self._run_bootstrap_cmds(env_extra={"CHROOT_TIMEOUT": "10m"}),
+        )
+        self.assertIn(
+            "criu",
+            self._run_bootstrap_cmds(
+                env_extra={"CRIU_DIR": str(self.tmp / "criu")}
+            ),
         )
 
 

@@ -112,6 +112,8 @@ runs:
         persist-credentials: false
 
     - uses: ./.github/actions/setup-tools
+      with:
+        storageto: "false"
 
     - name: Download & Mount Resume Filesystem
       if: ${{ inputs.attempt != '1' }}

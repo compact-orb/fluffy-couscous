@@ -386,6 +386,53 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
         self.assertEqual(
             attempt_text.count("uses: ./.github/actions/setup-tools"), 1
         )
+        self.assertRegex(
+            attempt_text,
+            r"uses:\s*\./\.github/actions/setup-tools\s*\n"
+            r"\s*with:\s*\n"
+            r'\s*storageto:\s*"false"',
+        )
+
+    def test_lib_build_and_image_scripts_scope_criu_and_storageto(
+        self,
+    ) -> None:
+        lib_build_text = (REPO_ROOT / "lib" / "build.sh").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(
+            r"required_commands\+=\((.*?)\)",
+            lib_build_text,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(match, "lib/build.sh required_commands not found")
+        shared_cmds = re.findall(r'"([^"]+)"', match.group(1))
+        self.assertNotIn("criu", shared_cmds)
+        self.assertNotIn("storageto", shared_cmds)
+        self.assertEqual(shared_cmds, sorted(shared_cmds))
+
+        image_targets = ("gce", "install", "oci", "ps4")
+        for target in image_targets:
+            script = REPO_ROOT / "bin" / f"build-{target}.sh"
+            script_text = script.read_text(encoding="utf-8")
+            script_match = re.search(
+                r"required_commands=\((.*?)\)",
+                script_text,
+                flags=re.DOTALL,
+            )
+            self.assertIsNotNone(
+                script_match, f"{script.name} required_commands not found"
+            )
+            script_cmds = re.findall(r'"([^"]+)"', script_match.group(1))
+            self.assertIn("storageto", script_cmds, msg=script.name)
+            self.assertEqual(script_cmds, sorted(script_cmds), msg=script.name)
+
+            workflow = (
+                REPO_ROOT / ".github" / "workflows" / f"build-{target}.yml"
+            )
+            wf_text = workflow.read_text(encoding="utf-8")
+            self.assertNotRegex(
+                wf_text, r"^\s*criu\s*$", msg=f"{workflow.name} installs criu"
+            )
 
 
 if __name__ == "__main__":

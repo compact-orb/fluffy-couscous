@@ -14,6 +14,7 @@ required_commands=(
     "partx"
     "realpath"
     "sfdisk"
+    "storageto"
     "tar"
     "truncate"
     "udevadm"
@@ -46,6 +47,8 @@ if [[ "${_GCE_UNSHARED:-0}" != "1" ]]; then
     exec unshare --mount --propagation private \
         env _GCE_UNSHARED=1 "$0" "${@}"
 fi
+
+start_binary_packages_mount "${PROFILE}"
 
 readonly DISK_SIZE_GIB=10
 readonly SWAP_SIZE_GIB=1

@@ -1082,7 +1082,7 @@ encrypt_resume_file() {
     fi
 
     local gpg_rc=0
-    gpg --batch --cipher-algo AES256 --compress-algo none \
+    gpg --batch --cipher-algo AES256 --compress-algo none --force-ocb \
         --homedir "${tmp_gnupg}" --no-symkey-cache "${out_args[@]}" \
         --passphrase-fd 3 --pinentry-mode loopback --symmetric --yes \
         "${in_args[@]}" 3<<< "${RESUME_ENCRYPTION_KEY}" || gpg_rc="${?}"
@@ -1713,17 +1713,18 @@ _sync_ebuild_repository() {
                 HOME=/nonexistent \
                 XDG_CONFIG_HOME=/nonexistent \
                 setpriv --clear-groups --regid=250 --reuid=250 \
-                git -C "${repo_dir}" fetch --depth 1 origin \
+                git -C "${repo_dir}" fetch --depth 1 --no-tags origin \
                 && GIT_CONFIG_GLOBAL=/dev/null \
                     HOME=/nonexistent \
                     XDG_CONFIG_HOME=/nonexistent \
                     setpriv --clear-groups --regid=250 --reuid=250 \
-                    git -C "${repo_dir}" reset --hard FETCH_HEAD
+                    git -C "${repo_dir}" -c checkout.workers=0 \
+                        reset --hard FETCH_HEAD
         else
             git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
-                fetch --depth 1 origin \
+                fetch --depth 1 --no-tags origin \
                 && git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
-                    reset --hard FETCH_HEAD || return 1
+                    -c checkout.workers=0 reset --hard FETCH_HEAD || return 1
             if (( EUID == 0 )); then
                 chown --recursive 250:250 "${repo_dir}"
             fi
@@ -1735,10 +1736,11 @@ _sync_ebuild_repository() {
                 HOME=/nonexistent \
                 XDG_CONFIG_HOME=/nonexistent \
                 setpriv --clear-groups --regid=250 --reuid=250 \
-                git clone --depth 1 --quiet "${repo_url}" "${repo_dir}"
+                git -c checkout.workers=0 clone --depth 1 --no-tags --quiet \
+                "${repo_url}" "${repo_dir}"
         else
-            git clone --depth 1 --quiet "${repo_url}" "${repo_dir}" \
-                || return 1
+            git -c checkout.workers=0 clone --depth 1 --no-tags --quiet \
+                "${repo_url}" "${repo_dir}" || return 1
             if (( EUID == 0 )); then
                 chown --recursive 250:250 "${repo_dir}"
             fi

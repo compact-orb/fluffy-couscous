@@ -12,7 +12,6 @@ required_commands+=(
     "basename"
     "btrfs"
     "chmod"
-    "criu"
     "curl"
     "date"
     "dirname"
@@ -39,7 +38,6 @@ required_commands+=(
     "sed"
     "setsid"
     "sleep"
-    "storageto"
     "sync"
     "tail"
     "tar"
@@ -909,6 +907,7 @@ clear_resume_stage() {
 
 _active_binpkg_mounts=()
 _active_binpkg_chroot_mounts=()
+_binpkg_mount_profile=""
 _binpkg_refresh_pid=""
 _binpkg_refresh_job_id=""
 _binpkg_upload_pid=""
@@ -923,11 +922,13 @@ get_host_binpkgs_dir() {
 }
 
 cleanup_binary_packages_dir() {
-    if [[ -n "${_host_binpkgs_dir}" ]] \
-        && (( ${#_active_binpkg_mounts[@]} == 0 )) \
+    if (( ${#_active_binpkg_mounts[@]} == 0 )) \
         && (( ${#_active_binpkg_chroot_mounts[@]} == 0 )); then
-        force_remove "${_host_binpkgs_dir}"
-        _host_binpkgs_dir=""
+        _binpkg_mount_profile=""
+        if [[ -n "${_host_binpkgs_dir}" ]]; then
+            force_remove "${_host_binpkgs_dir}"
+            _host_binpkgs_dir=""
+        fi
     fi
 }
 
@@ -941,6 +942,17 @@ start_binary_packages_mount() {
     parsed_profile="$(parse_profile "${profile}")" || return 1
     IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
     validate_relative_path "${repo_profile}" "profile path" || return 1
+
+    if (( ${#_active_binpkg_mounts[@]} > 0 )) \
+        && [[ -n "${_binpkg_mount_profile}" ]]; then
+        if [[ "${_binpkg_mount_profile}" == "${profile}" ]]; then
+            log_debug "Binary packages mount already active for ${profile}"
+            return 0
+        fi
+        log_error "Binary packages mount is already active for" \
+            "${_binpkg_mount_profile}; cannot mount ${profile}"
+        return 1
+    fi
 
     if [[ -z "${_host_binpkgs_dir}" ]]; then
         if [[ -n "${BINPKGS_HOST_DIR:-}" ]]; then
@@ -987,6 +999,7 @@ start_binary_packages_mount() {
             _active_binpkg_mounts+=("${lowerdir}")
             register_mount_array "_active_binpkg_mounts"
         fi
+        _binpkg_mount_profile="${profile}"
         _binpkg_refresh_pid=""
         _binpkg_refresh_job_id=""
         if [[ -s "${job_id_file}" ]]; then
@@ -1050,6 +1063,7 @@ start_binary_packages_mount() {
     # Manually add rclone mount to the list of mounts to be unmounted later
     _active_binpkg_mounts+=("${lowerdir}")
     register_mount_array "_active_binpkg_mounts"
+    _binpkg_mount_profile="${profile}"
 
     # Pre-load the FUSE directory cache asynchronously so Portage does not
     # stall listing S3 directories one by one.
@@ -1204,6 +1218,9 @@ unmount_binary_packages() {
     local rc=0
     managed_unmount_all "_active_binpkg_chroot_mounts" || rc="${?}"
     managed_unmount_all "_active_binpkg_mounts" || rc="${?}"
+    if (( ${#_active_binpkg_mounts[@]} == 0 )); then
+        _binpkg_mount_profile=""
+    fi
     cleanup_binary_packages_dir
     return "${rc}"
 }
@@ -2133,6 +2150,11 @@ init_stage_build() {
     init_build_parallelism "${no_jobs}"
 
     check_root
+    if [[ -n "${timeout}" || "${resume}" == "1" || \
+        ( -v CHROOT_TIMEOUT && -n "${CHROOT_TIMEOUT}" ) || \
+        ( -v CRIU_DIR && -n "${CRIU_DIR}" ) ]]; then
+        required_commands+=("criu")
+    fi
     check_required_commands
 
     readonly STAGE_DIR="${BUILD_DIR}/stage"
