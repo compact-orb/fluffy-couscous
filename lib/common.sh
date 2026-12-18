@@ -2940,7 +2940,7 @@ run_verified_ansible() {
 
 readonly BOOT_MOUNT_OPTIONS="defaults,noatime,nodev,nosuid,umask=0077"
 readonly BTRFS_BASE_OPTS=\
-"defaults,noatime,compress-force=zstd:3,discard=async"
+"defaults,noatime,compress=zstd:3,discard=async"
 readonly ROOT_MOUNT_OPTIONS="${BTRFS_BASE_OPTS}"
 readonly HOME_MOUNT_OPTIONS="${BTRFS_BASE_OPTS},nodev,nosuid"
 readonly VAR_LOG_MOUNT_OPTIONS="${BTRFS_BASE_OPTS},nodev,nosuid,noexec"
