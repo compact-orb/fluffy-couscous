@@ -399,6 +399,62 @@ sign_file() {
         --output "${sig_file}" --yes "${in_args[@]}"
 }
 
+write_and_sign_stream() {
+    local output_file="${1:-}"
+    local sig_file="${2:-}"
+    if (( $# < 3 )) || [[ -z "${output_file}" || -z "${sig_file}" ]]; then
+        log_error \
+            "write_and_sign_stream requires <output_file> <sig_file> <cmd>..."
+        return 1
+    fi
+    shift 2
+
+    import_signing_key || return 1
+
+    local fifo_dir
+    fifo_dir="$(mktemp --directory)" || return 1
+    local sign_fifo="${fifo_dir}/sign.fifo"
+
+    if ! mkfifo --mode=0600 "${sign_fifo}"; then
+        force_remove "${fifo_dir}"
+        return 1
+    fi
+
+    sign_file - "${sig_file}" < "${sign_fifo}" &
+    local sign_pid="${!}"
+
+    local -a pipe_status=()
+    if "${@}" | tee "${sign_fifo}" > "${output_file}"; then
+        pipe_status=("${PIPESTATUS[@]}")
+    else
+        pipe_status=("${PIPESTATUS[@]}")
+    fi
+
+    local pipeline_failed=0
+    local rc
+    for rc in "${pipe_status[@]}"; do
+        if (( rc != 0 )); then
+            pipeline_failed=1
+            break
+        fi
+    done
+
+    # Unblock background sign_file if tee failed before opening the FIFO.
+    if (( pipeline_failed != 0 )); then
+        kill "${sign_pid}" 2> /dev/null || true
+    fi
+
+    local sign_rc=0
+    wait "${sign_pid}" || sign_rc="${?}"
+
+    force_remove "${fifo_dir}"
+    if (( pipeline_failed != 0 || sign_rc != 0 )); then
+        force_remove "${output_file}"
+        force_remove "${sig_file}"
+        return 1
+    fi
+}
+
 install_secureboot_keys() {
     local target_root="${1}"
 

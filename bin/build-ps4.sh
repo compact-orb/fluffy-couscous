@@ -195,14 +195,13 @@ log_info "Raw disk image allocated size before packaging: ${raw_allocated_size}"
 
 log_info "Compressing raw disk image into ${OUTPUT_FILE}"
 package_start="$(date +%s)"
-package_sparse_image "${RAW_IMAGE}" "${OUTPUT_FILE}"
+write_and_sign_stream "${OUTPUT_FILE}" "${OUTPUT_SIG_FILE}" \
+    package_sparse_image "${RAW_IMAGE}" -
 package_elapsed="$(( $(date +%s) - package_start ))"
 archive_size="$(du --human-readable "${OUTPUT_FILE}" | awk '{print $1}')"
 log_info "Packaged ${OUTPUT_FILE} (${archive_size}) in ${package_elapsed}s"
 
 # === Upload ===
-
-sign_file "${OUTPUT_FILE}" "${OUTPUT_SIG_FILE}"
 
 upload_to_storageto "${OUTPUT_FILE}" "${OUTPUT_SIG_FILE}"
 

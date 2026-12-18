@@ -329,6 +329,99 @@ decrypted="$(decrypt_resume_file "{capture_dir}/{enc_name}")"
         self.assertTrue((capture_dir / f"{enc_name}.sig").is_file())
         self.assertEqual(list(self.tmp.rglob("*.img.tar.zst")), [])
 
+    def test_write_and_sign_stream_produces_verifiable_archive_and_sig(
+        self,
+    ) -> None:
+        work_tmp = self.tmp / "stream-tmp"
+        work_tmp.mkdir()
+        src_dir = self.tmp / "src"
+        src_dir.mkdir()
+        (src_dir / "disk.raw").write_bytes(b"gce-raw-image-payload\n" * 1024)
+        out_file = self.tmp / "gce-test.tar.gz"
+        sig_file = self.tmp / "gce-test.tar.gz.sig"
+        pub_key_file = self.tmp / "signing-pub.asc"
+        verify_home = self.tmp / "verify-gnupg"
+        verify_home.mkdir(mode=0o700)
+
+        script = f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+import_signing_key
+gpg --armor --batch --export --output "{pub_key_file}"
+
+TMPDIR="{work_tmp}" write_and_sign_stream "{out_file}" "{sig_file}" \\
+    tar --create --directory="{src_dir}" --file=- \\
+    --format=oldgnu --gzip --sparse "disk.raw"
+
+verify_file "{sig_file}" "{out_file}" "{pub_key_file}"
+
+GNUPGHOME="{verify_home}" gpg --batch --import "{pub_key_file}"
+GNUPGHOME="{verify_home}" gpg --batch --verify "{sig_file}" "{out_file}"
+"""
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env(),
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertTrue(out_file.is_file())
+        self.assertTrue(sig_file.is_file())
+        self.assertEqual(list(work_tmp.iterdir()), [])
+
+    def test_write_and_sign_stream_fails_closed_and_cleans_partials(
+        self,
+    ) -> None:
+        work_tmp = self.tmp / "fail-tmp"
+        work_tmp.mkdir()
+        out_file = self.tmp / "partial.tar.gz"
+        sig_file = self.tmp / "partial.tar.gz.sig"
+
+        cases = [
+            ("producer", "", "bash -c 'printf partial; exit 7'"),
+            ("tee", "tee() { return 1; }", "printf 'payload'"),
+            ("sign_file", "sign_file() { return 1; }", "printf 'payload'"),
+            (
+                "import_key",
+                "import_signing_key() { return 1; }",
+                "printf 'payload'",
+            ),
+        ]
+        for name, extra_stub, producer_cmd in cases:
+            with self.subTest(case=name):
+                out_file.unlink(missing_ok=True)
+                sig_file.unlink(missing_ok=True)
+                script = f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+import_signing_key() {{ :; }}
+sign_file() {{ cat > /dev/null; printf 'sig' > "$2"; }}
+{extra_stub}
+
+if TMPDIR="{work_tmp}" write_and_sign_stream "{out_file}" "{sig_file}" \\
+    {producer_cmd}; then
+    exit 0
+fi
+exit 42
+"""
+                result = subprocess.run(
+                    ["bash", "-c", script],
+                    capture_output=True,
+                    check=False,
+                    env=self._base_env(),
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 42, msg=result.stderr)
+                self.assertFalse(out_file.exists())
+                self.assertFalse(sig_file.exists())
+                self.assertEqual(list(work_tmp.iterdir()), [])
+
     def test_bootstrap_and_lifecycle_unmount_signing_keys(self) -> None:
         bootstrap = (REPO_ROOT / "bin" / "bootstrap.sh").read_text(
             encoding="utf-8"

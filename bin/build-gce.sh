@@ -212,16 +212,16 @@ else
     tar_compress_args=(--gzip --sparse)
 fi
 
+image_sig_file="${image_file}.sig"
+
 log_info "Compressing raw disk image into ${image_file} (GNU oldgnu format)"
 package_start="$(date +%s)"
-tar --create --directory="${RAW_DIR}" --file="${image_file}" \
+write_and_sign_stream "${image_file}" "${image_sig_file}" \
+    tar --create --directory="${RAW_DIR}" --file=- \
     --format=oldgnu "${tar_compress_args[@]}" "disk.raw"
 package_elapsed="$(( $(date +%s) - package_start ))"
 archive_size="$(du --human-readable "${image_file}" | awk '{print $1}')"
 log_info "Packaged ${image_file} (${archive_size}) in ${package_elapsed}s"
-
-image_sig_file="${image_file}.sig"
-sign_file "${image_file}" "${image_sig_file}"
 
 upload_to_storageto "${image_file}" "${image_sig_file}"
 

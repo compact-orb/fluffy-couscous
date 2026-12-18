@@ -864,10 +864,23 @@ class TestSparseImagePackaging(unittest.TestCase):
         text = (REPO_ROOT / "bin" / "build-ps4.sh").read_text(encoding="utf-8")
         self.assertIn('OUTPUT_FILE="${PS4_DIR}/linux.img.tar.zst"', text)
         self.assertIn(
-            'package_sparse_image "${RAW_IMAGE}" "${OUTPUT_FILE}"', text
+            'write_and_sign_stream "${OUTPUT_FILE}" "${OUTPUT_SIG_FILE}" \\\n'
+            '    package_sparse_image "${RAW_IMAGE}" -',
+            text,
         )
+        self.assertNotIn('sign_file "${OUTPUT_FILE}"', text)
         self.assertNotRegex(text, re.compile(r"^\s*zstd\b", re.MULTILINE))
         self.assertNotIn("${RAW_IMAGE}.zst", text)
+
+    def test_build_gce_uses_single_pass_write_and_sign_stream(self) -> None:
+        text = (REPO_ROOT / "bin" / "build-gce.sh").read_text(encoding="utf-8")
+        self.assertIn(
+            'write_and_sign_stream "${image_file}" "${image_sig_file}" \\\n'
+            '    tar --create --directory="${RAW_DIR}" --file=- \\\n'
+            '    --format=oldgnu "${tar_compress_args[@]}" "disk.raw"',
+            text,
+        )
+        self.assertNotIn('sign_file "${image_file}"', text)
 
     def test_readme_matches_ps4_artifact_and_sparse_tar_extraction(
         self,
