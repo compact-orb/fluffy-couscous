@@ -2441,12 +2441,13 @@ handle_build_timeout() {
     local profile="${2}"
     local timeout="${3}"
     local resume_id="${4}"
+    local no_resume_save="${5:-0}"
 
     log_warn "Build timed out after ${timeout}"
     unmount_binary_packages_chroot
     unmount_repos
 
-    if [[ -n "${resume_id}" ]]; then
+    if [[ -n "${resume_id}" ]] && (( no_resume_save == 0 )); then
         local publish_rc=0
         local upload_rc=0
         (
@@ -2482,6 +2483,13 @@ handle_build_timeout() {
 
         unmount_binary_packages
         exit 0
+    fi
+
+    if (( no_resume_save == 1 )); then
+        log_error "Final attempt timed out; skipping resume snapshot upload"
+        if [[ -n "${resume_id}" ]]; then
+            clear_resume_stage "${profile}" "${resume_id}" "stage3"
+        fi
     fi
 
     local upload_rc=0

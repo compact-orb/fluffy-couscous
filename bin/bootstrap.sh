@@ -38,6 +38,8 @@ cli_define_flag "RESUME" "-R|--resume" \
     "Resume build from a saved snapshot" 0
 cli_define_flag "NO_JOBS" "--no-jobs" \
     "Disable parallel emerge jobs (force 1 instead of nproc)" 0
+cli_define_flag "NO_RESUME_SAVE" "--no-resume-save" \
+    "Skip resume snapshot upload on timeout and exit 124" 0
 
 cli_parse "${@}"
 if [[ -z "${SEED_STAGE}" ]]; then
@@ -51,7 +53,7 @@ if [[ -z "${SEED_STAGE}" ]]; then
     fi
 fi
 readonly SEED_ARCH SEED_NAME SEED_STAGE PROFILE WORKAROUND SKIP_BINHOST_FIX \
-    TIMEOUT START_TIME RESUME_ID RESUME NO_JOBS
+    TIMEOUT START_TIME RESUME_ID RESUME NO_JOBS NO_RESUME_SAVE
 init_timeout_deadline "${TIMEOUT}" "${START_TIME}"
 init_build_parallelism "${NO_JOBS}"
 
@@ -192,10 +194,18 @@ if [[ "${resume_phase}" != "stage3" && \
         if (( seed_exit == 124 )); then
             log_warn "Seed update timed out (${TIMEOUT} budget)"
             unmount_repos
-            if [[ -n "${RESUME_ID}" ]]; then
+            if [[ -n "${RESUME_ID}" ]] && (( NO_RESUME_SAVE == 0 )); then
                 publish_resume_stage "${SEED_DIR}" "${PROFILE}" \
                     "${RESUME_ID}" "seed-update" || exit 1
                 exit 0
+            fi
+            if (( NO_RESUME_SAVE == 1 )); then
+                log_error "Final attempt timed out during seed update;" \
+                    "skipping resume snapshot upload"
+                if [[ -n "${RESUME_ID}" ]]; then
+                    clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
+                        "seed-update"
+                fi
             fi
             exit 124
         elif (( seed_exit != 0 )); then
@@ -216,7 +226,8 @@ if [[ "${resume_phase}" != "stage3" && \
             install_secureboot_keys "${SEED_DIR}"
         fi
 
-        if [[ -n "${RESUME_ID}" ]] && ! has_enough_timeout 600; then
+        if [[ -n "${RESUME_ID}" ]] && (( NO_RESUME_SAVE == 0 )) && \
+            ! has_enough_timeout 600; then
             log_info "Seed update finished with <= 10m remaining;" \
                 "uploading seed-ready snapshot and stopping."
             unmount_repos
@@ -260,12 +271,20 @@ if [[ "${resume_phase}" != "stage3" && \
     if (( stage1_exit == 124 )); then
         log_warn "Stage 1 build timed out (${TIMEOUT} budget)"
         unmount_repos
-        if [[ -n "${RESUME_ID}" ]]; then
+        if [[ -n "${RESUME_ID}" ]] && (( NO_RESUME_SAVE == 0 )); then
             publish_resume_stage "${SEED_DIR}" "${PROFILE}" \
                 "${RESUME_ID}" "stage1" || exit 1
             clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
                 "seed-ready" "seed-update"
             exit 0
+        fi
+        if (( NO_RESUME_SAVE == 1 )); then
+            log_error "Final attempt timed out during Stage 1;" \
+                "skipping resume snapshot upload"
+            if [[ -n "${RESUME_ID}" ]]; then
+                clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
+                    "stage1" "seed-ready" "seed-update"
+            fi
         fi
         exit 124
     elif (( stage1_exit != 0 )); then
@@ -291,7 +310,8 @@ if [[ "${resume_phase}" != "stage3" && \
     force_remove "${SEED_CRIU_DIR}"
     force_remove "${STAGE_DIR}/var/cache/edb"
 
-    if [[ -n "${RESUME_ID}" ]] && ! has_enough_timeout 600; then
+    if [[ -n "${RESUME_ID}" ]] && (( NO_RESUME_SAVE == 0 )) && \
+        ! has_enough_timeout 600; then
         log_info "Stage 1 finished with <= 10m remaining;" \
             "uploading stage3-init snapshot and stopping."
         publish_resume_stage "${STAGE_DIR}" "${PROFILE}" \
@@ -358,7 +378,7 @@ if (( stage3_exit == 124 )); then
             "stage3-init" "stage1" "seed-ready" "seed-update"
     fi
     handle_build_timeout "${STAGE_DIR}" "${PROFILE}" \
-        "${TIMEOUT}" "${RESUME_ID}"
+        "${TIMEOUT}" "${RESUME_ID}" "${NO_RESUME_SAVE}"
 elif (( stage3_exit != 0 )); then
     if [[ -n "${RESUME_ID}" ]]; then
         clear_resume_stage "${PROFILE}" "${RESUME_ID}" \

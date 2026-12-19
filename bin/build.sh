@@ -37,6 +37,8 @@ cli_define_flag "RESUME" "-R|--resume" \
     "Resume build from a saved snapshot" 0
 cli_define_flag "NO_JOBS" "--no-jobs" \
     "Disable parallel emerge jobs (force 1 instead of nproc)" 0
+cli_define_flag "NO_RESUME_SAVE" "--no-resume-save" \
+    "Skip resume snapshot upload on timeout and exit 124" 0
 
 cli_parse "${@}"
 validate_package_atoms "${PACKAGES}" "--packages"
@@ -54,7 +56,8 @@ elif (( CLEAN_BINPKGS == 1 )); then
     exit 1
 fi
 readonly PROFILE PACKAGES PRE_PACKAGES USEPKG_EXCLUDE CLEAN_BINPKGS \
-    SKIP_BINHOST_FIX TIMEOUT START_TIME RESUME_ID RESUME NO_JOBS
+    SKIP_BINHOST_FIX TIMEOUT START_TIME RESUME_ID RESUME NO_JOBS \
+    NO_RESUME_SAVE
 
 # === Environment Preparation ===
 
@@ -116,7 +119,7 @@ CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
 
 if (( build_exit == 124 )); then
     handle_build_timeout "${STAGE_DIR}" "${PROFILE}" \
-        "${TIMEOUT}" "${RESUME_ID}"
+        "${TIMEOUT}" "${RESUME_ID}" "${NO_RESUME_SAVE}"
 elif (( build_exit != 0 )); then
     handle_build_failure "${STAGE_DIR}" "${PROFILE}" \
         "${RESUME_ID}" "${build_exit}"

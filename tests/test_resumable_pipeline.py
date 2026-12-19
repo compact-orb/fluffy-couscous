@@ -2164,5 +2164,617 @@ check_required_commands() {
         )
 
 
+class TestFinalAttemptExhaustion(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="final-attempt-test-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _extract_run_script(block: str, step_name: str) -> str:
+        match = re.search(
+            rf"name:\s*{re.escape(step_name)}\n.*?run:\s*\|\n"
+            r"((?:[ ]{6,}.*\n|\n)+)",
+            block,
+            flags=re.DOTALL,
+        )
+        if match is None:
+            raise AssertionError(f"Step {step_name!r} run block not found")
+        lines = match.group(1).splitlines()
+        indents = [
+            len(line) - len(line.lstrip(" "))
+            for line in lines
+            if line.strip()
+        ]
+        min_indent = min(indents)
+        return "\n".join(
+            line[min_indent:] if len(line) >= min_indent else ""
+            for line in lines
+        )
+
+    def test_profile_workflow_passes_allow_resume_save_and_fails_cleanup(
+        self,
+    ) -> None:
+        text = PROFILE_YML.read_text(encoding="utf-8")
+        for attempt in range(1, 8):
+            block = TestResumableWorkflowStructure._extract_job_block(
+                text, f"attempt-{attempt}"
+            )
+            self.assertIn(
+                f"allow_resume_save: ${{{{ inputs.max_attempts > {attempt}"
+                " }}",
+                block,
+            )
+        attempt8 = TestResumableWorkflowStructure._extract_job_block(
+            text, "attempt-8"
+        )
+        self.assertIn('allow_resume_save: "false"', attempt8)
+
+        cleanup = TestResumableWorkflowStructure._extract_job_block(
+            text, "cleanup"
+        )
+        self.assertIn("EXHAUSTED:", cleanup)
+        for attempt in range(1, 8):
+            self.assertIn(f"inputs.max_attempts == {attempt} &&", cleanup)
+            self.assertIn(
+                f"needs.attempt-{attempt}.outputs.has_resume == 'true'",
+                cleanup,
+            )
+        self.assertIn("inputs.max_attempts >= 8 &&", cleanup)
+        self.assertIn("needs.attempt-8.outputs.has_resume == 'true'", cleanup)
+        self.assertIn('if [[ "${EXHAUSTED}" == "true" ]]; then', cleanup)
+        self.assertIn("exit 1", cleanup)
+
+    def test_cleanup_step_exits_nonzero_on_defensive_exhaustion(self) -> None:
+        text = PROFILE_YML.read_text(encoding="utf-8")
+        cleanup = TestResumableWorkflowStructure._extract_job_block(
+            text, "cleanup"
+        )
+        run_script = self._extract_run_script(cleanup, "Purge Run Snapshots")
+        run_script = run_script.replace("${{ github.run_id }}", "77777")
+
+        for exhausted, expected_rc in (("true", 1), ("false", 0)):
+            with self.subTest(exhausted=exhausted):
+                calls_log = self.tmp / f"cleanup-calls-{exhausted}.log"
+                wrapper = (
+                    "set -euo pipefail\n"
+                    f'cd "{REPO_ROOT}"\n'
+                    "s3_rclone() {\n"
+                    f'    printf "%s\\n" "$*" >> "{calls_log}"\n'
+                    "}\n"
+                    + run_script
+                )
+                # Override s3_rclone after sourcing lib/build.sh.
+                wrapper = wrapper.replace(
+                    "source lib/build.sh",
+                    "source lib/build.sh\n"
+                    "s3_rclone() {\n"
+                    f'    printf "%s\\n" "$*" >> "{calls_log}"\n'
+                    "}",
+                )
+                env = os.environ.copy()
+                env.update(
+                    {
+                        "EXHAUSTED": exhausted,
+                        "MODE": "update",
+                        "S3_SECRET_ACCESS_KEY": "dummy",
+                        "TARGET_PROFILE": (
+                            "automatic-journey:amd64/x86-64-v3/gnome"
+                        ),
+                    }
+                )
+                res = subprocess.run(
+                    ["bash", "-c", wrapper],
+                    capture_output=True,
+                    check=False,
+                    env=env,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, expected_rc, msg=res.stderr)
+                calls = calls_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(calls), 1, msg=calls)
+                self.assertIn(
+                    "stage3-amd64-x86-64-v3-gnome-resume-77777.*", calls[0]
+                )
+                if exhausted == "true":
+                    self.assertIn("exhausted max_attempts", res.stderr)
+
+    def test_composite_action_arg_gating_for_hosted_and_self_hosted(
+        self,
+    ) -> None:
+        text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        self.assertIn("allow_resume_save:", text)
+        self.assertIn(
+            "ALLOW_RESUME_SAVE: ${{ inputs.allow_resume_save }}", text
+        )
+        run_script = self._extract_run_script(
+            text, "Run ${{ fromJson(inputs.config).mode }}.sh"
+        )
+        run_script = run_script.replace("${{ github.run_id }}", "55555")
+
+        cases = [
+            ("build", "true", "true", "1", True, False, False),
+            ("build", "true", "false", "8", True, True, True),
+            ("update", "true", "false", "4", True, True, True),
+            ("bootstrap", "true", "false", "1", True, True, False),
+            ("build", "false", "true", "1", False, False, False),
+            ("update", "false", "false", "1", False, False, False),
+            ("bootstrap", "false", "false", "1", False, False, False),
+        ]
+        for (
+            mode,
+            github_hosted,
+            allow_save,
+            attempt_num,
+            expect_resume_id,
+            expect_no_save,
+            expect_resume,
+        ) in cases:
+            with self.subTest(
+                mode=mode,
+                github_hosted=github_hosted,
+                allow_save=allow_save,
+                attempt_num=attempt_num,
+            ):
+                args_log = self.tmp / (
+                    f"args-{mode}-{github_hosted}-{allow_save}"
+                    f"-{attempt_num}.log"
+                )
+                gh_out = self.tmp / (
+                    f"ghout-{mode}-{github_hosted}-{allow_save}"
+                    f"-{attempt_num}.log"
+                )
+                gh_out.write_text("", encoding="utf-8")
+                resume_file = self.tmp / "resume-stage"
+                resume_file.unlink(missing_ok=True)
+                wrapper = (
+                    "set -euo pipefail\n"
+                    "sudo() {\n"
+                    '    if [[ "${1:-}" == "mkdir" ]]; then\n'
+                    "        return 0\n"
+                    "    fi\n"
+                    '    if [[ "${1:-}" == --preserve-env=* ]]; then\n'
+                    "        shift\n"
+                    "    fi\n"
+                    f'    printf "%s\\n" "$@" > "{args_log}"\n'
+                    "    return 0\n"
+                    "}\n"
+                    + run_script
+                )
+                env = os.environ.copy()
+                env.update(
+                    {
+                        "ALLOW_RESUME_SAVE": allow_save,
+                        "ATTEMPT_NUM": attempt_num,
+                        "BINPKGS_HOST_DIR": "",
+                        "BUILD_TIMEOUT": "330m",
+                        "BUILD_USEPKG_EXCLUDE": "",
+                        "CLEAN_BINPKGS": "false",
+                        "CRIU_CPU_CLAMP": "auto",
+                        "FIX_BINHOST": "true",
+                        "GITHUB_HOSTED": github_hosted,
+                        "GITHUB_OUTPUT": str(gh_out),
+                        "INPUT_PACKAGES": "",
+                        "INPUT_PRE_PACKAGES": "",
+                        "JOB_START_TIME": "1700000000",
+                        "MODE": mode,
+                        "NO_JOBS": "false",
+                        "RESUME_ENCRYPTION_KEY": "k",
+                        "RESUME_STAGE_FILE": str(resume_file),
+                        "S3_SECRET_ACCESS_KEY": "k",
+                        "SECUREBOOT_KEY": "k",
+                        "SEED_ARCH": "",
+                        "SEED_NAME": "",
+                        "SEED_STAGE": "",
+                        "SIGNING_KEY": "k",
+                        "SKIP_SYSTEM": "false",
+                        "STORAGETO_KEY": "",
+                        "SUDO_PRESERVE_ENV": (
+                            "SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,"
+                            "STORAGETO_KEY,RESUME_ENCRYPTION_KEY,"
+                            "CRIU_CPU_CLAMP,RESUME_STAGE_FILE,BINPKGS_HOST_DIR"
+                        ),
+                        "TARGET_PROFILE": (
+                            "automatic-journey:amd64/x86-64-v3/gnome"
+                        ),
+                        "WORKAROUND": "false",
+                    }
+                )
+                res = subprocess.run(
+                    ["bash", "-c", wrapper],
+                    capture_output=True,
+                    check=False,
+                    env=env,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                argv = args_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(argv[0], f"bin/{mode}.sh")
+                if expect_resume_id:
+                    self.assertIn("--resume-id=55555", argv)
+                else:
+                    self.assertFalse(
+                        any(a.startswith("--resume-id") for a in argv),
+                        msg=argv,
+                    )
+                if expect_no_save:
+                    self.assertIn("--no-resume-save", argv)
+                else:
+                    self.assertNotIn("--no-resume-save", argv)
+                if expect_resume:
+                    self.assertIn("--resume", argv)
+                else:
+                    self.assertNotIn("--resume", argv)
+
+    def test_handle_build_timeout_no_resume_save_and_self_hosted(self) -> None:
+        for label, resume_id, no_resume_save, expect_clear in (
+            ("hosted_final_attempt", "98765", "1", True),
+            ("self_hosted_no_resume_id", "", "0", False),
+        ):
+            with self.subTest(case=label):
+                events_log = self.tmp / f"timeout-events-{label}.log"
+                resume_file = self.tmp / f"resume-stage-{label}"
+                stage_dir = self.tmp / f"stage-{label}"
+                stage_dir.mkdir()
+                script = f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+export RESUME_STAGE_FILE="{resume_file}"
+EVENTS_LOG="{events_log}"
+_record() {{
+    local IFS=' '
+    printf '%s\\n' "$*" >> "${{EVENTS_LOG}}"
+}}
+
+unmount_binary_packages_chroot() {{ _record "unmount_binpkgs_chroot"; }}
+unmount_repos() {{ _record "unmount_repos"; }}
+publish_resume_stage() {{ _record "publish_resume_stage" "$@"; }}
+clear_resume_stage() {{
+    shift 2
+    _record "clear_resume_stage" "$@"
+}}
+upload_mounted_binary_packages() {{ _record "upload_binpkgs"; }}
+unmount_binary_packages() {{ _record "unmount_binpkgs"; }}
+s3_rclone_copy_files() {{ _record "failure_log_upload"; }}
+
+handle_build_timeout "{stage_dir}" "gentoo:default/linux/amd64/23.0" \
+    "330m" "{resume_id}" "{no_resume_save}"
+"""
+                res = subprocess.run(
+                    ["bash", "-c", script],
+                    capture_output=True,
+                    check=False,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 124, msg=res.stderr)
+                self.assertFalse(resume_file.exists())
+                events = events_log.read_text(encoding="utf-8").splitlines()
+                self.assertFalse(
+                    any(e.startswith("publish_resume_stage") for e in events),
+                    msg=events,
+                )
+                self.assertNotIn("failure_log_upload", events)
+                self.assertIn("upload_binpkgs", events)
+                self.assertIn("unmount_binpkgs", events)
+                if expect_clear:
+                    self.assertIn("clear_resume_stage stage3", events)
+                    self.assertIn(
+                        "Final attempt timed out; skipping resume snapshot",
+                        res.stderr,
+                    )
+                else:
+                    self.assertFalse(
+                        any(
+                            e.startswith("clear_resume_stage") for e in events
+                        ),
+                        msg=events,
+                    )
+
+    def _run_stage_script(
+        self,
+        script_name: str,
+        *,
+        chroot_exit: int,
+        extra_args: list[str],
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        repo_dir = self.tmp / f"repo-{script_name}-{chroot_exit}"
+        if repo_dir.exists():
+            shutil.rmtree(repo_dir)
+        (repo_dir / "bin").mkdir(parents=True)
+        (repo_dir / "lib").mkdir(parents=True)
+        (repo_dir / "config").mkdir(parents=True)
+        (repo_dir / "keys").mkdir(parents=True)
+
+        shutil.copy2(
+            REPO_ROOT / "bin" / script_name, repo_dir / "bin" / script_name
+        )
+        shutil.copy2(
+            REPO_ROOT / "lib" / "common.sh", repo_dir / "lib" / "common.sh"
+        )
+        shutil.copy2(
+            REPO_ROOT / "config" / "env", repo_dir / "config" / "env"
+        )
+        events_log = self.tmp / f"events-{script_name}-{chroot_exit}.log"
+        events_log.unlink(missing_ok=True)
+        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        stubs = f"""
+EVENTS_LOG="{events_log}"
+_record() {{
+    local IFS=' '
+    printf '%s\\n' "$*" >> "${{EVENTS_LOG}}"
+}}
+init_stage_build() {{
+    STAGE_DIR="${{BUILD_DIR}}/stage"
+    mkdir --parents "${{STAGE_DIR}}"
+    cpus=2
+    make_jobs=2
+    emerge_jobs=2
+    _record "init_stage_build" "$5" "$6"
+}}
+get_remaining_timeout() {{ printf '300s\\n'; }}
+chroot_run() {{
+    _record "chroot_run"
+    return {chroot_exit}
+}}
+unmount_binary_packages_chroot() {{ _record "unmount_binpkgs_chroot"; }}
+unmount_repos() {{ _record "unmount_repos"; }}
+publish_resume_stage() {{ _record "publish_resume_stage" "$4"; }}
+clear_resume_stage() {{
+    shift 2
+    _record "clear_resume_stage" "$@"
+}}
+upload_mounted_binary_packages() {{ _record "upload_binpkgs"; }}
+unmount_binary_packages() {{ _record "unmount_binpkgs"; }}
+finish_stage_build() {{
+    _record "finish_stage_build" "$3" "$4"
+}}
+"""
+        (repo_dir / "lib" / "build.sh").write_text(
+            build_sh + "\n" + stubs, encoding="utf-8"
+        )
+        cmd = [
+            "bash",
+            str(repo_dir / "bin" / script_name),
+            "--profile",
+            "gentoo:default/linux/amd64/23.0",
+            "--packages",
+            "app-misc/hello",
+            "--timeout",
+            "330m",
+            "--resume",
+            "--resume-id",
+            "98765",
+            *extra_args,
+        ]
+        res = subprocess.run(
+            cmd, capture_output=True, check=False, text=True
+        )
+        events = (
+            events_log.read_text(encoding="utf-8").splitlines()
+            if events_log.exists()
+            else []
+        )
+        return res, events
+
+    def test_build_and_update_no_resume_save_timeout_and_success(self) -> None:
+        for script_name in ("build.sh", "update.sh"):
+            with self.subTest(script=script_name, outcome="timeout"):
+                res, events = self._run_stage_script(
+                    script_name,
+                    chroot_exit=124,
+                    extra_args=["--no-resume-save"],
+                )
+                self.assertEqual(res.returncode, 124, msg=res.stderr)
+                self.assertIn("init_stage_build 1 98765", events)
+                self.assertIn("clear_resume_stage stage3", events)
+                self.assertIn("upload_binpkgs", events)
+                self.assertIn("unmount_binpkgs", events)
+                self.assertFalse(
+                    any(e.startswith("publish_resume_stage") for e in events),
+                    msg=events,
+                )
+
+            with self.subTest(script=script_name, outcome="success"):
+                res, events = self._run_stage_script(
+                    script_name,
+                    chroot_exit=0,
+                    extra_args=["--no-resume-save"],
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                self.assertIn("init_stage_build 1 98765", events)
+                self.assertTrue(
+                    any(
+                        e.startswith("finish_stage_build 98765")
+                        for e in events
+                    ),
+                    msg=events,
+                )
+
+    def _run_bootstrap_exhaustion(
+        self,
+        *,
+        seed_exit: int = 0,
+        stage1_exit: int = 0,
+        stage3_exit: int = 0,
+        timeout: str = "330m",
+        start_time: int | None = None,
+        extra_args: list[str] | None = None,
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        if start_time is None:
+            start_time = int(time.time()) - 60
+        repo_dir = self.tmp / (
+            f"bootstrap-{seed_exit}-{stage1_exit}-{stage3_exit}-{timeout}"
+        )
+        if repo_dir.exists():
+            shutil.rmtree(repo_dir)
+        (repo_dir / "bin").mkdir(parents=True)
+        (repo_dir / "lib").mkdir(parents=True)
+        (repo_dir / "config").mkdir(parents=True)
+        (repo_dir / "keys").mkdir(parents=True)
+
+        shutil.copy2(
+            REPO_ROOT / "bin" / "bootstrap.sh",
+            repo_dir / "bin" / "bootstrap.sh",
+        )
+        shutil.copy2(
+            REPO_ROOT / "lib" / "common.sh", repo_dir / "lib" / "common.sh"
+        )
+        shutil.copy2(
+            REPO_ROOT / "config" / "env", repo_dir / "config" / "env"
+        )
+        events_log = repo_dir / "events.log"
+        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        stubs = f"""
+EVENTS_LOG="{events_log}"
+SEED_CALL=0
+_record() {{
+    local IFS=' '
+    printf '%s\\n' "$*" >> "${{EVENTS_LOG}}"
+}}
+check_root() {{ :; }}
+check_required_commands() {{ :; }}
+chroot_install_file() {{ :; }}
+chroot_create_directory() {{ mkdir --parents "$2"; }}
+prepare_chroot_environment() {{
+    mkdir --parents "${{BUILD_DIR}}/seed/tmp/stage/var/cache/edb"
+}}
+remove_portage_configuration() {{ :; }}
+configure_portage() {{ :; }}
+install_secureboot_keys() {{ :; }}
+install_portage_gpg_key() {{ :; }}
+mount_repos() {{ :; }}
+unmount_repos() {{ _record "unmount_repos"; }}
+unmount_signing_keys() {{ _record "unmount_signing_keys"; }}
+start_binary_packages_mount() {{ :; }}
+finish_binary_packages_mount() {{ :; }}
+unmount_binary_packages_chroot() {{ _record "unmount_binpkgs_chroot"; }}
+upload_mounted_binary_packages() {{ _record "upload_binpkgs"; }}
+unmount_binary_packages() {{ _record "unmount_binpkgs"; }}
+chroot_run() {{
+    local target_dir="$1"
+    local cmd="$2"
+    if [[ "${{target_dir}}" == "${{STAGE_DIR}}" ]]; then
+        _record "chroot_run" "stage3"
+        return {stage3_exit}
+    fi
+    if [[ "${{cmd}}" == *"--getbinpkg"* ]]; then
+        _record "chroot_run" "seed-update"
+        return {seed_exit}
+    fi
+    if [[ "${{cmd}}" == *"baselayout"* ]]; then
+        return 0
+    fi
+    mkdir --parents "${{SEED_STAGE_BIND_DIR}}/var/cache/edb"
+    _record "chroot_run" "stage1"
+    return {stage1_exit}
+}}
+publish_resume_stage() {{ _record "publish_resume_stage" "$4"; }}
+clear_resume_stage() {{
+    shift 2
+    _record "clear_resume_stage" "$@"
+}}
+finish_stage_build() {{
+    shift 3
+    _record "finish_stage_build" "$@"
+}}
+"""
+        (repo_dir / "lib" / "build.sh").write_text(
+            build_sh + "\n" + stubs, encoding="utf-8"
+        )
+        cmd = [
+            "bash",
+            str(repo_dir / "bin" / "bootstrap.sh"),
+            "--profile",
+            "gentoo:default/linux/amd64/23.0",
+            "--arch",
+            "amd64",
+            "--timeout",
+            timeout,
+            "--start-time",
+            str(start_time),
+            "--resume-id",
+            "12345",
+            *(extra_args or []),
+        ]
+        res = subprocess.run(cmd, capture_output=True, check=False, text=True)
+        events = (
+            events_log.read_text(encoding="utf-8").splitlines()
+            if events_log.exists()
+            else []
+        )
+        return res, events
+
+    def test_bootstrap_no_resume_save_skips_low_budget_and_exits_124(
+        self,
+    ) -> None:
+        now = int(time.time())
+        with self.subTest(case="skips_low_budget_stops"):
+            res, events = self._run_bootstrap_exhaustion(
+                timeout="10m",
+                start_time=now - 1,
+                extra_args=["--no-resume-save"],
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertFalse(
+                any(e.startswith("publish_resume_stage") for e in events),
+                msg=events,
+            )
+            self.assertIn("chroot_run seed-update", events)
+            self.assertIn("chroot_run stage1", events)
+            self.assertIn("chroot_run stage3", events)
+            self.assertIn(
+                "finish_stage_build stage3 stage3-init stage1 seed-ready"
+                " seed-update",
+                events,
+            )
+
+        with self.subTest(case="seed_update_timeout"):
+            res, events = self._run_bootstrap_exhaustion(
+                seed_exit=124,
+                extra_args=["--no-resume-save"],
+            )
+            self.assertEqual(res.returncode, 124, msg=res.stderr)
+            self.assertFalse(
+                any(e.startswith("publish_resume_stage") for e in events),
+                msg=events,
+            )
+            self.assertIn("clear_resume_stage seed-update", events)
+
+        with self.subTest(case="stage1_timeout"):
+            res, events = self._run_bootstrap_exhaustion(
+                stage1_exit=124,
+                extra_args=["--no-resume-save"],
+            )
+            self.assertEqual(res.returncode, 124, msg=res.stderr)
+            self.assertFalse(
+                any(e.startswith("publish_resume_stage") for e in events),
+                msg=events,
+            )
+            self.assertIn(
+                "clear_resume_stage stage1 seed-ready seed-update", events
+            )
+
+        with self.subTest(case="stage3_timeout"):
+            res, events = self._run_bootstrap_exhaustion(
+                stage3_exit=124,
+                extra_args=["--no-resume-save"],
+            )
+            self.assertEqual(res.returncode, 124, msg=res.stderr)
+            self.assertFalse(
+                any(e.startswith("publish_resume_stage") for e in events),
+                msg=events,
+            )
+            self.assertIn(
+                "clear_resume_stage stage3-init stage1 seed-ready seed-update",
+                events,
+            )
+            self.assertIn("clear_resume_stage stage3", events)
+            self.assertIn("upload_binpkgs", events)
+            self.assertIn("unmount_binpkgs", events)
+
+
 if __name__ == "__main__":
     unittest.main()
