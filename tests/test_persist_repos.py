@@ -180,27 +180,32 @@ class TestPersistReposStatic(unittest.TestCase):
         for script_path in (BUILD_GCE_SH, BUILD_OCI_SH):
             with self.subTest(script=script_path.name):
                 text = script_path.read_text(encoding="utf-8")
-                self.assertIn(
-                    'readonly REPO_STAGING_DIR='
-                    '"${TARGET_ROOT}/var/db/.repos-tmp"',
-                    text,
-                )
-                subvol_pos = text.index("mount_target_subvolumes")
-                stage_pos = text.index(
-                    'mount_target_repo_staging "${REPO_STAGING_DIR}"'
-                )
-                prep_pos = text.index("prepare_chroot_environment")
-                finalize_pos = text.index(
-                    'finalize_target_portage "${TARGET_ROOT}" "${PROFILE}"'
-                    ' "move" \\\n    "${REPO_STAGING_DIR}"'
-                )
-                unmount_pos = text.index(
-                    'unmount_target_repo_staging "${REPO_STAGING_DIR}"'
-                )
-                self.assertLess(subvol_pos, stage_pos)
-                self.assertLess(stage_pos, prep_pos)
-                self.assertLess(prep_pos, finalize_pos)
-                self.assertLess(finalize_pos, unmount_pos)
+                self.assertIn("build_cloud_disk_image", text)
+
+        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        cloud_start = build_sh.index("build_cloud_disk_image() {")
+        cloud_end = build_sh.index("\n}\n", cloud_start)
+        cloud_body = build_sh[cloud_start:cloud_end]
+        self.assertIn(
+            'local repo_staging_dir="${target_root}/var/db/.repos-tmp"',
+            cloud_body,
+        )
+        subvol_pos = cloud_body.index("mount_target_subvolumes")
+        stage_pos = cloud_body.index(
+            'mount_target_repo_staging "${repo_staging_dir}"'
+        )
+        prep_pos = cloud_body.index("prepare_chroot_environment")
+        finalize_pos = cloud_body.index(
+            'finalize_target_portage "${target_root}" "${profile}"'
+            ' "move" \\\n        "${repo_staging_dir}"'
+        )
+        unmount_pos = cloud_body.index(
+            'unmount_target_repo_staging "${repo_staging_dir}"'
+        )
+        self.assertLess(subvol_pos, stage_pos)
+        self.assertLess(stage_pos, prep_pos)
+        self.assertLess(prep_pos, finalize_pos)
+        self.assertLess(finalize_pos, unmount_pos)
 
         ps4_text = BUILD_PS4_SH.read_text(encoding="utf-8")
         self.assertIn(
