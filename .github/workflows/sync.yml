@@ -10,6 +10,7 @@ jobs:
   sync:
     name: Sync
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -20,44 +21,82 @@ jobs:
           GH_TOKEN: ${{ secrets.SYNC_FORK_PAT }}
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
+          run_sync_target() {
+            local label="${1}"
+            shift
+            local attempt=1
+            local max_attempts="${SYNC_MAX_ATTEMPTS:-3}"
+            local delay="${SYNC_RETRY_DELAY:-5}"
+            local rc=0
+
+            while (( attempt <= max_attempts )); do
+              rc=0
+              if "${@}" 2>&1 \
+                | awk -v p="[${label}] " '{ print p $0; fflush() }'; then
+                rc="${PIPESTATUS[0]}"
+              else
+                rc="${PIPESTATUS[0]}"
+              fi
+              if (( rc == 0 )); then
+                return 0
+              fi
+              if (( attempt < max_attempts )); then
+                printf '[%s] Attempt %d/%d failed (exit %d); ' \
+                  "${label}" "${attempt}" "${max_attempts}" "${rc}" >&2
+                printf 'retrying in %ds...\n' "${delay}" >&2
+                if (( delay > 0 )); then
+                  sleep "${delay}"
+                fi
+                delay=$(( delay * 2 ))
+              fi
+              attempt=$(( attempt + 1 ))
+            done
+
+            return "${rc}"
+          }
+
           gh auth setup-git
 
           pids=()
           (
-            gh repo sync "${{ github.repository_owner }}/gentoo-mirror" \
-              --branch "stable" \
-              --force \
-              --source "gentoo-mirror/gentoo"
+            run_sync_target "gentoo-mirror" \
+              gh repo sync "${{ github.repository_owner }}/gentoo-mirror" \
+                --branch "stable" \
+                --force \
+                --source "gentoo-mirror/gentoo"
           ) &
           pids+=("$!")
 
           (
-            ./bin/sync-overlay.sh \
-              --branch "master" \
-              --fork "${{ github.repository_owner }}/guru" \
-              --overlay "guru" \
-              --sign \
-              --upstream "gentoo/guru"
+            run_sync_target "guru" \
+              ./bin/sync-overlay.sh \
+                --branch "master" \
+                --fork "${{ github.repository_owner }}/guru" \
+                --overlay "guru" \
+                --sign \
+                --upstream "gentoo/guru"
           ) &
           pids+=("$!")
 
           (
-            ./bin/sync-overlay.sh \
-              --branch "master" \
-              --fork "${{ github.repository_owner }}/steam-overlay" \
-              --overlay "steam-overlay" \
-              --sign \
-              --upstream "anyc/steam-overlay"
+            run_sync_target "steam-overlay" \
+              ./bin/sync-overlay.sh \
+                --branch "master" \
+                --fork "${{ github.repository_owner }}/steam-overlay" \
+                --overlay "steam-overlay" \
+                --sign \
+                --upstream "anyc/steam-overlay"
           ) &
           pids+=("$!")
 
           (
-            ./bin/sync-overlay.sh \
-              --branch "master" \
-              --fork "${{ github.repository_owner }}/gentoo-zh" \
-              --overlay "gentoo-zh" \
-              --sign \
-              --upstream "gentoo-zh/overlay"
+            run_sync_target "gentoo-zh" \
+              ./bin/sync-overlay.sh \
+                --branch "master" \
+                --fork "${{ github.repository_owner }}/gentoo-zh" \
+                --overlay "gentoo-zh" \
+                --sign \
+                --upstream "gentoo-zh/overlay"
           ) &
           pids+=("$!")
 

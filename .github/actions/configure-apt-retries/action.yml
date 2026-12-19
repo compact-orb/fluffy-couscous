@@ -1,0 +1,15 @@
+name: "Configure APT Retries"
+description: "Configure bounded APT download retries and timeouts"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Configure APT Retries and Timeouts
+      shell: bash
+      run: |
+        sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null <<'EOF'
+        Acquire::Retries "5";
+        Acquire::http::Timeout "30";
+        Acquire::https::Timeout "30";
+        DPkg::Lock::Timeout "60";
+        EOF

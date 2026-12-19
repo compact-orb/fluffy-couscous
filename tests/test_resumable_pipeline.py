@@ -819,6 +819,23 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         ):
             self.assertIn(required_pkg, keep_pkgs)
 
+    def test_configure_apt_retries_runs_before_apt_install(self) -> None:
+        targets = [
+            ATTEMPT_ACTION_YML,
+            WORKFLOWS_DIR / "build-oci.yml",
+            WORKFLOWS_DIR / "build-gce.yml",
+            WORKFLOWS_DIR / "build-install.yml",
+            WORKFLOWS_DIR / "build-ps4.yml",
+        ]
+        for path in targets:
+            with self.subTest(file=path.name):
+                text = path.read_text(encoding="utf-8")
+                apt_cfg = "uses: ./.github/actions/configure-apt-retries"
+                apt_inst = "uses: eclipse-score/apt-install@"
+                self.assertIn(apt_cfg, text)
+                self.assertIn(apt_inst, text)
+                self.assertLess(text.index(apt_cfg), text.index(apt_inst))
+
     def test_composite_action_uses_heuristic_btrfs_compression(self) -> None:
         text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
         self.assertNotIn("compress-force=zstd:3", text)
@@ -1637,6 +1654,7 @@ out="$(decrypt_resume_file - < "{enc_file}")"
         tamper_stream: bool = False,
         sign_with_other_key: bool = False,
         fail_stage: str = "",
+        fail_cat_times: int = 0,
         stream_sleep: float = 0.0,
         verify_sleep: float = 0.0,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, Path]]:
@@ -1654,6 +1672,7 @@ out="$(decrypt_resume_file - < "{enc_file}")"
         github_env.write_text("", encoding="utf-8")
         events_log = case_dir / "events.log"
         resume_dir_listing = case_dir / "resume_listing.log"
+        cat_attempts_file = case_dir / "cat_attempts.txt"
         bin_dir = case_dir / "bin"
         bin_dir.mkdir()
 
@@ -1766,7 +1785,15 @@ case "$subcmd" in
   cat)
     printf 'rclone_cat_start %s\\n' "$*" >> "{events_log}"
     ls -A "{resume_dir}" >> "{resume_dir_listing}" 2>/dev/null || true
-    if [[ "{fail_stage}" == "s3_rclone_cat" ]]; then
+    cat_count=0
+    if [[ -f "{cat_attempts_file}" ]]; then
+      cat_count="$(cat "{cat_attempts_file}")"
+    fi
+    cat_count=$(( cat_count + 1 ))
+    printf '%d\\n' "${{cat_count}}" > "{cat_attempts_file}"
+    if [[ "{fail_stage}" == "s3_rclone_cat" ]] \
+      || (( {fail_cat_times} > 0 && cat_count <= {fail_cat_times} )); then
+      : > "{resume_extract_dir}/partial.stale"
       exit 1
     fi
     if [[ "{stream_sleep}" != "0.0" ]]; then
@@ -1869,6 +1896,7 @@ decrypt_resume_file() {{
         env["SUDO_PRESERVE_ENV"] = "S3_SECRET_ACCESS_KEY,RESUME_ENCRYPTION_KEY"
         env["GITHUB_WORKSPACE"] = str(workspace)
         env["GITHUB_ENV"] = str(github_env)
+        env["RESUME_RETRY_DELAY"] = "0"
 
         proc = subprocess.run(
             ["bash", "-e", "-c", rewritten],
@@ -2018,6 +2046,23 @@ decrypt_resume_file() {{
             elapsed,
             phase_sleep * 1.9,
             msg=f"Expected overlapped verify+stream, got {elapsed:.2f}s",
+        )
+
+    def test_streaming_restore_retries_transient_s3_cat_and_cleans_extract(
+        self,
+    ) -> None:
+        proc, paths = self._run_action_download_step(
+            mode="build",
+            resume_stage="stage3",
+            fail_cat_times=2,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        events = paths["events_log"].read_text(encoding="utf-8").splitlines()
+        cat_starts = [e for e in events if e.startswith("rclone_cat_start ")]
+        self.assertEqual(len(cat_starts), 3)
+        self.assertTrue((paths["root_dir"] / "btrfs.img").is_file())
+        self.assertFalse(
+            (paths["root_dir"] / "tmp" / "resume-extract").exists()
         )
 
 
