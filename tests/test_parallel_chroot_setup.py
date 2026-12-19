@@ -1451,11 +1451,22 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
             text = script_path.read_text(encoding="utf-8")
             self.assertIn("init_stage_build", text)
 
-        # All four image builders use prepare_chroot_environment.
+        # Image builders use prepare_chroot_environment directly or via
+        # build_cloud_disk_image.
+        build_sh_text = BUILD_SH.read_text(encoding="utf-8")
+        cloud_start = build_sh_text.index("build_cloud_disk_image() {")
+        cloud_end = build_sh_text.index("\n}\n", cloud_start)
+        cloud_helper = build_sh_text[cloud_start:cloud_end]
+        self.assertIn("prepare_chroot_environment", cloud_helper)
+        self.assertNotIn("fetch_project_stage", cloud_helper)
+
         for script_path in IMAGE_BUILDERS:
             text = script_path.read_text(encoding="utf-8")
-            self.assertIn("prepare_chroot_environment", text)
             self.assertNotIn("fetch_project_stage", text)
+            if script_path.name in ("build-gce.sh", "build-oci.sh"):
+                self.assertIn("build_cloud_disk_image", text)
+            else:
+                self.assertIn("prepare_chroot_environment", text)
 
         # bin/bootstrap.sh uses prepare_chroot_environment in Phase 1 and
         # split-phase binpkg mount in both Phase 3 branches.
@@ -1485,6 +1496,23 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
         )
 
     def test_disk_image_builders_start_binpkg_mount_after_unshare(self) -> None:
+        build_sh_text = BUILD_SH.read_text(encoding="utf-8")
+        reexec_start = build_sh_text.index(
+            "reexec_private_mount_namespace() {"
+        )
+        reexec_end = build_sh_text.index("\n}\n", reexec_start)
+        self.assertIn(
+            "unshare --mount --propagation private",
+            build_sh_text[reexec_start:reexec_end],
+        )
+
+        cloud_start = build_sh_text.index("build_cloud_disk_image() {")
+        cloud_end = build_sh_text.index("\n}\n", cloud_start)
+        cloud_helper = build_sh_text[cloud_start:cloud_end]
+        self.assertIn("truncate ", cloud_helper)
+        self.assertIn("managed_losetup ", cloud_helper)
+        self.assertIn("prepare_chroot_environment", cloud_helper)
+
         disk_builders = (
             REPO_ROOT / "bin" / "build-gce.sh",
             REPO_ROOT / "bin" / "build-oci.sh",
@@ -1494,16 +1522,19 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
         for script_path in disk_builders:
             text = script_path.read_text(encoding="utf-8")
             self.assertIn(early_call, text, msg=str(script_path))
-            unshare_idx = text.index("unshare --mount --propagation private")
-            unshare_end = text.index("\nfi\n", unshare_idx)
+            reexec_idx = text.index("reexec_private_mount_namespace ")
             mount_idx = text.index(early_call)
-            truncate_idx = text.index("truncate ")
-            losetup_idx = text.index("managed_losetup ")
-            prepare_idx = text.index("prepare_chroot_environment")
-            self.assertLess(unshare_end, mount_idx, msg=str(script_path))
-            self.assertLess(mount_idx, truncate_idx, msg=str(script_path))
-            self.assertLess(mount_idx, losetup_idx, msg=str(script_path))
-            self.assertLess(mount_idx, prepare_idx, msg=str(script_path))
+            self.assertLess(reexec_idx, mount_idx, msg=str(script_path))
+            if script_path.name in ("build-gce.sh", "build-oci.sh"):
+                cloud_idx = text.index("build_cloud_disk_image")
+                self.assertLess(mount_idx, cloud_idx, msg=str(script_path))
+            else:
+                truncate_idx = text.index("truncate ")
+                losetup_idx = text.index("managed_losetup ")
+                prepare_idx = text.index("prepare_chroot_environment")
+                self.assertLess(mount_idx, truncate_idx, msg=str(script_path))
+                self.assertLess(mount_idx, losetup_idx, msg=str(script_path))
+                self.assertLess(mount_idx, prepare_idx, msg=str(script_path))
 
         build_install_text = (
             REPO_ROOT / "bin" / "build-install.sh"

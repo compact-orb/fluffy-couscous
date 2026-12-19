@@ -445,12 +445,19 @@ wait_for_partition_devices "{devs[0]}" "{missing_p1}" "{missing_p2}"
 
         for script_name in ("build-gce.sh", "build-oci.sh"):
             text = (REPO_ROOT / "bin" / script_name).read_text(encoding="utf-8")
-            self.assertIn("wait_for_partition_devices", text)
-            self.assertLess(
-                text.index("wait_for_partition_devices"),
-                text.index("mkfs.fat -F 32"),
-            )
+            self.assertIn("build_cloud_disk_image", text)
             self.assertNotIn("partx --update", text)
+
+        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        helper_start = build_sh.index("build_cloud_disk_image() {")
+        helper_end = build_sh.index("\n}\n", helper_start)
+        helper_body = build_sh[helper_start:helper_end]
+        self.assertIn("wait_for_partition_devices", helper_body)
+        self.assertLess(
+            helper_body.index("wait_for_partition_devices"),
+            helper_body.index("mkfs.fat -F 32"),
+        )
+        self.assertNotIn("partx --update", helper_body)
 
 
 if __name__ == "__main__":
