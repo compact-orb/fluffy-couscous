@@ -442,7 +442,7 @@ finish_binary_packages_mount "{stage_dir}"
             proc_mounts.write_text("", encoding="utf-8")
             events_log = root / "events.log"
 
-            phase_sleep = 0.35
+            phase_sleep = 0.6
             script = f"""
 required_commands=()
 S3_ACCESS_KEY_ID="test-key"
@@ -454,6 +454,7 @@ BINPKGS_HOST_DIR="{host_binpkgs}"
 source "{common_sh}"
 source "{build_sh}"
 _PROC_MOUNTS_FILE="{proc_mounts}"
+_BINPKG_REFRESH_POLL_INTERVAL="0.05"
 
 rclone() {{
     if [[ "${{1:-}}" == "rc" ]]; then
