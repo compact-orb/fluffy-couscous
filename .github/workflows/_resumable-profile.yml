@@ -439,7 +439,7 @@ jobs:
             include="*-${profile_slug}-resume-${{ github.run_id }}.*"
           fi
           s3_rclone delete --include="${include}" \
-            ":s3:${S3_BUCKET_NAME}/resumes/" || true
+            ":s3:${S3_BUCKET_NAME}/resumes/"
           if [[ "${EXHAUSTED}" == "true" ]]; then
             log_error "Profile ${TARGET_PROFILE} exhausted max_attempts" \
               "without completing"
