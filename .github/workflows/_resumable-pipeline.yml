@@ -167,7 +167,7 @@ jobs:
           source lib/build.sh
           # Delete unfinished resume snapshots older than 24 hours
           s3_rclone delete --min-age="24h" \
-            ":s3:${S3_BUCKET_NAME}/resumes/" || true
+            ":s3:${S3_BUCKET_NAME}/resumes/"
 
   profile:
     name: ${{ matrix.profile }}

@@ -95,11 +95,17 @@ if (( RESUME == 1 )); then
         log_error "Resume requested but no resume ID provided"
         exit 1
     fi
-    if ! resume_phase="$(resolve_resume_stage "${PROFILE}" \
+    resolve_rc=0
+    resume_phase="$(resolve_resume_stage "${PROFILE}" \
         "${RESUME_ID}" "stage3" "stage3-init" "stage1" \
-        "seed-ready" "seed-update")"; then
+        "seed-ready" "seed-update")" || resolve_rc="${?}"
+    if (( resolve_rc == 1 )); then
         log_error "No resume snapshot found for ${PROFILE} (${RESUME_ID})"
         exit 1
+    elif (( resolve_rc != 0 )); then
+        log_error "Failed to query S3 for resume snapshots of" \
+            "${PROFILE} (${RESUME_ID})"
+        exit "${resolve_rc}"
     fi
 fi
 
@@ -200,7 +206,11 @@ if [[ "${resume_phase}" != "stage3" && \
             exit 124
         elif (( seed_exit != 0 )); then
             if [[ -n "${RESUME_ID}" ]]; then
-                clear_resume_stage "${PROFILE}" "${RESUME_ID}" "seed-update"
+                if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
+                    "seed-update"; then
+                    log_warn "Failed to clear seed-update resume snapshot;" \
+                        "continuing failure cleanup"
+                fi
             fi
             unmount_repos
             unmount_signing_keys
@@ -270,8 +280,11 @@ if [[ "${resume_phase}" != "stage3" && \
         exit 124
     elif (( stage1_exit != 0 )); then
         if [[ -n "${RESUME_ID}" ]]; then
-            clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-                "stage1" "seed-ready" "seed-update"
+            if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
+                "stage1" "seed-ready" "seed-update"; then
+                log_warn "Failed to clear stage1 resume snapshots;" \
+                    "continuing failure cleanup"
+            fi
         fi
         unmount_repos
         unmount_signing_keys
@@ -361,8 +374,11 @@ if (( stage3_exit == 124 )); then
         "${TIMEOUT}" "${RESUME_ID}"
 elif (( stage3_exit != 0 )); then
     if [[ -n "${RESUME_ID}" ]]; then
-        clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-            "stage3-init" "stage1" "seed-ready" "seed-update"
+        if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
+            "stage3-init" "stage1" "seed-ready" "seed-update"; then
+            log_warn "Failed to clear prior resume snapshots;" \
+                "continuing failure cleanup"
+        fi
     fi
     handle_build_failure "${STAGE_DIR}" "${PROFILE}" \
         "${RESUME_ID}" "${stage3_exit}"

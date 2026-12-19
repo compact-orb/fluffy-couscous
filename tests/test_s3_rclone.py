@@ -167,5 +167,156 @@ fi
         )
 
 
+class TestS3FailClosedChecks(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="s3-fail-closed-test-"))
+        self.mock_bin = self.tmp / "bin"
+        self.mock_bin.mkdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_mock_rclone(self, body: str) -> None:
+        path = self.mock_bin / "rclone"
+        path.write_text(
+            f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+
+    def _run_bash(self, script: str) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env["TMPDIR"] = str(self.tmp)
+        env["PATH"] = f"{self.mock_bin}:{env.get('PATH', '')}"
+        env["S3_SECRET_ACCESS_KEY"] = "test-secret"
+        return subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+
+    def test_has_resume_stage_distinguishes_not_found_from_s3_error(
+        self,
+    ) -> None:
+        profile = "automatic-journey:amd64/x86-64-v3/gnome"
+        expected = "stage3-amd64-x86-64-v3-gnome-resume-101.img.tar.zst.gpg"
+        cases = [
+            ("found", f'printf "%s\\n" "{expected}"', 0, 0, False),
+            ("empty_lsf", "", 0, 1, False),
+            (
+                "rclone_dir_not_found",
+                "printf 'dir not found\\n' >&2",
+                3,
+                1,
+                False,
+            ),
+            (
+                "rclone_file_not_found",
+                "printf 'not found\\n' >&2",
+                4,
+                1,
+                False,
+            ),
+            ("s3_auth_error", "printf 'AccessDenied\\n' >&2", 1, 2, True),
+            (
+                "s3_transport_error",
+                "printf 'connection reset\\n' >&2",
+                7,
+                2,
+                True,
+            ),
+        ]
+        for label, body, rclone_rc, expected_rc, expect_err in cases:
+            with self.subTest(case=label):
+                self._write_mock_rclone(f"{body}\nexit {rclone_rc}")
+                script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+rc=0
+has_resume_stage "{profile}" "101" "stage3" || rc="$?"
+exit "${{rc}}"
+"""
+                res = self._run_bash(script)
+                self.assertEqual(res.returncode, expected_rc, msg=res.stderr)
+                if expect_err:
+                    self.assertIn("Failed to check resume stage", res.stderr)
+                else:
+                    self.assertNotIn("Failed to check resume stage", res.stderr)
+
+    def test_list_and_resolve_propagate_s3_lsf_errors(self) -> None:
+        profile = "automatic-journey:amd64/x86-64-v3/gnome"
+        # Not-found exit codes (3, 4) yield empty list and resolve rc=1.
+        for nf_rc in (3, 4):
+            with self.subTest(not_found_rc=nf_rc):
+                self._write_mock_rclone(
+                    f"printf 'directory not found\\n' >&2\nexit {nf_rc}"
+                )
+                script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+out="$(list_resume_objects "202")"
+[[ -z "${{out}}" ]]
+profiles="$(list_resumable_profiles "202" "stage3" "{profile}")"
+[[ -z "${{profiles}}" ]]
+rc=0
+resolve_resume_stage "{profile}" "202" "stage3" || rc="$?"
+exit "${{rc}}"
+"""
+                res = self._run_bash(script)
+                self.assertEqual(res.returncode, 1, msg=res.stderr)
+                self.assertNotIn("Failed to list resume objects", res.stderr)
+
+        # Transport/auth errors (e.g. exit 1, 7) propagate rc=2 everywhere.
+        for err_rc in (1, 7):
+            with self.subTest(error_rc=err_rc):
+                self._write_mock_rclone(
+                    f"printf 'S3 endpoint unreachable\\n' >&2\nexit {err_rc}"
+                )
+                for fn_call in (
+                    'list_resume_objects "202"',
+                    f'resolve_resume_stage "{profile}" "202" "stage3"',
+                    f'list_resumable_profiles "202" "stage3" "{profile}"',
+                ):
+                    script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+rc=0
+{fn_call} || rc="$?"
+exit "${{rc}}"
+"""
+                    res = self._run_bash(script)
+                    self.assertEqual(res.returncode, 2, msg=res.stderr)
+                    self.assertIn("S3 endpoint unreachable", res.stderr)
+                    self.assertIn("Failed to list resume objects", res.stderr)
+
+    def test_clear_resume_stage_surfaces_s3_delete_errors(self) -> None:
+        self._write_mock_rclone(
+            "printf 'AccessDenied on delete\\n' >&2\nexit 1"
+        )
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+clear_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "303" "stage3"
+"""
+        res = self._run_bash(script)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("AccessDenied on delete", res.stderr)
+        self.assertIn("Failed to delete resume snapshot(s)", res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

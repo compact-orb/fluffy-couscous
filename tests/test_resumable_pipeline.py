@@ -342,6 +342,127 @@ s3_rclone() {{
         )
         self.assertEqual(list(self.tmp.glob("tmp.*")), [])
 
+    def test_aborts_before_rcat_when_btrfs_sync_or_remount_ro_fails(
+        self,
+    ) -> None:
+        cases = (
+            (
+                "btrfs_sync",
+                "btrfs() { return 1; }",
+                "Failed to sync /mnt/btrfs",
+            ),
+            (
+                "remount_ro",
+                "mount() { return 1; }",
+                "Failed to remount /mnt/btrfs read-only",
+            ),
+        )
+        for label, stub, expected_msg in cases:
+            with self.subTest(failure=label):
+                self.call_log.unlink(missing_ok=True)
+                self.resume_stage_file.unlink(missing_ok=True)
+                result = self._run_publish_resume_stage(
+                    stage_type="stage3",
+                    resume_stage_file=str(self.resume_stage_file),
+                    use_or_list=True,
+                    extra_stubs=stub,
+                )
+                self.assertEqual(result.returncode, 42, msg=result.stderr)
+                self.assertIn(expected_msg, result.stderr)
+                self.assertFalse(self.call_log.exists())
+                self.assertFalse(self.resume_stage_file.exists())
+
+    def test_fstrim_failure_warns_and_continues(self) -> None:
+        result = self._run_publish_resume_stage(
+            stage_type="stage3",
+            resume_stage_file=str(self.resume_stage_file),
+            extra_stubs="fstrim() { return 1; }",
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("fstrim /mnt/btrfs failed", result.stderr)
+        calls = self.call_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual([c.split()[0] for c in calls], ["rcat", "copy"])
+
+    def test_rollback_delete_failure_logs_warning(self) -> None:
+        cases = (
+            (
+                "rcat_and_delete_fail",
+                1,
+                "Failed to remove partial resume object",
+            ),
+            (
+                "sig_copy_and_delete_fail",
+                2,
+                "Failed to remove orphaned resume object",
+            ),
+        )
+        for label, fail_call, expected_warn in cases:
+            with self.subTest(case=label):
+                self.call_log.unlink(missing_ok=True)
+                self.resume_stage_file.unlink(missing_ok=True)
+                stubs = """
+s3_rclone_delete_files() {
+    printf 'delete-failed\\n' >&2
+    return 1
+}
+"""
+                result = self._run_publish_resume_stage(
+                    stage_type="stage3",
+                    resume_stage_file=str(self.resume_stage_file),
+                    fail_on_call=fail_call,
+                    use_or_list=True,
+                    extra_stubs=stubs,
+                )
+                self.assertEqual(result.returncode, 42, msg=result.stderr)
+                self.assertIn(expected_warn, result.stderr)
+                self.assertFalse(self.resume_stage_file.exists())
+
+    def test_handle_build_failure_logs_clear_error_without_blocking_uploads(
+        self,
+    ) -> None:
+        events_log = self.tmp / "failure-events.log"
+        script = f"""
+set -euo pipefail
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+clear_resume_stage() {{
+    printf 'clear_resume_stage\\n' >> "{events_log}"
+    return 1
+}}
+upload_mounted_binary_packages() {{
+    printf 'upload_binpkgs\\n' >> "{events_log}"
+}}
+unmount_binary_packages() {{ :; }}
+unmount_repos() {{ :; }}
+unmount_signing_keys() {{ :; }}
+remove_portage_configuration() {{ :; }}
+upload_portage_failure_logs() {{
+    printf 'upload_logs:%s\\n' "$1" >> "{events_log}"
+}}
+force_remove() {{ :; }}
+_failure_hooks=()
+
+handle_build_failure "{self.target_root}" \
+    "automatic-journey:amd64/x86-64-v3/gnome" "55555" "13"
+"""
+        env = os.environ.copy()
+        env["TMPDIR"] = str(self.tmp)
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 13, msg=res.stderr)
+        self.assertIn("Failed to clear stage3 resume snapshot", res.stderr)
+        events = events_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            events,
+            ["clear_resume_stage", "upload_binpkgs", "upload_logs:13"],
+        )
+
     def test_fails_closed_on_pipeline_stage_errors(self) -> None:
         enc_name = (
             "stage3-default-linux-amd64-23.0-resume-98765.img.tar.zst.gpg"
@@ -608,7 +729,8 @@ class TestResumableWorkflowStructure(unittest.TestCase):
             r'\s*storageto:\s*"false"',
         )
         self.assertIn('s3_rclone delete --min-age="24h"', prune_block)
-        self.assertIn('":s3:${S3_BUCKET_NAME}/resumes/" || true', prune_block)
+        self.assertIn('":s3:${S3_BUCKET_NAME}/resumes/"', prune_block)
+        self.assertNotIn("|| true", prune_block)
 
         self.assertIn("needs: setup", profile_block)
         self.assertNotIn("prune", profile_block)
@@ -671,6 +793,9 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         self.assertIn(
             'include="*-${profile_slug}-resume-${{ github.run_id }}.*"', text
         )
+        cleanup_block = self._extract_job_block(text, "cleanup")
+        self.assertIn('":s3:${S3_BUCKET_NAME}/resumes/"', cleanup_block)
+        self.assertNotIn("|| true", cleanup_block)
 
     def test_composite_action_single_checkout_and_unshadowed_tools(
         self,
@@ -1387,6 +1512,55 @@ finish_stage_build() {{
         self.assertLess(cfg_idx, sb_idx, msg=events)
         self.assertLess(sb_idx, seed_idx, msg=events)
         self.assertEqual(events.count("configure_portage stage1"), 1)
+
+    def test_resume_distinguishes_s3_error_from_missing_snapshot(
+        self,
+    ) -> None:
+        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        cases = (
+            (
+                "missing_snapshot",
+                4,
+                1,
+                "No resume snapshot found",
+            ),
+            (
+                "s3_outage",
+                7,
+                2,
+                "Failed to query S3 for resume snapshots",
+            ),
+        )
+        for label, rclone_rc, expected_rc, expected_msg in cases:
+            with self.subTest(case=label):
+                stubs = f"""
+check_root() {{ :; }}
+check_required_commands() {{ :; }}
+s3_rclone() {{
+    printf 'simulated rclone rc %d\\n' "{rclone_rc}" >&2
+    return {rclone_rc}
+}}
+"""
+                (self.repo_dir / "lib" / "build.sh").write_text(
+                    build_sh + "\n" + stubs, encoding="utf-8"
+                )
+                env = os.environ.copy()
+                env["TMPDIR"] = str(self.tmp)
+                res = subprocess.run(
+                    [
+                        "bash",
+                        str(self.repo_dir / "bin" / "bootstrap.sh"),
+                        "--profile=automatic-journey:amd64/x86-64-v3/gnome",
+                        "--resume",
+                        "--resume-id=12345",
+                    ],
+                    capture_output=True,
+                    check=False,
+                    env=env,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, expected_rc, msg=res.stderr)
+                self.assertIn(expected_msg, res.stderr)
 
 
 class TestStreamingResumeRestore(unittest.TestCase):

@@ -62,13 +62,21 @@ class TestBatchTransfers(unittest.TestCase):
         self,
         *,
         lsf_output: str = "",
+        lsf_rc: int = 0,
+        cat_output: str = "",
+        cat_rc: int = 4,
         rcat_out: Path | None = None,
         copy_capture_dir: Path | None = None,
         fail_subcmd: str = "",
+        fail_copy_call: int = 0,
         check_no_tar_zst: bool = False,
     ) -> None:
         lsf_file = self.tmp / "lsf-output.txt"
         lsf_file.write_text(lsf_output, encoding="utf-8")
+        cat_file = self.tmp / "cat-output.txt"
+        cat_file.write_text(cat_output, encoding="utf-8")
+        copy_count_file = self.tmp / "copy-count.txt"
+        copy_count_file.write_text("0\n", encoding="utf-8")
         rcat_target = str(rcat_out) if rcat_out is not None else "/dev/null"
         capture_dir = str(copy_capture_dir) if copy_capture_dir else ""
         check_flag = "1" if check_no_tar_zst else "0"
@@ -85,16 +93,16 @@ for arg in "$@"; do
     if [[ "${{prev}}" == "--files-from-raw" ]]; then
         files_list="${{arg}}"
         cat "${{arg}}" >> "{self.files_from_log}"
-    elif [[ "${{prev}}" == "--checkers" || \
-        "${{prev}}" == "--multi-thread-streams" || \
-        "${{prev}}" == "--s3-chunk-size" || \
-        "${{prev}}" == "--s3-upload-concurrency" || \
-        "${{prev}}" == "--transfers" || \
+    elif [[ "${{prev}}" == "--checkers" || \\
+        "${{prev}}" == "--multi-thread-streams" || \\
+        "${{prev}}" == "--s3-chunk-size" || \\
+        "${{prev}}" == "--s3-upload-concurrency" || \\
+        "${{prev}}" == "--transfers" || \\
         "${{prev}}" == "--include" ]]; then
         :
-    elif [[ -z "${{subcmd}}" && ( "${{arg}}" == "copy" || \
-        "${{arg}}" == "delete" || "${{arg}}" == "lsf" || \
-        "${{arg}}" == "rcat" ) ]]; then
+    elif [[ -z "${{subcmd}}" && ( "${{arg}}" == "copy" || \\
+        "${{arg}}" == "delete" || "${{arg}}" == "lsf" || \\
+        "${{arg}}" == "rcat" || "${{arg}}" == "cat" ) ]]; then
         subcmd="${{arg}}"
     elif [[ -n "${{subcmd}}" && "${{arg}}" != -* ]]; then
         positional+=("${{arg}}")
@@ -110,14 +118,32 @@ fi
 if [[ -n "{fail_subcmd}" && "${{subcmd}}" == "{fail_subcmd}" ]]; then
     exit 1
 fi
+if [[ "${{subcmd}}" == "copy" ]]; then
+    count="$(cat "{copy_count_file}")"
+    count=$((count + 1))
+    printf '%s\\n' "${{count}}" > "{copy_count_file}"
+    if (( {fail_copy_call} > 0 && count == {fail_copy_call} )); then
+        exit 1
+    fi
+fi
 if [[ "${{subcmd}}" == "lsf" ]]; then
+    if (( {lsf_rc} != 0 )); then
+        exit {lsf_rc}
+    fi
     cat "{lsf_file}"
+elif [[ "${{subcmd}}" == "cat" ]]; then
+    if (( {cat_rc} != 0 )); then
+        printf 'object not found\\n' >&2
+        exit {cat_rc}
+    fi
+    cat "{cat_file}"
 elif [[ "${{subcmd}}" == "rcat" ]]; then
     cat > "{rcat_target}"
-elif [[ "${{subcmd}}" == "copy" && -n "{capture_dir}" && \
+elif [[ "${{subcmd}}" == "copy" && -n "{capture_dir}" && \\
     -n "${{files_list}}" && "${{#positional[@]}}" -ge 1 ]]; then
     src_dir="${{positional[0]}}"
     while IFS= read -r rel_file; do
+        mkdir --parents "$(dirname "{capture_dir}/${{rel_file}}")"
         cp "${{src_dir}}/${{rel_file}}" "{capture_dir}/${{rel_file}}"
     done < "${{files_list}}"
 fi
@@ -125,7 +151,7 @@ fi
         )
 
     def test_fetch_project_stage_batches_download_before_verify(self) -> None:
-        self._install_mock_rclone()
+        self._install_mock_rclone(cat_rc=4)
         target_root = self.tmp / "stage"
         script = f"""
 set -euo pipefail
@@ -133,29 +159,34 @@ IFS=$'\\n\\t'
 source "{REPO_ROOT}/lib/common.sh"
 
 verify_file() {{
-    printf 'verify:%s:%s:%s\\n' "$(basename "$1")" "$(basename "$2")" \
+    printf 'verify:%s:%s:%s\\n' "$(basename "$1")" "$(basename "$2")" \\
         "$(basename "$3")" >> "{self.order_log}"
 }}
 tar_extract() {{
     printf 'extract:%s\\n' "$(basename "$1")" >> "{self.order_log}"
 }}
 
-fetch_project_stage "{target_root}" \
+fetch_project_stage "{target_root}" \\
     "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
 """
         res = self._run_bash(script)
         self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("falling back to legacy root archive", res.stderr)
 
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(calls), 1)
-        self.assertIn("--checkers 16", calls[0])
-        self.assertIn("--multi-thread-streams 16", calls[0])
-        self.assertIn("--s3-chunk-size 32M", calls[0])
-        self.assertIn("--s3-upload-concurrency 8", calls[0])
-        self.assertIn("--transfers 16", calls[0])
-        self.assertIn(" copy ", calls[0])
-        self.assertIn("--files-from-raw", calls[0])
-        self.assertIn("--no-traverse", calls[0])
+        self.assertEqual(len(calls), 2)
+        self.assertIn(" cat ", calls[0])
+        self.assertTrue(
+            calls[0].endswith("/stage3-amd64-x86-64-v3-gnome.latest.asc")
+        )
+        self.assertIn("--checkers 16", calls[1])
+        self.assertIn("--multi-thread-streams 16", calls[1])
+        self.assertIn("--s3-chunk-size 32M", calls[1])
+        self.assertIn("--s3-upload-concurrency 8", calls[1])
+        self.assertIn("--transfers 16", calls[1])
+        self.assertIn(" copy ", calls[1])
+        self.assertIn("--files-from-raw", calls[1])
+        self.assertIn("--no-traverse", calls[1])
 
         files = self.files_from_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(
@@ -170,6 +201,7 @@ fetch_project_stage "{target_root}" \
         self.assertEqual(
             order,
             [
+                "rclone",
                 "rclone",
                 "verify:stage3-amd64-x86-64-v3-gnome.tar.zst.sig:"
                 "stage3-amd64-x86-64-v3-gnome.tar.zst:signing.asc",
@@ -206,13 +238,18 @@ exit {exit_code}
         return chattr_log
 
     def _install_mock_rclone_stage(
-        self, *, exit_code: int = 0
+        self, *, exit_code: int = 0, cat_rc: int = 4
     ) -> Path:
         dst_log = self.tmp / "rclone-dst.log"
         self._write_mock_executable(
             "rclone",
             f"""
 printf '%s\\n' "$*" >> "{self.call_log}"
+for arg in "$@"; do
+    if [[ "${{arg}}" == "cat" ]]; then
+        exit {cat_rc}
+    fi
+done
 printf 'rclone\\n' >> "{self.order_log}"
 dst="${{@: -1}}"
 printf '%s\\n' "${{dst}}" >> "{dst_log}"
@@ -220,6 +257,7 @@ prev=""
 for arg in "$@"; do
     if [[ "${{prev}}" == "--files-from-raw" ]]; then
         while IFS= read -r fname; do
+            mkdir --parents "$(dirname "${{dst}}/${{fname}}")"
             printf 'dummy' > "${{dst}}/${{fname}}"
         done < "${{arg}}"
     fi
@@ -501,6 +539,11 @@ sign_file() {{
     payload="$(cat)"
     printf 'sig:%s' "${{payload}}" > "$2"
 }}
+clearsign_text() {{
+    local payload
+    payload="$(cat)"
+    printf 'clearsigned:%s\\n' "${{payload}}" > "$1"
+}}
 
 publish_stage_archive "{target_root}" \\
     "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
@@ -516,7 +559,7 @@ publish_stage_archive "{target_root}" \\
         )
 
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 4, msg=calls)
         for call in calls:
             self.assertIn("--checkers 16", call)
             self.assertIn("--multi-thread-streams 16", call)
@@ -524,17 +567,27 @@ publish_stage_archive "{target_root}" \\
             self.assertIn("--s3-upload-concurrency 8", call)
             self.assertIn("--transfers 16", call)
         self.assertIn(" rcat ", calls[0])
-        self.assertTrue(
-            calls[0].endswith("/stage3-amd64-x86-64-v3-gnome.tar.zst")
+        self.assertRegex(
+            calls[0],
+            r"/stages/amd64-x86-64-v3-gnome/[0-9TZ-]+/"
+            r"stage3-amd64-x86-64-v3-gnome\.tar\.zst$",
         )
         self.assertIn(" copy ", calls[1])
         self.assertIn("--files-from-raw", calls[1])
         self.assertIn("--no-traverse", calls[1])
+        self.assertIn("/stages/amd64-x86-64-v3-gnome/", calls[1])
+        self.assertIn(" copy ", calls[2])
+        self.assertIn("--files-from-raw", calls[2])
+        self.assertIn("--no-traverse", calls[2])
+        self.assertIn(" lsf --dirs-only ", calls[3])
 
         files = self.files_from_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(
             files,
-            ["stage3-amd64-x86-64-v3-gnome.tar.zst.sig"],
+            [
+                "stage3-amd64-x86-64-v3-gnome.tar.zst.sig",
+                "stage3-amd64-x86-64-v3-gnome.latest.asc",
+            ],
         )
         self.assertEqual(
             rcat_out.read_text(encoding="utf-8"),
@@ -544,6 +597,12 @@ publish_stage_archive "{target_root}" \\
         self.assertEqual(
             sig_out.read_text(encoding="utf-8"),
             "sig:streamed-archive-bytes",
+        )
+        ptr_out = capture_dir / "stage3-amd64-x86-64-v3-gnome.latest.asc"
+        self.assertRegex(
+            ptr_out.read_text(encoding="utf-8").strip(),
+            r"^clearsigned:stages/amd64-x86-64-v3-gnome/[0-9TZ-]+/"
+            r"stage3-amd64-x86-64-v3-gnome\.tar\.zst$",
         )
         self.assertEqual(list(work_tmp.rglob("*.tar.zst")), [])
         self.assertEqual(list(work_tmp.glob("tmp.*")), [])
@@ -555,6 +614,7 @@ publish_stage_archive "{target_root}" \\
         capture_dir = self.tmp / "captured-gpg"
         capture_dir.mkdir()
         stage_name = "stage3-amd64-x86-64-v3-gnome.tar.zst"
+        pointer_name = "stage3-amd64-x86-64-v3-gnome.latest.asc"
         rcat_out = capture_dir / stage_name
         self._install_mock_rclone(
             rcat_out=rcat_out,
@@ -625,6 +685,9 @@ publish_stage_archive "{target_root}" \\
     "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
 verify_file "{capture_dir}/{stage_name}.sig" \\
     "{capture_dir}/{stage_name}" "{pub_key_file}"
+verified_key="$(verify_clearsigned_text "{pub_key_file}" \\
+    < "{capture_dir}/{pointer_name}")"
+printf '%s\\n' "${{verified_key}}" > "{capture_dir}/verified-key.txt"
 """
         res = self._run_bash(
             script,
@@ -636,6 +699,15 @@ verify_file "{capture_dir}/{stage_name}.sig" \\
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         self.assertTrue(rcat_out.is_file())
         self.assertTrue((capture_dir / f"{stage_name}.sig").is_file())
+        self.assertTrue((capture_dir / pointer_name).is_file())
+        verified_key = (capture_dir / "verified-key.txt").read_text(
+            encoding="utf-8"
+        ).strip()
+        self.assertRegex(
+            verified_key,
+            r"^stages/amd64-x86-64-v3-gnome/[0-9TZ-]+/"
+            r"stage3-amd64-x86-64-v3-gnome\.tar\.zst$",
+        )
         self.assertEqual(list(work_tmp.rglob("*.tar.zst")), [])
         self.assertEqual(list(work_tmp.glob("tmp.*")), [])
         self.assertEqual(list(work_tmp.rglob("sign.fifo")), [])
@@ -652,39 +724,66 @@ verify_file "{capture_dir}/{stage_name}.sig" \\
                 "tar_create",
                 'tar_create() { printf "partial-bytes"; return 1; }',
                 "",
-                False,
+                0,
+                0,
             ),
             (
                 "tee",
                 "tee() { return 1; }",
                 "",
-                False,
+                0,
+                0,
             ),
             (
                 "rclone_rcat",
                 "",
                 "rcat",
-                False,
+                0,
+                0,
             ),
             (
                 "sign_file",
                 "sign_file() { return 1; }",
                 "",
-                False,
+                0,
+                0,
             ),
             (
-                "rclone_copy",
+                "rclone_copy_sig",
                 "",
-                "copy",
-                True,
+                "",
+                1,
+                1,
+            ),
+            (
+                "clearsign_text",
+                "clearsign_text() { return 1; }",
+                "",
+                0,
+                1,
+            ),
+            (
+                "rclone_copy_pointer",
+                "",
+                "",
+                2,
+                2,
             ),
         ]
-        for stage, extra_stub, fail_subcmd, expect_copy_call in cases:
+        for (
+            stage,
+            extra_stub,
+            fail_subcmd,
+            fail_copy_call,
+            expected_copy_calls,
+        ) in cases:
             with self.subTest(stage=stage):
                 self.call_log.unlink(missing_ok=True)
                 self.files_from_log.unlink(missing_ok=True)
                 self.order_log.unlink(missing_ok=True)
-                self._install_mock_rclone(fail_subcmd=fail_subcmd)
+                self._install_mock_rclone(
+                    fail_subcmd=fail_subcmd, fail_copy_call=fail_copy_call
+                )
                 script = f"""
 set -euo pipefail
 IFS=$'\\n\\t'
@@ -694,6 +793,7 @@ source "{REPO_ROOT}/lib/build.sh"
 import_signing_key() {{ :; }}
 tar_create() {{ printf 'archive-bytes'; }}
 sign_file() {{ cat > /dev/null; printf 'sig' > "$2"; }}
+clearsign_text() {{ cat > "$1"; }}
 {extra_stub}
 
 if publish_stage_archive "{target_root}" \\
@@ -711,12 +811,172 @@ exit 42
                     if self.call_log.exists()
                     else []
                 )
-                has_copy = any(" copy " in c for c in calls)
-                self.assertEqual(has_copy, expect_copy_call, msg=calls)
+                copy_calls = [c for c in calls if " copy " in c]
+                self.assertEqual(
+                    len(copy_calls), expected_copy_calls, msg=calls
+                )
+                # Partial immutable objects are cleaned up via delete.
+                delete_calls = [c for c in calls if " delete " in c]
+                self.assertEqual(len(delete_calls), 1, msg=calls)
+                self.assertIn("/stages/amd64-x86-64-v3-gnome/", delete_calls[0])
                 self.assertEqual(list(work_tmp.glob("tmp.*")), [])
                 self.assertEqual(list(work_tmp.rglob("sign.fifo")), [])
                 self.assertEqual(list(work_tmp.rglob("*.sig")), [])
                 self.assertEqual(list(work_tmp.rglob("*.tar.zst")), [])
+
+    def test_publish_stage_archive_prunes_old_versions_keeping_previous(
+        self,
+    ) -> None:
+        existing_versions = "\n".join(
+            [
+                "20260101T000000Z-00001-00001/",
+                "20260102T000000Z-00002-00002/",
+                "20260103T000000Z-00003-00003/",
+                "99991231T235959Z-99999-99999/",
+            ]
+        ) + "\n"
+        self._install_mock_rclone(lsf_output=existing_versions)
+        target_root = self.tmp / "stage-prune"
+        target_root.mkdir()
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+import_signing_key() {{ :; }}
+tar_create() {{ printf 'archive-bytes'; }}
+sign_file() {{ cat > /dev/null; printf 'sig' > "$2"; }}
+clearsign_text() {{ cat > "$1"; }}
+
+publish_stage_archive "{target_root}" \\
+    "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        calls = self.call_log.read_text(encoding="utf-8").splitlines()
+        delete_calls = [c for c in calls if " delete " in c]
+        self.assertEqual(len(delete_calls), 1, msg=calls)
+        self.assertTrue(
+            delete_calls[0].endswith("/stages/amd64-x86-64-v3-gnome/")
+        )
+        files = self.files_from_log.read_text(encoding="utf-8").splitlines()
+        pruned = [f for f in files if f.startswith("202601")]
+        self.assertEqual(
+            pruned,
+            [
+                "20260101T000000Z-00001-00001/"
+                "stage3-amd64-x86-64-v3-gnome.tar.zst",
+                "20260101T000000Z-00001-00001/"
+                "stage3-amd64-x86-64-v3-gnome.tar.zst.sig",
+                "20260102T000000Z-00002-00002/"
+                "stage3-amd64-x86-64-v3-gnome.tar.zst",
+                "20260102T000000Z-00002-00002/"
+                "stage3-amd64-x86-64-v3-gnome.tar.zst.sig",
+            ],
+        )
+
+    def test_fetch_project_stage_resolves_verified_pointer(self) -> None:
+        archive_key = (
+            "stages/amd64-x86-64-v3-gnome/20260105T120000Z-11111-22222/"
+            "stage3-amd64-x86-64-v3-gnome.tar.zst"
+        )
+        self._install_mock_rclone(
+            cat_output=f"{archive_key}\n", cat_rc=0
+        )
+        target_root = self.tmp / "stage-ptr"
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+
+verify_clearsigned_text() {{
+    printf 'verify_ptr:%s\\n' "$(basename "$1")" >> "{self.order_log}"
+    cat
+}}
+verify_file() {{
+    printf 'verify_file:%s:%s\\n' "$(basename "$1")" "$(basename "$2")" \\
+        >> "{self.order_log}"
+}}
+tar_extract() {{
+    printf 'extract:%s\\n' "$(basename "$1")" >> "{self.order_log}"
+}}
+
+fetch_project_stage "{target_root}" \\
+    "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        files = self.files_from_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(files, [archive_key, f"{archive_key}.sig"])
+        order = self.order_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            order,
+            [
+                "rclone",
+                "verify_ptr:signing.asc",
+                "rclone",
+                "verify_file:stage3-amd64-x86-64-v3-gnome.tar.zst.sig:"
+                "stage3-amd64-x86-64-v3-gnome.tar.zst",
+                "extract:stage3-amd64-x86-64-v3-gnome.tar.zst",
+            ],
+        )
+
+    def test_fetch_project_stage_fails_closed_on_pointer_errors(self) -> None:
+        profile = "automatic-journey:amd64/x86-64-v3/gnome"
+        cases = [
+            ("s3_transport_error", 7, "", "", True),
+            ("s3_auth_error", 1, "", "", True),
+            ("bad_gpg_signature", 0, "unsigned-payload\n", "", False),
+            (
+                "path_traversal_key",
+                0,
+                "stages/amd64-x86-64-v3-gnome/../../etc/passwd\n",
+                "verify_clearsigned_text() { cat; }",
+                False,
+            ),
+            (
+                "wrong_profile_key",
+                0,
+                "stages/other-profile/v1/"
+                "stage3-amd64-x86-64-v3-gnome.tar.zst\n",
+                "verify_clearsigned_text() { cat; }",
+                False,
+            ),
+            (
+                "multiline_key",
+                0,
+                "stages/amd64-x86-64-v3-gnome/v1/"
+                "stage3-amd64-x86-64-v3-gnome.tar.zst\nextra\n",
+                "verify_clearsigned_text() { cat; }",
+                False,
+            ),
+        ]
+        for label, cat_rc, cat_output, extra_stub, expect_rc_match in cases:
+            with self.subTest(case=label):
+                self.call_log.unlink(missing_ok=True)
+                self.files_from_log.unlink(missing_ok=True)
+                self._install_mock_rclone(
+                    cat_output=cat_output, cat_rc=cat_rc
+                )
+                target_root = self.tmp / f"stage-fail-{label}"
+                script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+{extra_stub}
+
+fetch_project_stage "{target_root}" "{profile}" "stage3"
+"""
+                res = self._run_bash(script)
+                if expect_rc_match:
+                    self.assertEqual(res.returncode, cat_rc, msg=res.stderr)
+                else:
+                    self.assertNotEqual(res.returncode, 0)
+                calls = self.call_log.read_text(encoding="utf-8").splitlines()
+                # Must never fall back to legacy root keys via rclone copy.
+                self.assertEqual(len(calls), 1, msg=calls)
+                self.assertIn(" cat ", calls[0])
 
     def test_clear_resume_stage_batches_three_stages_in_one_delete(
         self,
