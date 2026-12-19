@@ -288,6 +288,7 @@ class OverlayMaskingConfigTests(unittest.TestCase):
     ) -> None:
         text = SYNC_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("SIGNING_KEY: ${{ secrets.SIGNING_KEY }}", text)
+        self.assertIn("timeout-minutes:", text)
         self.assertEqual(text.count("--sign"), len(COMMUNITY_OVERLAYS))
 
     def test_script_syntax_and_line_lengths(self) -> None:
@@ -1217,7 +1218,10 @@ class SyncWorkflowParallelTests(unittest.TestCase):
     """Verify concurrent execution and failure propagation in sync.yml."""
 
     def _run_workflow(
-        self, delay: float, fail_target: str = ""
+        self,
+        delay: float,
+        fail_target: str = "",
+        fail_once_target: str = "",
     ) -> tuple[subprocess.CompletedProcess, list[dict[str, object]], float]:
         script = _extract_sync_run_block().replace(
             "${{ github.repository_owner }}", "compact-orb"
@@ -1229,6 +1233,8 @@ class SyncWorkflowParallelTests(unittest.TestCase):
             (work_dir / "bin").mkdir(parents=True)
             bin_dir.mkdir()
             event_log = root / "events.jsonl"
+            state_dir = root / "state"
+            state_dir.mkdir()
 
             gh_mock = bin_dir / "gh"
             gh_mock.write_text(
@@ -1245,6 +1251,7 @@ class SyncWorkflowParallelTests(unittest.TestCase):
                 "elif args[:2] == ['repo', 'sync']:\n"
                 "    target = 'gentoo-mirror'\n"
                 "    emit('start', target)\n"
+                "    print('syncing mirror', flush=True)\n"
                 "    time.sleep(float(os.environ['SYNC_DELAY']))\n"
                 "    emit('end', target)\n"
                 "    if os.environ.get('FAIL_TARGET') == target:\n"
@@ -1256,7 +1263,7 @@ class SyncWorkflowParallelTests(unittest.TestCase):
             sync_mock = work_dir / "bin" / "sync-overlay.sh"
             sync_mock.write_text(
                 "#!/usr/bin/env python3\n"
-                "import json, os, sys, time\n"
+                "import json, os, pathlib, sys, time\n"
                 "log = os.environ['EVENT_LOG']\n"
                 "args = sys.argv[1:]\n"
                 "target = args[args.index('--overlay') + 1]\n"
@@ -1265,6 +1272,13 @@ class SyncWorkflowParallelTests(unittest.TestCase):
                 "        f.write(json.dumps({'event': ev, 'target': target,"
                 " 'ts': time.monotonic()}) + '\\n')\n"
                 "emit('start')\n"
+                "print(f'syncing {target}', flush=True)\n"
+                "if os.environ.get('FAIL_ONCE_TARGET') == target:\n"
+                "    marker = pathlib.Path(os.environ['STATE_DIR']) / target\n"
+                "    if not marker.exists():\n"
+                "        marker.write_text('1', encoding='utf-8')\n"
+                "        emit('end')\n"
+                "        sys.exit(1)\n"
                 "if os.environ.get('FAIL_TARGET') == target:\n"
                 "    emit('end')\n"
                 "    sys.exit(1)\n"
@@ -1277,8 +1291,11 @@ class SyncWorkflowParallelTests(unittest.TestCase):
             env = os.environ.copy()
             env["PATH"] = f"{bin_dir}:{env['PATH']}"
             env["EVENT_LOG"] = str(event_log)
+            env["STATE_DIR"] = str(state_dir)
             env["SYNC_DELAY"] = str(delay)
+            env["SYNC_RETRY_DELAY"] = "0"
             env["FAIL_TARGET"] = fail_target
+            env["FAIL_ONCE_TARGET"] = fail_once_target
 
             start = time.monotonic()
             proc = subprocess.run(
@@ -1329,6 +1346,90 @@ class SyncWorkflowParallelTests(unittest.TestCase):
             str(e["target"]) for e in events if e["event"] == "end"
         }
         self.assertEqual(ended_targets, {"gentoo-mirror", *COMMUNITY_OVERLAYS})
+
+    def test_sync_workflow_retries_and_prefixes_repo_output(self) -> None:
+        proc, events, _ = self._run_workflow(
+            delay=0.05, fail_once_target="guru"
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        guru_starts = [
+            e for e in events
+            if e["event"] == "start" and e["target"] == "guru"
+        ]
+        self.assertEqual(len(guru_starts), 2)
+        self.assertIn("[gentoo-mirror] syncing mirror", proc.stdout)
+        for overlay in COMMUNITY_OVERLAYS:
+            self.assertIn(f"[{overlay}] syncing {overlay}", proc.stdout)
+        self.assertIn("[guru] Attempt 1/3 failed", proc.stderr)
+
+    def test_sync_overlay_retries_transient_git_ls_remote_and_fetch(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            upstream = root / "upstream.git"
+            fork = root / "fork.git"
+            work = root / "work"
+            bin_dir = root / "bin"
+            state_dir = root / "state"
+            bin_dir.mkdir()
+            state_dir.mkdir()
+
+            _git(
+                root, "init", "--bare", "--initial-branch=master", str(upstream)
+            )
+            _git(root, "clone", str(upstream), str(work))
+            _git(work, "config", "user.name", "Test")
+            _git(work, "config", "user.email", "test@example.com")
+            _commit_file(work, "dev-misc/a/a-1.ebuild", "EAPI=8\n", "init")
+            _git(work, "push", "origin", "master")
+            _git(root, "clone", "--bare", str(upstream), str(fork))
+            _commit_file(work, "dev-misc/b/b-1.ebuild", "EAPI=8\n", "update")
+            _git(work, "push", "origin", "master")
+
+            real_git = shutil.which("git")
+            self.assertIsNotNone(real_git)
+            git_wrap = bin_dir / "git"
+            git_wrap.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                "subcmd=\"${1:-}\"\n"
+                "if [[ \"${subcmd}\" == \"ls-remote\" "
+                "|| \"${subcmd}\" == \"fetch\" ]]; then\n"
+                "    marker=\"${STATE_DIR}/fail_${subcmd}\"\n"
+                "    if [[ ! -f \"${marker}\" ]]; then\n"
+                "        : > \"${marker}\"\n"
+                "        exit 128\n"
+                "    fi\n"
+                "fi\n"
+                f"exec \"{real_git}\" \"$@\"\n",
+                encoding="utf-8",
+            )
+            git_wrap.chmod(git_wrap.stat().st_mode | stat.S_IXUSR)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env['PATH']}"
+            env["STATE_DIR"] = str(state_dir)
+            env["SYNC_RETRY_DELAY"] = "0"
+
+            proc = subprocess.run(
+                [
+                    str(SYNC_SCRIPT),
+                    "--branch", "master",
+                    "--fork", "owner/guru",
+                    "--fork-url", str(fork),
+                    "--overlay", "guru",
+                    "--upstream", "gentoo/guru",
+                    "--upstream-url", str(upstream),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Warning: git ls-remote failed", proc.stderr)
+            self.assertIn("Warning: git fetch failed", proc.stderr)
 
 
 class OverlayDownloadVerificationTests(unittest.TestCase):
