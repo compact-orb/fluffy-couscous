@@ -382,7 +382,10 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         gh_path.chmod(gh_path.stat().st_mode | stat.S_IXUSR)
 
     def _install_git_wrapper(
-        self, object_counts_path: Path | None = None
+        self,
+        object_counts_path: Path | None = None,
+        fail_subcommand: str | None = None,
+        fail_exit_code: int = 128,
     ) -> None:
         real_git = shutil.which("git")
         self.assertIsNotNone(real_git)
@@ -392,15 +395,21 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
             if object_counts_path is not None
             else "None"
         )
+        fail_subcmd_repr = repr(fail_subcommand)
         git_path.write_text(
             "#!/usr/bin/env python3\n"
             "import json, os, subprocess, sys\n"
             f"real_git = {real_git!r}\n"
             f"counts_path = {counts_repr}\n"
+            f"fail_subcmd = {fail_subcmd_repr}\n"
+            f"fail_rc = {fail_exit_code!r}\n"
             "args = sys.argv[1:]\n"
             "with open(os.environ['MOCK_GIT_LOG'], 'a', encoding='utf-8')"
             " as f:\n"
             "    f.write(json.dumps(args) + '\\n')\n"
+            "if fail_subcmd and args and args[0] == fail_subcmd:\n"
+            "    sys.stderr.write(f'fatal: simulated {fail_subcmd} error\\n')\n"
+            "    sys.exit(fail_rc)\n"
             "rc = subprocess.run([real_git, *args]).returncode\n"
             "if counts_path and args and args[0] in (\n"
             "    'cat-file', 'fetch', 'push', 'rev-parse', 'verify-commit'\n"
@@ -1211,6 +1220,82 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         )
         calls = self._git_calls()
         self.assertFalse(any(c and c[0] == "push" for c in calls))
+
+    def test_git_diff_failure_aborts_without_push_or_pr(self) -> None:
+        _commit_file(
+            self.work,
+            "games-util/bottles/bottles-99.0.ebuild",
+            "EAPI=8\n",
+            "bump bottles",
+        )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+
+        self._install_git_wrapper(fail_subcommand="diff", fail_exit_code=128)
+        res = self._run_sync("guru", check=False)
+        self.assertEqual(res.returncode, 128)
+        self.assertEqual(
+            _git(self.fork_bare, "rev-parse", "refs/heads/master"),
+            self.base_sha,
+        )
+        self.assertEqual(self._gh_calls(), [])
+        calls = self._git_calls()
+        self.assertTrue(any(c and c[0] == "diff" for c in calls))
+        self.assertFalse(any(c and c[0] == "push" for c in calls))
+
+        _, sec_a, _ = self._generate_signing_keypair(
+            "Overlay Signer <signer@example.test>", with_signing_subkey=True
+        )
+        self.git_log.unlink()
+        res_signed = self._run_sync(
+            "guru",
+            check=False,
+            extra_args=["--sign"],
+            extra_env={"SIGNING_KEY": sec_a},
+        )
+        self.assertEqual(res_signed.returncode, 128)
+        self.assertEqual(
+            _git(self.fork_bare, "rev-parse", "refs/heads/master"),
+            self.base_sha,
+        )
+        self.assertEqual(self._gh_calls(), [])
+        signed_calls = self._git_calls()
+        self.assertTrue(any(c and c[0] == "diff" for c in signed_calls))
+        self.assertFalse(
+            any(c and c[0] == "commit-tree" for c in signed_calls)
+        )
+        self.assertFalse(any(c and c[0] == "push" for c in signed_calls))
+
+    def test_prefix_parser_failure_aborts_before_fetch_or_push(self) -> None:
+        _commit_file(
+            self.work,
+            "app-misc/unrelated/unrelated-1.0.ebuild",
+            "EAPI=8\n",
+            "add unrelated package",
+        )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+
+        self._install_git_wrapper()
+        for tool in ("awk", "sort"):
+            with self.subTest(tool=tool):
+                mock_tool = self.bin_dir / tool
+                mock_tool.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f"printf 'simulated {tool} failure\\n' >&2\n"
+                    "exit 2\n",
+                    encoding="utf-8",
+                )
+                mock_tool.chmod(mock_tool.stat().st_mode | stat.S_IXUSR)
+                try:
+                    res = self._run_sync("guru", check=False)
+                finally:
+                    mock_tool.unlink()
+                self.assertEqual(res.returncode, 2)
+                self.assertEqual(self._git_calls(), [])
+                self.assertEqual(self._gh_calls(), [])
+                self.assertEqual(
+                    _git(self.fork_bare, "rev-parse", "refs/heads/master"),
+                    self.base_sha,
+                )
 
 
 class SyncWorkflowParallelTests(unittest.TestCase):
