@@ -299,6 +299,19 @@ class TestWorkflowSecurity(unittest.TestCase):
                     ),
                 )
 
+    def test_configure_apt_retries_action_has_no_secrets_and_sets_shell(
+        self,
+    ) -> None:
+        apt_action = ACTIONS_DIR / "configure-apt-retries" / "action.yml"
+        self.assertTrue(apt_action.is_file())
+        text = apt_action.read_text(encoding="utf-8")
+        self.assertNotIn("secrets.", text)
+        self.assertIn("shell: bash", text)
+        self.assertIn('Acquire::Retries "5";', text)
+        self.assertIn('Acquire::http::Timeout "30";', text)
+        self.assertIn('Acquire::https::Timeout "30";', text)
+        self.assertIn('DPkg::Lock::Timeout "60";', text)
+
 
 if __name__ == "__main__":
     unittest.main()
