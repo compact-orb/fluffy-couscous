@@ -72,6 +72,7 @@ jobs:
         uses: ./.github/actions/run-resumable-attempt
         with:
           attempt: "1"
+          allow_resume_save: ${{ inputs.max_attempts > 1 }}
           profile: ${{ inputs.profile }}
           config: ${{ inputs.config }}
           github_hosted: ${{ inputs.github_hosted }}
@@ -109,6 +110,7 @@ jobs:
         uses: ./.github/actions/run-resumable-attempt
         with:
           attempt: "2"
+          allow_resume_save: ${{ inputs.max_attempts > 2 }}
           profile: ${{ inputs.profile }}
           resume_stage: ${{ needs.attempt-1.outputs.resume_stage }}
           config: ${{ inputs.config }}
@@ -147,6 +149,7 @@ jobs:
         uses: ./.github/actions/run-resumable-attempt
         with:
           attempt: "3"
+          allow_resume_save: ${{ inputs.max_attempts > 3 }}
           profile: ${{ inputs.profile }}
           resume_stage: ${{ needs.attempt-2.outputs.resume_stage }}
           config: ${{ inputs.config }}
@@ -185,6 +188,7 @@ jobs:
         uses: ./.github/actions/run-resumable-attempt
         with:
           attempt: "4"
+          allow_resume_save: ${{ inputs.max_attempts > 4 }}
           profile: ${{ inputs.profile }}
           resume_stage: ${{ needs.attempt-3.outputs.resume_stage }}
           config: ${{ inputs.config }}
@@ -223,6 +227,7 @@ jobs:
         uses: ./.github/actions/run-resumable-attempt
         with:
           attempt: "5"
+          allow_resume_save: ${{ inputs.max_attempts > 5 }}
           profile: ${{ inputs.profile }}
           resume_stage: ${{ needs.attempt-4.outputs.resume_stage }}
           config: ${{ inputs.config }}
@@ -261,6 +266,7 @@ jobs:
         uses: ./.github/actions/run-resumable-attempt
         with:
           attempt: "6"
+          allow_resume_save: ${{ inputs.max_attempts > 6 }}
           profile: ${{ inputs.profile }}
           resume_stage: ${{ needs.attempt-5.outputs.resume_stage }}
           config: ${{ inputs.config }}
@@ -299,6 +305,7 @@ jobs:
         uses: ./.github/actions/run-resumable-attempt
         with:
           attempt: "7"
+          allow_resume_save: ${{ inputs.max_attempts > 7 }}
           profile: ${{ inputs.profile }}
           resume_stage: ${{ needs.attempt-6.outputs.resume_stage }}
           config: ${{ inputs.config }}
@@ -337,6 +344,7 @@ jobs:
         uses: ./.github/actions/run-resumable-attempt
         with:
           attempt: "8"
+          allow_resume_save: "false"
           profile: ${{ inputs.profile }}
           resume_stage: ${{ needs.attempt-7.outputs.resume_stage }}
           config: ${{ inputs.config }}
@@ -399,6 +407,25 @@ jobs:
 
       - name: Purge Run Snapshots
         env:
+          EXHAUSTED: >-
+            ${{
+              (inputs.max_attempts == 1 &&
+                needs.attempt-1.outputs.has_resume == 'true') ||
+              (inputs.max_attempts == 2 &&
+                needs.attempt-2.outputs.has_resume == 'true') ||
+              (inputs.max_attempts == 3 &&
+                needs.attempt-3.outputs.has_resume == 'true') ||
+              (inputs.max_attempts == 4 &&
+                needs.attempt-4.outputs.has_resume == 'true') ||
+              (inputs.max_attempts == 5 &&
+                needs.attempt-5.outputs.has_resume == 'true') ||
+              (inputs.max_attempts == 6 &&
+                needs.attempt-6.outputs.has_resume == 'true') ||
+              (inputs.max_attempts == 7 &&
+                needs.attempt-7.outputs.has_resume == 'true') ||
+              (inputs.max_attempts >= 8 &&
+                needs.attempt-8.outputs.has_resume == 'true')
+            }}
           MODE: ${{ inputs.mode }}
           S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           TARGET_PROFILE: ${{ inputs.profile }}
@@ -413,3 +440,8 @@ jobs:
           fi
           s3_rclone delete --include="${include}" \
             ":s3:${S3_BUCKET_NAME}/resumes/"
+          if [[ "${EXHAUSTED}" == "true" ]]; then
+            log_error "Profile ${TARGET_PROFILE} exhausted max_attempts" \
+              "without completing"
+            exit 1
+          fi

@@ -5,6 +5,10 @@ inputs:
   attempt:
     description: Attempt number, starting at 1
     required: true
+  allow_resume_save:
+    description: Whether a timeout may upload a resume snapshot
+    required: false
+    default: "true"
   profile:
     description: Target profile in repository:profile format
     required: true
@@ -355,6 +359,7 @@ runs:
         SKIP_SYSTEM: ${{ fromJson(inputs.config).skip_system }}
         TARGET_PROFILE: ${{ inputs.profile }}
         ATTEMPT_NUM: ${{ inputs.attempt }}
+        ALLOW_RESUME_SAVE: ${{ inputs.allow_resume_save }}
         GITHUB_HOSTED: ${{ inputs.github_hosted }}
         RESUME_STAGE_FILE: ${{ runner.temp }}/resume-stage
         SUDO_PRESERVE_ENV: "\
@@ -405,12 +410,17 @@ runs:
 
         args=(
           --profile="${TARGET_PROFILE}"
-          --resume-id="${{ github.run_id }}"
           --start-time="${JOB_START_TIME}"
           --timeout="${BUILD_TIMEOUT}"
         )
         if [[ "${NO_JOBS}" == "true" ]]; then
           args+=(--no-jobs)
+        fi
+        if [[ "${GITHUB_HOSTED}" == "true" ]]; then
+          args+=(--resume-id="${{ github.run_id }}")
+          if [[ "${ALLOW_RESUME_SAVE}" != "true" ]]; then
+            args+=(--no-resume-save)
+          fi
         fi
         if (( ATTEMPT_NUM > 1 )); then
           args+=(--resume)
