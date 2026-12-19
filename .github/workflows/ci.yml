@@ -58,22 +58,7 @@ jobs:
 
       - name: Run Python Unit Tests
         run: |
-          set +e
-          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests 2>&1 | tee /tmp/unittest.log
-          rc=${PIPESTATUS[0]}
-          set -e
-          if (( rc != 0 )); then
-            python3 - <<'EOF'
-          import re
-          text = open("/tmp/unittest.log", encoding="utf-8", errors="replace").read()
-          blocks = re.split(r"\n={70}\n", text)[1:]
-          for block in blocks[:8]:
-              lines = [l.strip() for l in block.splitlines() if l.strip()]
-              summary = " | ".join(lines[:2] + lines[-4:])
-              print(f"::error::{summary[:500]}")
-          EOF
-            exit "${rc}"
-          fi
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
 
       - name: Run Bash Tests
         run: |
