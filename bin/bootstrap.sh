@@ -362,11 +362,14 @@ else
         log_info "Resuming stage3-init on mounted filesystem for ${PROFILE}"
     fi
     start_binary_packages_mount "${PROFILE}"
-    create_directory "${STAGE_DIR}/etc/portage"
-    configure_portage "${STAGE_DIR}" "${PROFILE}" "stage3"
-    mount_repos "${STAGE_DIR}"
-    install_portage_gpg_key "${STAGE_DIR}"
-    install_secureboot_keys "${STAGE_DIR}"
+    if ! create_directory "${STAGE_DIR}/etc/portage" \
+        || ! configure_portage "${STAGE_DIR}" "${PROFILE}" "stage3" \
+        || ! mount_repos "${STAGE_DIR}" \
+        || ! install_portage_gpg_key "${STAGE_DIR}" \
+        || ! install_secureboot_keys "${STAGE_DIR}"; then
+        cancel_binary_packages_mount
+        exit 1
+    fi
     finish_binary_packages_mount "${STAGE_DIR}"
 fi
 

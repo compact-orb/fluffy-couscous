@@ -12,7 +12,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import (
+        REPO_ROOT,
+        prepare_isolated_workdir,
+        run_bash,
+    )
+except ModuleNotFoundError:
+    from helpers import (
+        REPO_ROOT,
+        prepare_isolated_workdir,
+        run_bash,
+    )
 
 
 class TestChrootDistfilesDirectory(unittest.TestCase):
@@ -25,15 +36,7 @@ class TestChrootDistfilesDirectory(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _run_bash(self, script: str) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env["TMPDIR"] = str(self.tmp)
-        return subprocess.run(
-            ["bash", "-c", script],
-            capture_output=True,
-            check=False,
-            env=env,
-            text=True,
-        )
+        return run_bash(script, strict=False, tmpdir=self.tmp)
 
     def test_prepare_criu_chroot_filesystem_creates_distfiles_dir(
         self,
@@ -139,13 +142,8 @@ configure_portage "{self.target_root}" \\
         return path.read_text(encoding="utf-8").splitlines()
 
     def _prepare_isolated_workspace(self) -> Path:
-        work = self.tmp / "work"
-        (work / "lib").mkdir(parents=True)
-        for name in ("common.sh", "build.sh"):
-            shutil.copy2(REPO_ROOT / "lib" / name, work / "lib" / name)
-        for name in ("config", "keys", "portage"):
-            (work / name).symlink_to(REPO_ROOT / name)
-        return work
+        build_dir, _, _ = prepare_isolated_workdir(self.tmp)
+        return build_dir.parent
 
     def test_create_nocow_directory_applies_chattr_on_empty_dirs(self) -> None:
         chattr_log = self.tmp / "chattr.log"

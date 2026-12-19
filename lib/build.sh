@@ -62,6 +62,7 @@ upload_to_storageto() {
     # write STORAGETO_KEY into a temporary directory when set.
     if [[ -n "${STORAGETO_KEY:-}" ]]; then
         temp_config_dir="$(mktemp --directory)"
+        register_secret_temp_dir "${temp_config_dir}"
         create_directory "${temp_config_dir}/storageto"
         printf "%s" "${STORAGETO_KEY}" > "${temp_config_dir}/storageto/token"
         chmod 0600 "${temp_config_dir}/storageto/token"
@@ -83,7 +84,9 @@ upload_to_storageto() {
             --expression='/^[[:space:]]*$/d' || exit_code="${?}"
 
     if [[ -n "${temp_config_dir}" ]]; then
-        force_remove "${temp_config_dir}"
+        find "${temp_config_dir}" -type f -exec shred --remove {} + \
+            2> /dev/null || true
+        force_remove "${temp_config_dir}" 2> /dev/null || true
     fi
     return "${exit_code}"
 }
@@ -1454,6 +1457,7 @@ _terminate_binpkg_mount_process() {
 }
 
 cleanup_binary_packages_dir() {
+    local rc=0
     if (( ${#_active_binpkg_mounts[@]} > 0 )) \
         && [[ -n "${_binpkg_mount_pid}" ]]; then
         _terminate_binpkg_mount_process
@@ -1464,10 +1468,15 @@ cleanup_binary_packages_dir() {
         _binpkg_mount_profile=""
         _binpkg_mount_pid=""
         if [[ -n "${_host_binpkgs_dir}" ]]; then
-            force_remove "${_host_binpkgs_dir}"
+            if ! force_remove "${_host_binpkgs_dir}"; then
+                log_warn "Failed to remove binary packages directory" \
+                    "${_host_binpkgs_dir}"
+                rc=1
+            fi
             _host_binpkgs_dir=""
         fi
     fi
+    return "${rc}"
 }
 
 # Mounts the remote S3 binary package directory read-only via rclone and starts
@@ -1793,7 +1802,7 @@ unmount_binary_packages() {
             _binpkg_mount_profile=""
         fi
     fi
-    cleanup_binary_packages_dir
+    cleanup_binary_packages_dir || rc="${?}"
     return "${rc}"
 }
 
@@ -2623,7 +2632,7 @@ exit \"\${rc}\"" "0755" || return 1
                         "Skipping unsafe chroot file: ${criu_dir}/dump.log"
                 fi
                 force_remove "${criu_dir}"
-                kill_chroot_processes "${real_target_root}"
+                kill_chroot_processes "${real_target_root}" || true
                 if [[ -n "${unshare_pid}" ]]; then
                     wait "${unshare_pid}" 2> /dev/null || true
                 fi
@@ -2638,7 +2647,7 @@ exit \"\${rc}\"" "0755" || return 1
             if [[ -n "${unshare_pid}" ]]; then
                 wait "${unshare_pid}" 2> /dev/null || true
             fi
-            kill_chroot_processes "${real_target_root}"
+            kill_chroot_processes "${real_target_root}" || true
             return 124
         fi
         log_info "Chroot process finished while waiting for CRIU safe point"
@@ -2695,7 +2704,7 @@ exit \"\${rc}\"" "0755" || return 1
         force_remove "${criu_dir}"
     fi
     rmdir "${real_target_root}/.oldroot" 2> /dev/null || true
-    kill_chroot_processes "${real_target_root}"
+    kill_chroot_processes "${real_target_root}" || true
 
     return "${exit_code}"
 }

@@ -14,9 +14,22 @@ import time
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import (
+        COMMON_SH,
+        REPO_ROOT,
+        generate_gpg_keypair,
+        kill_gpg,
+    )
+except ModuleNotFoundError:
+    from helpers import (
+        COMMON_SH,
+        REPO_ROOT,
+        generate_gpg_keypair,
+        kill_gpg,
+    )
+
 CONFIG_ENV = REPO_ROOT / "config" / "env"
-COMMON_SH = REPO_ROOT / "lib" / "common.sh"
 BUILD_PS4_SH = REPO_ROOT / "bin" / "build-ps4.sh"
 STAGE1_MASK = REPO_ROOT / "portage" / "stage1" / "package.mask" / "overlays"
 STAGE3_MASK = REPO_ROOT / "portage" / "stage3" / "package.mask" / "overlays"
@@ -848,93 +861,15 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         self, uid: str, with_signing_subkey: bool = True
     ) -> tuple[str, str, Path]:
         gnupg_dir = self.root / f"gpg-{time.monotonic_ns()}"
-        gnupg_dir.mkdir(mode=0o700)
-        env = os.environ.copy()
-        env["GNUPGHOME"] = str(gnupg_dir)
-        try:
-            usage = "cert" if with_signing_subkey else "default"
-            algo = "ed25519" if with_signing_subkey else "default"
-            subprocess.run(
-                [
-                    "gpg",
-                    "--batch",
-                    "--passphrase",
-                    "",
-                    "--quick-generate-key",
-                    uid,
-                    algo,
-                    usage,
-                    "never",
-                ],
-                check=True,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            colons = subprocess.run(
-                ["gpg", "--batch", "--list-keys", "--with-colons"],
-                check=True,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            ).stdout
-            fpr = ""
-            for line in colons.splitlines():
-                if line.startswith("fpr:"):
-                    fpr = line.split(":")[9]
-                    break
-            self.assertTrue(fpr)
-            if with_signing_subkey:
-                subprocess.run(
-                    [
-                        "gpg",
-                        "--batch",
-                        "--passphrase",
-                        "",
-                        "--quick-add-key",
-                        fpr,
-                        "ed25519",
-                        "sign",
-                        "never",
-                    ],
-                    check=True,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
-            sec_armored = subprocess.run(
-                [
-                    "gpg",
-                    "--armor",
-                    "--batch",
-                    "--export-secret-keys",
-                    fpr,
-                ],
-                check=True,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            ).stdout
-            pub_armored = subprocess.run(
-                ["gpg", "--armor", "--batch", "--export", fpr],
-                check=True,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            ).stdout
-            pub_file = self.root / f"{fpr}.asc"
-            pub_file.write_text(pub_armored, encoding="utf-8")
-            return fpr, sec_armored, pub_file
-        finally:
-            subprocess.run(
-                ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
-                check=False,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+        kp = generate_gpg_keypair(
+            gnupg_dir,
+            uid,
+            with_signing_subkey=with_signing_subkey,
+            export_secret=True,
+            kill_agent=True,
+        )
+        assert kp.secret_key is not None
+        return kp.fpr, kp.secret_key, kp.pub_file
 
     def _verify_fork_head(self, pub_file: Path) -> subprocess.CompletedProcess:
         script = (
@@ -1527,79 +1462,18 @@ class OverlayDownloadVerificationTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         for gnupg_dir in self._gpg_dirs:
-            subprocess.run(
-                ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
-                check=False,
-                capture_output=True,
-            )
+            kill_gpg(gnupg_dir)
         self._tmp.cleanup()
 
     def _generate_keypair(
         self, uid: str, with_signing_subkey: bool = False
     ) -> tuple[str, Path, Path]:
         gnupg_dir = self.root / f"gpg-{time.monotonic_ns()}"
-        gnupg_dir.mkdir(mode=0o700)
         self._gpg_dirs.append(gnupg_dir)
-        env = os.environ.copy()
-        env["GNUPGHOME"] = str(gnupg_dir)
-        usage = "cert" if with_signing_subkey else "default"
-        algo = "ed25519" if with_signing_subkey else "default"
-        subprocess.run(
-            [
-                "gpg",
-                "--batch",
-                "--passphrase",
-                "",
-                "--quick-generate-key",
-                uid,
-                algo,
-                usage,
-                "never",
-            ],
-            check=True,
-            env=env,
-            capture_output=True,
+        kp = generate_gpg_keypair(
+            gnupg_dir, uid, with_signing_subkey=with_signing_subkey
         )
-        colons = subprocess.run(
-            ["gpg", "--batch", "--list-keys", "--with-colons"],
-            check=True,
-            env=env,
-            capture_output=True,
-            text=True,
-        ).stdout
-        fpr = ""
-        for line in colons.splitlines():
-            if line.startswith("fpr:"):
-                fpr = line.split(":")[9]
-                break
-        self.assertTrue(fpr)
-        if with_signing_subkey:
-            subprocess.run(
-                [
-                    "gpg",
-                    "--batch",
-                    "--passphrase",
-                    "",
-                    "--quick-add-key",
-                    fpr,
-                    "ed25519",
-                    "sign",
-                    "never",
-                ],
-                check=True,
-                env=env,
-                capture_output=True,
-            )
-        pub_armored = subprocess.run(
-            ["gpg", "--armor", "--batch", "--export", fpr],
-            check=True,
-            env=env,
-            capture_output=True,
-            text=True,
-        ).stdout
-        pub_file = self.root / f"{fpr}.asc"
-        pub_file.write_text(pub_armored, encoding="utf-8")
-        return fpr, gnupg_dir, pub_file
+        return kp.fpr, gnupg_dir, kp.pub_file
 
     def _prepare_work_copy(
         self,
