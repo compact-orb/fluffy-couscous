@@ -407,24 +407,33 @@ run_verified_ansible "{self.target_root}" "file://{repo_dir}" \
         self.assertFalse(seeded_dir.exists())
 
     def test_all_four_scripts_use_run_verified_ansible(self) -> None:
-        scripts = (
-            "bin/build-gce.sh",
-            "bin/build-oci.sh",
+        direct_scripts = (
             "bin/build-ps4.sh",
             "bin/install.sh",
         )
-        for rel_path in scripts:
+        for rel_path in direct_scripts:
             with self.subTest(script=rel_path):
                 content = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
                 self.assertIn("run_verified_ansible", content)
                 self.assertNotIn("ansible-pull --url=", content)
 
         for cloud_script in ("bin/build-gce.sh", "bin/build-oci.sh"):
-            content = (REPO_ROOT / cloud_script).read_text(encoding="utf-8")
-            self.assertLess(
-                content.index("run_verified_ansible"),
-                content.index('--env "IMAGE_SSH_PUBLIC_KEY='),
-            )
+            with self.subTest(script=cloud_script):
+                content = (REPO_ROOT / cloud_script).read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn("build_cloud_disk_image", content)
+                self.assertNotIn("ansible-pull --url=", content)
+
+        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        helper_start = build_sh.index("build_cloud_disk_image() {")
+        helper_end = build_sh.index("\n}\n", helper_start)
+        helper_body = build_sh[helper_start:helper_end]
+        self.assertNotIn("ansible-pull --url=", helper_body)
+        self.assertLess(
+            helper_body.index("run_verified_ansible"),
+            helper_body.index('--env "IMAGE_SSH_PUBLIC_KEY='),
+        )
 
 
 if __name__ == "__main__":
