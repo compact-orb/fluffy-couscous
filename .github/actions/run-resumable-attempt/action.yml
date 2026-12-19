@@ -77,6 +77,8 @@ runs:
     - if: ${{ inputs.github_hosted == 'true' }}
       uses: compact-orb/switch-runner-mirror@v1
 
+    - uses: ./.github/actions/configure-apt-retries
+
     - name: Install Host Dependencies
       # eclipse-score/apt-install v2.0.0
       uses: eclipse-score/apt-install@c1b9a8ff92a064cd3eac3a3e5071ae62ac7eb496
@@ -230,53 +232,80 @@ runs:
         rm --force --recursive /tmp/resume
         sudo rm --force --recursive /tmp/resume-extract
         mkdir --mode=0700 --parents /tmp/resume
-        sudo mkdir --mode=0700 --parents /tmp/resume-extract
 
         s3_rclone_copy_files ":s3:${S3_BUCKET_NAME}/resumes" /tmp/resume \
           "${sig_filename}"
 
         verify_fifo="/tmp/resume/verify.fifo"
-        mkfifo --mode=0600 "${verify_fifo}"
+        resume_attempt=1
+        resume_max_attempts="${RESUME_MAX_ATTEMPTS:-3}"
+        resume_delay="${RESUME_RETRY_DELAY:-5}"
+        resume_restored=0
 
-        verify_file "/tmp/resume/${sig_filename}" - \
-          "${SIGNING_PUBLIC_KEY_FILE}" < "${verify_fifo}" &
-        verify_pid="${!}"
+        while (( resume_attempt <= resume_max_attempts )); do
+          sudo rm --force --recursive /tmp/resume-extract
+          sudo mkdir --mode=0700 --parents /tmp/resume-extract
+          rm --force "${verify_fifo}"
+          mkfifo --mode=0600 "${verify_fifo}"
 
-        pipe_status=()
-        if s3_rclone cat ":s3:${S3_BUCKET_NAME}/resumes/${image_filename}" \
-          | tee "${verify_fifo}" \
-          | decrypt_resume_file - \
-          | sudo tar --directory="/tmp/resume-extract" --extract --file="-" \
-              --sparse --use-compress-program="zstd --threads=0"; then
-          pipe_status=("${PIPESTATUS[@]}")
-        else
-          pipe_status=("${PIPESTATUS[@]}")
-        fi
+          verify_file "/tmp/resume/${sig_filename}" - \
+            "${SIGNING_PUBLIC_KEY_FILE}" < "${verify_fifo}" &
+          verify_pid="${!}"
 
-        pipeline_failed=0
-        for rc in "${pipe_status[@]}"; do
-          if (( rc != 0 )); then
-            pipeline_failed=1
+          pipe_status=()
+          if s3_rclone cat ":s3:${S3_BUCKET_NAME}/resumes/${image_filename}" \
+            | tee "${verify_fifo}" \
+            | decrypt_resume_file - \
+            | sudo tar --directory="/tmp/resume-extract" --extract --file="-" \
+                --sparse --use-compress-program="zstd --threads=0"; then
+            pipe_status=("${PIPESTATUS[@]}")
+          else
+            pipe_status=("${PIPESTATUS[@]}")
+          fi
+
+          pipeline_failed=0
+          for rc in "${pipe_status[@]}"; do
+            if (( rc != 0 )); then
+              pipeline_failed=1
+              break
+            fi
+          done
+
+          # Unblock background verify_file if tee failed before opening FIFO.
+          if (( pipeline_failed != 0 )); then
+            kill "${verify_pid}" 2>/dev/null || true
+          fi
+
+          verify_rc=0
+          wait "${verify_pid}" || verify_rc="${?}"
+
+          if (( pipeline_failed == 0 && verify_rc == 0 )) \
+            && sudo test -f /tmp/resume-extract/btrfs.img \
+            && ! sudo test -L /tmp/resume-extract/btrfs.img; then
+            resume_restored=1
             break
           fi
+
+          # Fail closed immediately on signature failure for a complete stream.
+          if (( pipeline_failed == 0 && verify_rc != 0 )); then
+            log_error "Resume snapshot signature verification failed"
+            exit 1
+          fi
+
+          if (( resume_attempt < resume_max_attempts )); then
+            log_warn \
+              "Resume stream attempt ${resume_attempt}/${resume_max_attempts}" \
+              "failed; retrying in ${resume_delay}s"
+            if (( resume_delay > 0 )); then
+              sleep "${resume_delay}"
+            fi
+            resume_delay=$(( resume_delay * 2 ))
+          fi
+          resume_attempt=$(( resume_attempt + 1 ))
         done
 
-        # Unblock background verify_file if tee failed before opening the FIFO.
-        if (( pipeline_failed != 0 )); then
-          kill "${verify_pid}" 2>/dev/null || true
-        fi
-
-        verify_rc=0
-        wait "${verify_pid}" || verify_rc="${?}"
-
-        if (( pipeline_failed != 0 || verify_rc != 0 )); then
+        if (( resume_restored == 0 )); then
           log_error "Resume snapshot verification or extraction failed"
-          exit 1
-        fi
-
-        if ! sudo test -f /tmp/resume-extract/btrfs.img \
-          || sudo test -L /tmp/resume-extract/btrfs.img; then
-          log_error "Extracted resume archive did not produce regular btrfs.img"
           exit 1
         fi
 
