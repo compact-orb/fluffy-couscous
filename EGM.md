@@ -54,7 +54,7 @@ flowchart TD
 ## Subdirectories & System Boundaries
 - [bin](./bin/EGM.md) - User and CI CLI entrypoints (`bootstrap.sh`, `update.sh`, `build.sh`, `build.py`, `install.sh`, `build-{install,gce,oci,ps4}.sh`, `sync-overlay.sh`).
 - [lib](./lib/EGM.md) - Shared Bash/Python runtime (`common.sh`, `build.sh`, `chroot_proc.py`, `workaround.sh`) handling validation, GPG isolation, LIFO teardown, OverlayFS binpkgs, and CRIU checkpoint/restore.
-- [.github](./.github/EGM.md) - GitHub Actions workflows and composite actions (`setup-tools`, `run-resumable-attempt`, `_resumable-pipeline.yml`, `_resumable-profile.yml`, dispatch entrypoints, and `sync.yml`).
+- [.github](./.github/EGM.md) - GitHub Actions workflows and composite actions (`setup-tools`, `run-resumable-attempt`, `_resumable-pipeline.yml`, `_resumable-profile.yml`, dispatch entrypoints, `sync.yml`, and `ci.yml`).
 
 ## Global Invariants
 - **Strict GPG domain isolation**: Verification functions create per-call `0700` keyrings importing a single key file and assert a matching primary `pub` fingerprint in `VALIDSIG`, except `verify_git_commit` also imports `keys/github.asc` (pinning its primary `pub` fingerprint) only for `https://github.com/<owner>/<repo>` repositories; `github.asc` is never referenced by `config/env`.
@@ -73,6 +73,7 @@ flowchart TD
 - `bin/install.sh` destructively wipes and repartitions the target `INSTALL_DRIVE`.
 
 ## System Verification
+- Automated CI (`.github/workflows/ci.yml`): runs on every `pull_request` and `push` to `main` on `ubuntu-26.04` without secrets, executing the offline Python and Bash suites below plus `bash -n` on all `.sh` files and YAML parsing on `.github/workflows/*.yml` and `.github/actions/*/action.yml`.
 - Offline Python unit suite: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`
 - Offline Bash suites: `./tests/test_binpkg_upload.sh` and `./tests/test_sparse_packaging.sh`
 - Host prerequisites for the offline test suite: `python3`, `bash` 4+, `gpg`, `gpgconf`, `git`, `tar`, `sha256sum`, `unzip`, and GNU coreutils (`zstd` falls back to a `gzip` stub if absent; `mknod`/`sudo` fall back to a Python `os.lstat` mock and `user.overlay.opaque` xattrs; `criu` is mocked and not required).

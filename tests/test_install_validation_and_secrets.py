@@ -160,7 +160,27 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
             env.update(extra_env)
         cmd = [str(INSTALL_SCRIPT), *cli_args]
         if as_root:
-            cmd = ["unshare", "--user", "--map-root-user", *cmd]
+            can_userns = (
+                subprocess.run(
+                    ["unshare", "--user", "--map-root-user", "true"],
+                    capture_output=True,
+                    check=False,
+                ).returncode
+                == 0
+            )
+            if can_userns:
+                cmd = ["unshare", "--user", "--map-root-user", *cmd]
+            else:
+                env_args = [
+                    f"TMPDIR={env['TMPDIR']}",
+                    f"PATH={env['PATH']}",
+                    "_INSTALL_UNSHARED=1",
+                ]
+                if extra_env:
+                    env_args.extend(
+                        f"{k}={v}" for k, v in extra_env.items()
+                    )
+                cmd = ["sudo", "-n", "env", *env_args, *cmd]
         return subprocess.run(
             cmd,
             capture_output=True,
