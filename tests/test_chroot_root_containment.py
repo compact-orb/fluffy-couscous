@@ -11,9 +11,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-COMMON_SH = REPO_ROOT / "lib" / "common.sh"
-BUILD_SH = REPO_ROOT / "lib" / "build.sh"
+try:
+    from tests.helpers import BUILD_SH, COMMON_SH, REPO_ROOT, run_bash
+except ModuleNotFoundError:
+    from helpers import BUILD_SH, COMMON_SH, REPO_ROOT, run_bash
 
 
 class TestChrootRootContainment(unittest.TestCase):
@@ -46,16 +47,7 @@ class TestChrootRootContainment(unittest.TestCase):
             + "\n"
             + body
         )
-        env = os.environ.copy()
-        if extra_env:
-            env.update(extra_env)
-        return subprocess.run(
-            ["bash", "-c", script],
-            capture_output=True,
-            check=False,
-            env=env,
-            text=True,
-        )
+        return run_bash(script, strict=False, extra_env=extra_env)
 
     def test_case1_prepare_criu_blocks_run_lock_and_dev_shm_symlinks(
         self,

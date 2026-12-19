@@ -10,7 +10,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import REPO_ROOT, run_bash, write_mock_executable
+except ModuleNotFoundError:
+    from helpers import REPO_ROOT, run_bash, write_mock_executable
+
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ATTEMPT_ACTION_YML = (
     REPO_ROOT / ".github" / "actions" / "run-resumable-attempt" / "action.yml"
@@ -31,23 +35,17 @@ class TestBuildParallelismHelper(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write_mock(self, name: str, body: str) -> None:
-        path = self.mock_bin / name
-        path.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
-        path.chmod(0o755)
+        write_mock_executable(self.mock_bin, name, body, strict=False)
 
     def _run_bash(
         self, script: str, *, cpus: int
     ) -> subprocess.CompletedProcess[str]:
         self._write_mock("nproc", f"printf '%s\\n' '{cpus}'")
-        env = os.environ.copy()
-        env["TMPDIR"] = str(self.tmp)
-        env["PATH"] = f"{self.mock_bin}:{env.get('PATH', '')}"
-        return subprocess.run(
-            ["bash", "-c", script],
-            capture_output=True,
-            check=False,
-            env=env,
-            text=True,
+        return run_bash(
+            script,
+            strict=False,
+            mock_bin=self.mock_bin,
+            tmpdir=self.tmp,
         )
 
     def test_init_build_parallelism_values_and_readonly(self) -> None:
@@ -126,9 +124,7 @@ class TestBuildScriptsParallelismCLI(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write_mock(self, name: str, body: str) -> None:
-        path = self.mock_bin / name
-        path.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
-        path.chmod(0o755)
+        write_mock_executable(self.mock_bin, name, body, strict=False)
 
     def _run_stage_script(
         self,
