@@ -400,15 +400,16 @@ printf "rc=%s\\n" "${{rc}}"
             root = Path(tmp)
             build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
-            (stage_dir / "var" / "tmp").mkdir(parents=True)
+            stage_var_tmp = stage_dir / "var" / "tmp"
+            stage_var_tmp.mkdir(parents=True)
             mock_bin = root / "mock_bin"
             mock_bin.mkdir()
 
             unshare_mock = mock_bin / "unshare"
             unshare_mock.write_text(
                 f"""#!/usr/bin/env bash
-printf 'simulated chroot failure\\n' > "{stage_dir}/var/tmp/.fluffy-chroot.log"
-printf '19\\n' > "{stage_dir}/var/tmp/.fluffy-chroot.exit"
+printf 'simulated chroot failure\\n' > "{stage_var_tmp}/.fluffy-chroot.log"
+printf '19\\n' > "{stage_var_tmp}/.fluffy-chroot.exit"
 exit 19
 """,
                 encoding="utf-8",
