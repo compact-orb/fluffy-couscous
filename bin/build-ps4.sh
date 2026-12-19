@@ -33,12 +33,7 @@ readonly PROFILE
 check_root
 check_required_commands
 
-# Re-execute in a private mount namespace so image creation mounts remain
-# isolated from the build runner host.
-if [[ "${_PS4_UNSHARED:-0}" != "1" ]]; then
-    exec unshare --mount --propagation private \
-        env _PS4_UNSHARED=1 "$0" "${@}"
-fi
+reexec_private_mount_namespace "_PS4_UNSHARED" "$0" "${@}"
 
 start_binary_packages_mount "${PROFILE}"
 
@@ -87,19 +82,7 @@ prepare_chroot_environment \
 
 # === Build Rootfs ===
 
-install_packages=(
-    "app-admin/ansible"
-    "app-admin/sudo"
-    "app-editors/nano"
-    "dev-vcs/git"
-    "net-misc/networkmanager"
-    "sec-policy/apparmor-d"
-    "sys-apps/zram-generator"
-    "sys-auth/pam_ssh_agent_auth"
-    "sys-fs/btrfs-progs"
-    "sys-fs/dosfstools"
-    "sys-process/audit"
-)
+install_packages=("${IMAGE_BASE_PACKAGES[@]}")
 
 IFS=" "
 chroot_run "${TARGET_ROOT}" '
@@ -179,18 +162,7 @@ force_remove "${TARGET_ROOT}/etc/resolv.conf"
 create_symbolic_link "/run/systemd/resolve/stub-resolv.conf" \
     "${TARGET_ROOT}/etc/resolv.conf"
 
-# Remove machine-specific files so the image can be reused.
-log_info "Removing machine-specific identifiers from image"
-chroot_create_empty_file "${TARGET_ROOT}" "${TARGET_ROOT}/etc/machine-id"
-chroot_remove "${TARGET_ROOT}" "${TARGET_ROOT}/var/lib/dbus/machine-id"
-chroot_remove "${TARGET_ROOT}" "${TARGET_ROOT}/etc/hostname"
-chroot_remove "${TARGET_ROOT}" "${TARGET_ROOT}/root/.ansible"
-validate_chroot_path "${TARGET_ROOT}" "${TARGET_ROOT}/etc/ssh"
-for path in "${TARGET_ROOT}"/etc/ssh/ssh_host_*; do
-    if [[ -e "${path}" || -L "${path}" ]]; then
-        chroot_remove "${TARGET_ROOT}" "${path}"
-    fi
-done
+scrub_target_machine_id "${TARGET_ROOT}"
 
 # === Unmount and Package Image Archive ===
 
