@@ -14,7 +14,7 @@ flowchart TD
     BinImg["bin/build-{install,gce,oci,ps4}.sh"]
     BinInst["bin/install.sh (Target Installer)"]
     BinSync["bin/sync-overlay.sh (PR-Gated Overlay Sync)"]
-    Lib["lib/ (common.sh, build.sh, chroot_proc.py, workaround.sh)"]
+    Lib["lib/ (common.sh -> common/, build.sh -> build/, chroot_proc.py, binpkg_upperdir.py, workaround.sh)"]
     Cfg["config/, portage/, keys/, .env.example"]
     S3["BunnyCDN S3 (stage3, binpkgs, resumes, logs)"]
     StorageTo["storage.to (7-day ISO/GCE/OCI/PS4 images + .sig)"]
@@ -53,7 +53,7 @@ flowchart TD
 
 ## Subdirectories & System Boundaries
 - [bin](./bin/EGM.md) - User and CI CLI entrypoints (`bootstrap.sh`, `update.sh`, `build.sh`, `build.py`, `install.sh`, `build-{install,gce,oci,ps4}.sh`, `sync-overlay.sh`).
-- [lib](./lib/EGM.md) - Shared Bash/Python runtime (`common.sh`, `build.sh`, `chroot_proc.py`, `workaround.sh`) handling validation, GPG isolation, LIFO teardown, OverlayFS binpkgs, and CRIU checkpoint/restore.
+- [lib](./lib/EGM.md) - Shared Bash/Python runtime (`common.sh` facade over `lib/common/*.sh`, `build.sh` facade over `lib/build/*.sh`, `chroot_proc.py`, `binpkg_upperdir.py`, `workaround.sh`) handling validation, GPG isolation, LIFO teardown, OverlayFS binpkgs, and CRIU checkpoint/restore.
 - [.github](./.github/EGM.md) - GitHub Actions workflows and composite actions (`setup-tools`, `run-resumable-attempt`, `_resumable-pipeline.yml`, `_resumable-profile.yml`, dispatch entrypoints, `sync.yml`, and `ci.yml`).
 
 ## Global Invariants

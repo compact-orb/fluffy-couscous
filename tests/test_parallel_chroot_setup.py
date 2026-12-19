@@ -45,11 +45,9 @@ def _prepare_isolated_workdir(root: Path) -> tuple[Path, Path, Path]:
     """Create an isolated WORK_DIR so BUILD_DIR stays inside root."""
     work_dir = root / "work"
     lib_dir = work_dir / "lib"
-    lib_dir.mkdir(parents=True)
+    shutil.copytree(REPO_ROOT / "lib", lib_dir)
     common_copy = lib_dir / "common.sh"
     build_copy = lib_dir / "build.sh"
-    shutil.copy2(COMMON_SH, common_copy)
-    shutil.copy2(BUILD_SH, build_copy)
     for subdir in ("config", "keys", "portage"):
         os.symlink(REPO_ROOT / subdir, work_dir / subdir)
     return work_dir / "build", common_copy, build_copy
@@ -1440,10 +1438,15 @@ false
 
 class TestParallelChrootSetupStatic(unittest.TestCase):
     def test_all_workflows_use_concurrent_prefetch_helpers(self) -> None:
-        build_lib_text = BUILD_SH.read_text(encoding="utf-8")
-        self.assertIn("prepare_chroot_environment \\", build_lib_text)
-        self.assertIn("start_binary_packages_mount()", build_lib_text)
-        self.assertIn("finish_binary_packages_mount()", build_lib_text)
+        lifecycle_text = (
+            REPO_ROOT / "lib" / "build" / "lifecycle.sh"
+        ).read_text(encoding="utf-8")
+        binpkgs_text = (
+            REPO_ROOT / "lib" / "build" / "binpkgs.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("prepare_chroot_environment \\", lifecycle_text)
+        self.assertIn("start_binary_packages_mount()", binpkgs_text)
+        self.assertIn("finish_binary_packages_mount()", binpkgs_text)
 
         # bin/build.sh and bin/update.sh both use init_stage_build ->
         # prepare_stage_environment -> prepare_chroot_environment.

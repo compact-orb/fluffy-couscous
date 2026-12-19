@@ -437,11 +437,13 @@ exit 42
         for block in seed_blocks:
             self.assertIn("unmount_signing_keys", block)
 
-        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        lifecycle_sh = (REPO_ROOT / "lib" / "build" / "lifecycle.sh").read_text(
+            encoding="utf-8"
+        )
         for fn_name in ("handle_build_failure", "finish_stage_build"):
             match = re.search(
                 rf"^{fn_name}\(\) \{{.*?^\}}",
-                build_sh,
+                lifecycle_sh,
                 flags=re.MULTILINE | re.DOTALL,
             )
             self.assertIsNotNone(match)

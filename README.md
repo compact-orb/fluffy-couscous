@@ -312,4 +312,9 @@ remove it unless your display needs a forced 1080p60 mode.
 
 ## Architecture & Development
 
-For component contracts, invariants, side effects, and verification workflows, see [EGM.md](./EGM.md).
+Shared shell runtime libraries are split into pure domain modules under
+`lib/common/` and `lib/build/` behind thin facade loaders (`lib/common.sh` and
+`lib/build.sh`), alongside standalone Python 3 helpers (`lib/chroot_proc.py`
+and `lib/binpkg_upperdir.py`). For component contracts, invariants, side
+effects, and verification workflows, see [EGM.md](./EGM.md) and
+[lib/EGM.md](./lib/EGM.md).

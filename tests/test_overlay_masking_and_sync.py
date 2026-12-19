@@ -1608,8 +1608,7 @@ class OverlayDownloadVerificationTests(unittest.TestCase):
         github_key: Path | None = None,
     ) -> Path:
         work_copy = self.root / name
-        (work_copy / "lib").mkdir(parents=True)
-        shutil.copy2(COMMON_SH, work_copy / "lib" / "common.sh")
+        shutil.copytree(REPO_ROOT / "lib", work_copy / "lib")
         os.symlink(REPO_ROOT / "config", work_copy / "config")
         if overlay_key is None and github_key is None:
             os.symlink(REPO_ROOT / "keys", work_copy / "keys")

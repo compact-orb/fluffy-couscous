@@ -584,9 +584,8 @@ verify_git_commit "{repo_a}" "HEAD" "{self.pub_b}"
         work_dir = self.tmp / "mock-work"
         lib_dir = work_dir / "lib"
         keys_dir = work_dir / "keys"
-        lib_dir.mkdir(parents=True)
+        shutil.copytree(REPO_ROOT / "lib", lib_dir)
         keys_dir.mkdir(parents=True)
-        shutil.copy2(REPO_ROOT / "lib" / "common.sh", lib_dir / "common.sh")
         os.symlink(REPO_ROOT / "config", work_dir / "config")
         shutil.copy2(self.pub_b, keys_dir / "github.asc")
         return lib_dir / "common.sh"

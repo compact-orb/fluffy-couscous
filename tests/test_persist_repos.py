@@ -155,10 +155,12 @@ class TestPersistReposStatic(unittest.TestCase):
         self.assertLess(finalize_pos, unmount_pos)
 
     def test_callers_preserve_call_order(self) -> None:
-        common_text = COMMON_SH.read_text(encoding="utf-8")
+        target_text = (REPO_ROOT / "lib" / "common" / "target.sh").read_text(
+            encoding="utf-8"
+        )
         func_match = re.search(
             r"finalize_target_portage\(\) \{(.*?)\n\}",
-            common_text,
+            target_text,
             flags=re.DOTALL,
         )
         self.assertIsNotNone(func_match)

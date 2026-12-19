@@ -16,9 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 def _prepare_isolated_workdir(root: Path) -> tuple[Path, Path, Path]:
     work = root / "work"
     lib_dir = work / "lib"
-    lib_dir.mkdir(parents=True)
-    for name in ("common.sh", "build.sh"):
-        shutil.copy2(REPO_ROOT / "lib" / name, lib_dir / name)
+    shutil.copytree(REPO_ROOT / "lib", lib_dir)
     for name in ("config", "keys", "portage"):
         (work / name).symlink_to(REPO_ROOT / name)
     return work / "build", lib_dir / "common.sh", lib_dir / "build.sh"

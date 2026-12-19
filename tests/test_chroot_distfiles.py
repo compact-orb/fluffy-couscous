@@ -140,9 +140,7 @@ configure_portage "{self.target_root}" \\
 
     def _prepare_isolated_workspace(self) -> Path:
         work = self.tmp / "work"
-        (work / "lib").mkdir(parents=True)
-        for name in ("common.sh", "build.sh"):
-            shutil.copy2(REPO_ROOT / "lib" / name, work / "lib" / name)
+        shutil.copytree(REPO_ROOT / "lib", work / "lib")
         for name in ("config", "keys", "portage"):
             (work / name).symlink_to(REPO_ROOT / name)
         return work
@@ -332,7 +330,9 @@ wait "${{_binpkg_refresh_pid}}" || true
         )
 
     def test_publish_stage_archive_keeps_var_cache_excluded(self) -> None:
-        text = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        text = (REPO_ROOT / "lib" / "build" / "stages.sh").read_text(
+            encoding="utf-8"
+        )
         match = re.search(
             r"^publish_stage_archive\(\) \{.*?^\}",
             text,

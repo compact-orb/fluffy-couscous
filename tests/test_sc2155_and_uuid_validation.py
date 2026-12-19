@@ -212,7 +212,7 @@ class TestSC2155StaticCheck(unittest.TestCase):
     def test_no_sc2155_in_bin_or_lib(self) -> None:
         shell_files = sorted(
             list((REPO_ROOT / "bin").glob("*.sh"))
-            + list((REPO_ROOT / "lib").glob("*.sh"))
+            + list((REPO_ROOT / "lib").rglob("*.sh"))
         )
         self.assertTrue(shell_files, "Expected bin/*.sh and lib/*.sh files")
         all_violations: list[str] = []
@@ -274,7 +274,7 @@ class TestFstabAndScriptValidation(unittest.TestCase):
     def _create_isolated_work_dir(self) -> Path:
         work = self.tmp / "work"
         (work / "bin").mkdir(parents=True)
-        (work / "lib").mkdir(parents=True)
+        shutil.copytree(REPO_ROOT / "lib", work / "lib")
         for name in (
             "build-gce.sh",
             "build-oci.sh",
@@ -284,8 +284,6 @@ class TestFstabAndScriptValidation(unittest.TestCase):
             dst = work / "bin" / name
             shutil.copy2(REPO_ROOT / "bin" / name, dst)
             dst.chmod(0o755)
-        for name in ("common.sh", "build.sh"):
-            shutil.copy2(REPO_ROOT / "lib" / name, work / "lib" / name)
         for name in ("config", "keys", "portage"):
             (work / name).symlink_to(REPO_ROOT / name)
         return work
