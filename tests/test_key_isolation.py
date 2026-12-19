@@ -12,72 +12,24 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _generate_test_gpg_key(work_dir: Path) -> tuple[str, str]:
-    """Generate an ephemeral RSA test key and return (armored_priv, fpr)."""
-    gnupg_dir = work_dir / "gen-gnupg"
-    gnupg_dir.mkdir(mode=0o700)
-    env = os.environ.copy()
-    env["GNUPGHOME"] = str(gnupg_dir)
-    batch = (
-        "%no-protection\n"
-        "Key-Type: RSA\n"
-        "Key-Length: 2048\n"
-        "Name-Real: Fluffy Test Key\n"
-        "Name-Email: test@example.invalid\n"
-        "Expire-Date: 0\n"
-        "%commit\n"
-    )
-    subprocess.run(
-        ["gpg", "--batch", "--gen-key"],
-        check=True,
-        env=env,
-        input=batch,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    colons = subprocess.run(
-        ["gpg", "--list-secret-keys", "--with-colons"],
-        check=True,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ).stdout
-    fpr = ""
-    for line in colons.splitlines():
-        if line.startswith("fpr:"):
-            fpr = line.split(":")[9]
-            break
-    if not fpr:
-        raise AssertionError("Failed to extract generated test GPG fingerprint")
-    armored = subprocess.run(
-        ["gpg", "--armor", "--batch", "--export-secret-keys", fpr],
-        check=True,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ).stdout
-    subprocess.run(
-        ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    return armored, fpr
+try:
+    from tests.helpers import REPO_ROOT, generate_gpg_keypair
+except ModuleNotFoundError:
+    from helpers import REPO_ROOT, generate_gpg_keypair
 
 
 class TestKeyIsolation(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._class_tmp = Path(tempfile.mkdtemp(prefix="key-iso-cls-"))
-        cls.signing_key, cls.signing_fpr = _generate_test_gpg_key(
-            cls._class_tmp
+        kp = generate_gpg_keypair(
+            cls._class_tmp / "gen-gnupg",
+            "Fluffy Test Key <test@example.invalid>",
+            export_secret=True,
+            kill_agent=True,
         )
+        assert kp.secret_key is not None
+        cls.signing_key, cls.signing_fpr = kp.secret_key, kp.fpr
 
     @classmethod
     def tearDownClass(cls) -> None:

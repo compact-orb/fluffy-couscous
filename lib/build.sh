@@ -61,6 +61,7 @@ upload_to_storageto() {
     # write STORAGETO_KEY into a temporary directory when set.
     if [[ -n "${STORAGETO_KEY:-}" ]]; then
         temp_config_dir="$(mktemp --directory)"
+        register_secret_temp_dir "${temp_config_dir}"
         create_directory "${temp_config_dir}/storageto"
         printf "%s" "${STORAGETO_KEY}" > "${temp_config_dir}/storageto/token"
         chmod 0600 "${temp_config_dir}/storageto/token"
@@ -82,7 +83,9 @@ upload_to_storageto() {
             --expression='/^[[:space:]]*$/d' || exit_code="${?}"
 
     if [[ -n "${temp_config_dir}" ]]; then
-        force_remove "${temp_config_dir}"
+        find "${temp_config_dir}" -type f -exec shred --remove {} + \
+            2> /dev/null || true
+        force_remove "${temp_config_dir}" 2> /dev/null || true
     fi
     return "${exit_code}"
 }
@@ -415,19 +418,92 @@ clearsign_text() {
         --output "${output_file}" --yes
 }
 
-_stream_and_sign_stdin() {
+run_fifo_signing_pipeline() {
+    local skip_import=0
+    if [[ "${1:-}" == "--no-import" ]]; then
+        skip_import=1
+        shift
+    fi
+
     local sig_file="${1:-}"
-    local output_file="${2:-}"
-    if (( $# < 2 )) || [[ -z "${sig_file}" ]]; then
-        log_error \
-            "_stream_and_sign_stdin requires <sig_file> <output_file> [cmd...]"
+    if [[ -z "${sig_file}" ]]; then
+        log_error "run_fifo_signing_pipeline requires <sig_file>"
         return 1
     fi
-    shift 2
-    if [[ -z "${output_file}" ]] && (( $# == 0 )); then
+    shift
+
+    local output_file=""
+    local -a filter_cmd=()
+    local -a sink_cmd=()
+    while (( $# > 0 )); do
+        case "${1}" in
+            --output)
+                if (( $# < 2 )) || [[ -z "${2}" ]]; then
+                    log_error \
+                        "run_fifo_signing_pipeline: --output needs a file"
+                    return 1
+                fi
+                output_file="${2}"
+                shift 2
+                ;;
+            --filter)
+                shift
+                while (( $# > 0 )) && [[ "${1}" != "--" ]]; do
+                    filter_cmd+=("${1}")
+                    shift
+                done
+                if (( $# == 0 || ${#filter_cmd[@]} == 0 )); then
+                    log_error \
+                        "run_fifo_signing_pipeline: --filter needs <cmd...> --"
+                    return 1
+                fi
+                shift
+                ;;
+            --sink)
+                shift
+                while (( $# > 0 )) && [[ "${1}" != "--" ]]; do
+                    sink_cmd+=("${1}")
+                    shift
+                done
+                if (( $# == 0 || ${#sink_cmd[@]} == 0 )); then
+                    log_error \
+                        "run_fifo_signing_pipeline: --sink needs <cmd...> --"
+                    return 1
+                fi
+                shift
+                ;;
+            --)
+                shift
+                break
+                ;;
+            --*)
+                log_error "run_fifo_signing_pipeline: unknown option: ${1}"
+                return 1
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
+    if [[ -n "${output_file}" && ${#sink_cmd[@]} -gt 0 ]]; then
         log_error \
-            "_stream_and_sign_stdin requires <output_file> or sink command"
+            "run_fifo_signing_pipeline: cannot combine --output and --sink"
         return 1
+    fi
+    if [[ -z "${output_file}" && ${#sink_cmd[@]} -eq 0 ]]; then
+        log_error \
+            "run_fifo_signing_pipeline requires --output or --sink"
+        return 1
+    fi
+    if (( $# == 0 )); then
+        log_error "run_fifo_signing_pipeline requires a producer command"
+        return 1
+    fi
+    local -a producer_cmd=("${@}")
+
+    if (( skip_import == 0 )); then
+        import_signing_key || return 1
     fi
 
     local fifo_dir
@@ -444,13 +520,31 @@ _stream_and_sign_stdin() {
 
     local -a pipe_status=()
     if [[ -n "${output_file}" ]]; then
-        if tee "${sign_fifo}" > "${output_file}"; then
+        if (( ${#filter_cmd[@]} > 0 )); then
+            if "${producer_cmd[@]}" | "${filter_cmd[@]}" \
+                | tee "${sign_fifo}" > "${output_file}"; then
+                pipe_status=("${PIPESTATUS[@]}")
+            else
+                pipe_status=("${PIPESTATUS[@]}")
+            fi
+        else
+            if "${producer_cmd[@]}" \
+                | tee "${sign_fifo}" > "${output_file}"; then
+                pipe_status=("${PIPESTATUS[@]}")
+            else
+                pipe_status=("${PIPESTATUS[@]}")
+            fi
+        fi
+    elif (( ${#filter_cmd[@]} > 0 )); then
+        if "${producer_cmd[@]}" | "${filter_cmd[@]}" \
+            | tee "${sign_fifo}" | "${sink_cmd[@]}"; then
             pipe_status=("${PIPESTATUS[@]}")
         else
             pipe_status=("${PIPESTATUS[@]}")
         fi
     else
-        if tee "${sign_fifo}" | "${@}"; then
+        if "${producer_cmd[@]}" \
+            | tee "${sign_fifo}" | "${sink_cmd[@]}"; then
             pipe_status=("${PIPESTATUS[@]}")
         else
             pipe_status=("${PIPESTATUS[@]}")
@@ -476,7 +570,35 @@ _stream_and_sign_stdin() {
 
     force_remove "${fifo_dir}"
     if (( pipeline_failed != 0 || sign_rc != 0 )); then
+        if [[ -n "${output_file}" ]]; then
+            force_remove "${output_file}"
+        fi
+        force_remove "${sig_file}"
         return 1
+    fi
+}
+
+_stream_and_sign_stdin() {
+    local sig_file="${1:-}"
+    local output_file="${2:-}"
+    if (( $# < 2 )) || [[ -z "${sig_file}" ]]; then
+        log_error \
+            "_stream_and_sign_stdin requires <sig_file> <output_file> [cmd...]"
+        return 1
+    fi
+    shift 2
+    if [[ -z "${output_file}" ]] && (( $# == 0 )); then
+        log_error \
+            "_stream_and_sign_stdin requires <output_file> or sink command"
+        return 1
+    fi
+
+    if [[ -n "${output_file}" ]]; then
+        run_fifo_signing_pipeline --no-import "${sig_file}" \
+            --output "${output_file}" -- cat
+    else
+        run_fifo_signing_pipeline --no-import "${sig_file}" \
+            --sink "${@}" -- cat
     fi
 }
 
@@ -490,13 +612,8 @@ write_and_sign_stream() {
     fi
     shift 2
 
-    import_signing_key || return 1
-
-    if ! "${@}" | _stream_and_sign_stdin "${sig_file}" "${output_file}"; then
-        force_remove "${output_file}"
-        force_remove "${sig_file}"
-        return 1
-    fi
+    run_fifo_signing_pipeline "${sig_file}" \
+        --output "${output_file}" -- "${@}"
 }
 
 install_secureboot_keys() {
@@ -907,25 +1024,25 @@ publish_stage_archive() {
     log_info "Streaming stage archive ${archive_key} to S3"
     # Strip signing keys, Secure Boot keys, kernel/boot artifacts, and runtime
     # caches so the published stage archive is clean and redistributable.
-    if ! tar_create - "${target_root}" \
-        --exclude=".${PORTAGE_GPG_DIR}" \
-        --exclude=".${PORTAGE_SECUREBOOT_DIR}" \
-        --exclude="./.criu" \
-        --exclude="./.oldroot" \
-        --exclude="./boot/*" \
-        --exclude="./etc/kernel" \
-        --exclude="./etc/machine-id" \
-        --exclude="./etc/resolv.conf" \
-        --exclude="./root/*" \
-        --exclude="./tmp/*" \
-        --exclude="./var/cache/*" \
-        --exclude="./var/db/repos/*" \
-        --exclude="./var/lib/systemd/catalog/database" \
-        --exclude="./var/log/*" \
-        --exclude="./var/tmp/*" \
-        "." \
-        | _stream_and_sign_stdin "${sig_file}" "" \
-            s3_rclone rcat ":s3:${S3_BUCKET_NAME}/${archive_key}"; then
+    if ! run_fifo_signing_pipeline "${sig_file}" \
+        --sink s3_rclone rcat ":s3:${S3_BUCKET_NAME}/${archive_key}" -- \
+        tar_create - "${target_root}" \
+            --exclude=".${PORTAGE_GPG_DIR}" \
+            --exclude=".${PORTAGE_SECUREBOOT_DIR}" \
+            --exclude="./.criu" \
+            --exclude="./.oldroot" \
+            --exclude="./boot/*" \
+            --exclude="./etc/kernel" \
+            --exclude="./etc/machine-id" \
+            --exclude="./etc/resolv.conf" \
+            --exclude="./root/*" \
+            --exclude="./tmp/*" \
+            --exclude="./var/cache/*" \
+            --exclude="./var/db/repos/*" \
+            --exclude="./var/lib/systemd/catalog/database" \
+            --exclude="./var/log/*" \
+            --exclude="./var/tmp/*" \
+            "."; then
         if ! s3_rclone_delete_files "${remote_version_dir}/" \
             "${stage_filename}"; then
             log_warn "Failed to remove partial stage archive" \
@@ -1036,10 +1153,10 @@ publish_resume_stage() {
     local sig_file="${archive_dir}/${sig_filename}"
 
     log_info "Streaming resume filesystem image to ${remote_object}"
-    if ! package_sparse_image /btrfs.img - \
-        | encrypt_resume_file - - \
-        | _stream_and_sign_stdin "${sig_file}" "" \
-            s3_rclone rcat "${remote_object}"; then
+    if ! run_fifo_signing_pipeline "${sig_file}" \
+        --filter encrypt_resume_file - - -- \
+        --sink s3_rclone rcat "${remote_object}" -- \
+        package_sparse_image /btrfs.img -; then
         if ! s3_rclone_delete_files "${remote_resumes}/" \
             "${encrypted_filename}"; then
             log_warn "Failed to remove partial resume object" \
@@ -1070,6 +1187,241 @@ publish_resume_stage() {
 
     force_remove "${sig_file}"
     force_remove "${archive_dir}"
+}
+
+# === Target Image Builder Helpers ===
+
+if [[ ! -v IMAGE_BASE_PACKAGES ]]; then
+    readonly -a IMAGE_BASE_PACKAGES=(
+        "app-admin/ansible"
+        "app-admin/sudo"
+        "app-editors/nano"
+        "dev-vcs/git"
+        "net-misc/networkmanager"
+        "sec-policy/apparmor-d"
+        "sys-apps/zram-generator"
+        "sys-auth/pam_ssh_agent_auth"
+        "sys-fs/btrfs-progs"
+        "sys-fs/dosfstools"
+        "sys-process/audit"
+    )
+fi
+
+_active_cloud_image_mounts=()
+
+reexec_private_mount_namespace() {
+    local guard_var="${1:-}"
+    local script_path="${2:-}"
+    if [[ -z "${guard_var}" || -z "${script_path}" ]]; then
+        log_error \
+            "reexec_private_mount_namespace requires <guard_var> <script>"
+        return 1
+    fi
+    if [[ ! "${guard_var}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        log_error "Invalid namespace guard variable: ${guard_var}"
+        return 1
+    fi
+    shift 2
+
+    # Re-execute in a private mount namespace so image creation mounts (binds,
+    # chroot filesystems, tmpfs) remain isolated from the build runner host.
+    if [[ "${!guard_var:-0}" != "1" ]]; then
+        exec unshare --mount --propagation private \
+            env "${guard_var}=1" "${script_path}" "${@}"
+    fi
+}
+
+scrub_target_machine_id() {
+    local target_root="${1:-}"
+    if [[ -z "${target_root}" ]]; then
+        log_error "scrub_target_machine_id requires <target_root>"
+        return 1
+    fi
+
+    # Remove machine-specific files so the image can be reused.
+    log_info "Removing machine-specific identifiers from image"
+    chroot_create_empty_file "${target_root}" \
+        "${target_root}/etc/machine-id" || return 1
+    chroot_remove "${target_root}" \
+        "${target_root}/var/lib/dbus/machine-id" || return 1
+    chroot_remove "${target_root}" \
+        "${target_root}/etc/hostname" || return 1
+    chroot_remove "${target_root}" \
+        "${target_root}/root/.ansible" || return 1
+    validate_chroot_path "${target_root}" \
+        "${target_root}/etc/ssh" || return 1
+    local path
+    for path in "${target_root}"/etc/ssh/ssh_host_*; do
+        if [[ -e "${path}" || -L "${path}" ]]; then
+            chroot_remove "${target_root}" "${path}" || return 1
+        fi
+    done
+}
+
+build_cloud_disk_image() {
+    local install_sb_cert=0
+    while (( $# > 0 )); do
+        case "${1}" in
+            --secureboot-cert)
+                install_sb_cert=1
+                shift
+                ;;
+            --)
+                shift
+                break
+                ;;
+            --*)
+                log_error "build_cloud_disk_image: unknown option: ${1}"
+                return 1
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
+    if (( $# != 5 )); then
+        log_error \
+            "build_cloud_disk_image requires <profile> <arch> <raw_image>" \
+            "<target_root> <serial_console>"
+        return 1
+    fi
+
+    local profile="${1}"
+    local target_arch="${2}"
+    local raw_image="${3}"
+    local target_root="${4}"
+    local serial_console="${5}"
+
+    local disk_size_gib=10
+    local swap_size_gib=1
+    local raw_dir
+    raw_dir="$(dirname "${raw_image}")"
+
+    log_info \
+        "Creating ${disk_size_gib}GiB sparse raw disk image at ${raw_image}"
+    create_directory "${raw_dir}"
+    truncate --size "${disk_size_gib}G" "${raw_image}"
+
+    local loop_dev=""
+    managed_losetup attach "${raw_image}" loop_dev
+
+    local root_part_type
+    root_part_type="$(get_root_partition_type "${target_arch}")"
+    # Partition disk with GPT: 1GiB ESP (type=U) and Discoverable Partitions
+    # Specification (DPS) root.
+    sfdisk "${loop_dev}" <<EOF
+label: gpt
+size=1GiB, type=U
+size=+, type="${root_part_type}"
+EOF
+
+    local boot_partition="${loop_dev}p1"
+    local root_partition="${loop_dev}p2"
+
+    wait_for_partition_devices "${loop_dev}" \
+        "${boot_partition}" "${root_partition}"
+
+    mkfs.fat -F 32 "${boot_partition}"
+    mkfs.btrfs --force "${root_partition}"
+
+    udevadm settle
+
+    local boot_uuid root_uuid
+    boot_uuid="$(blkid --match-tag "UUID" --output "value" \
+        "${boot_partition}")"
+    if [[ -z "${boot_uuid}" ]]; then
+        log_error "Failed to determine boot UUID for ${boot_partition}"
+        return 1
+    fi
+    root_uuid="$(blkid --match-tag "UUID" --output "value" \
+        "${root_partition}")"
+    if [[ -z "${root_uuid}" ]]; then
+        log_error "Failed to determine root UUID for ${root_partition}"
+        return 1
+    fi
+
+    prepare_target_subvolumes "${root_partition}"
+
+    _active_cloud_image_mounts=()
+    mount_target_subvolumes "_active_cloud_image_mounts" "${root_partition}" \
+        "${boot_partition}" "${target_root}" "${swap_size_gib}"
+
+    local repo_staging_dir="${target_root}/var/db/.repos-tmp"
+    mount_target_repo_staging "${repo_staging_dir}"
+
+    prepare_chroot_environment \
+        --portage-conf "install" \
+        "${target_root}" "${profile}"
+
+    local kernel_cmdline="rw console=tty0 console=${serial_console}"
+    kernel_cmdline+=" lsm=lockdown,landlock,yama,apparmor,bpf"
+    kernel_cmdline+=" lockdown=confidentiality"
+    chroot_create_directory "${target_root}" "${target_root}/etc/kernel"
+    chroot_create_file "${target_root}" "${target_root}/etc/kernel/cmdline" \
+        "${kernel_cmdline}"
+
+    local -a install_packages=(
+        "${IMAGE_BASE_PACKAGES[@]}"
+        "app-crypt/tpm2-tools"
+        "sys-kernel/gentoo-kernel"
+        "sys-kernel/installkernel"
+        "sys-kernel/linux-firmware"
+    )
+    if [[ "${target_arch}" == "amd64" || "${target_arch}" == "x86_64" ]]; then
+        install_packages+=("sys-firmware/intel-microcode")
+    fi
+
+    local pkg_list
+    pkg_list="$(IFS=" "; printf '%s' "${install_packages[*]}")"
+    chroot_run "${target_root}" '
+        emerge --deep --jobs="$(nproc)" --newuse --update @world \
+            '"${pkg_list}"'
+        emerge --depclean
+        '
+
+    generate_target_fstab "${target_root}" "${root_uuid}" "${boot_uuid}" \
+        "${swap_size_gib}"
+
+    if (( install_sb_cert == 1 )); then
+        install_secureboot_cert "${target_root}"
+    fi
+
+    finalize_target_portage "${target_root}" "${profile}" "move" \
+        "${repo_staging_dir}"
+    unmount_target_repo_staging "${repo_staging_dir}"
+
+    unmount_binary_packages
+
+    chroot_run "${target_root}" '
+        systemctl preset-all
+        bootctl --no-variables install
+        '
+
+    run_verified_ansible "${target_root}"
+
+    chroot_run \
+        --env "IMAGE_SSH_PUBLIC_KEY=${IMAGE_SSH_PUBLIC_KEY}" \
+        --env "IMAGE_USER=${IMAGE_USER}" \
+        "${target_root}" '
+        passwd --lock "root"
+        useradd --create-home --groups wheel --shell /bin/bash \
+            --user-group "${IMAGE_USER}"
+        IFS=: read -r _ _ _ _ _ home_dir _ \
+            <<< "$(getent passwd "${IMAGE_USER}")"
+        mkdir --parents "${home_dir}/.ssh"
+        chmod 0700 "${home_dir}/.ssh"
+        printf "%s\n" "${IMAGE_SSH_PUBLIC_KEY}" \
+            > "${home_dir}/.ssh/authorized_keys"
+        chmod 0600 "${home_dir}/.ssh/authorized_keys"
+        chown --recursive "${IMAGE_USER}:${IMAGE_USER}" "${home_dir}/.ssh"
+        '
+    unset IMAGE_SSH_PUBLIC_KEY
+
+    scrub_target_machine_id "${target_root}"
+
+    finalize_target_image "${target_root}" "_active_cloud_image_mounts" \
+        "${loop_dev}"
 }
 
 finalize_target_image() {
@@ -1199,6 +1551,7 @@ _terminate_binpkg_mount_process() {
 }
 
 cleanup_binary_packages_dir() {
+    local rc=0
     if (( ${#_active_binpkg_mounts[@]} > 0 )) \
         && [[ -n "${_binpkg_mount_pid}" ]]; then
         _terminate_binpkg_mount_process
@@ -1209,10 +1562,15 @@ cleanup_binary_packages_dir() {
         _binpkg_mount_profile=""
         _binpkg_mount_pid=""
         if [[ -n "${_host_binpkgs_dir}" ]]; then
-            force_remove "${_host_binpkgs_dir}"
+            if ! force_remove "${_host_binpkgs_dir}"; then
+                log_warn "Failed to remove binary packages directory" \
+                    "${_host_binpkgs_dir}"
+                rc=1
+            fi
             _host_binpkgs_dir=""
         fi
     fi
+    return "${rc}"
 }
 
 # Mounts the remote S3 binary package directory read-only via rclone and starts
@@ -1547,7 +1905,7 @@ unmount_binary_packages() {
             _binpkg_mount_profile=""
         fi
     fi
-    cleanup_binary_packages_dir
+    cleanup_binary_packages_dir || rc="${?}"
     return "${rc}"
 }
 
@@ -2336,7 +2694,7 @@ _criu_wait_or_dump() {
         "${dump_args_ref[@]}"; then
         _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/dump.log" 50
         force_remove "${criu_dir}"
-        kill_chroot_processes "${real_target_root}"
+        kill_chroot_processes "${real_target_root}" || true
         if [[ -n "${unshare_pid}" ]]; then
             wait "${unshare_pid}" 2> /dev/null || true
         fi
@@ -2351,7 +2709,7 @@ _criu_wait_or_dump() {
     if [[ -n "${unshare_pid}" ]]; then
         wait "${unshare_pid}" 2> /dev/null || true
     fi
-    kill_chroot_processes "${real_target_root}"
+    kill_chroot_processes "${real_target_root}" || true
     return 124
 }
 
@@ -2395,7 +2753,7 @@ _criu_finalize_exit() {
         force_remove "${criu_dir}"
     fi
     rmdir "${real_target_root}/.oldroot" 2> /dev/null || true
-    kill_chroot_processes "${real_target_root}"
+    kill_chroot_processes "${real_target_root}" || true
 
     return "${exit_code}"
 }

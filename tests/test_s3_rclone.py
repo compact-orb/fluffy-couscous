@@ -11,7 +11,11 @@ import time
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import REPO_ROOT, run_bash, write_mock_executable
+except ModuleNotFoundError:
+    from helpers import REPO_ROOT, run_bash, write_mock_executable
+
 CANARY_SECRET = "CANARY_S3_SECRET_KEY_MARKER"
 CANARY_RO_SECRET = "CANARY_S3_RO_SECRET_KEY_MARKER"
 
@@ -26,13 +30,7 @@ class TestS3RcloneCredentials(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write_mock_rclone(self, body: str) -> Path:
-        path = self.mock_bin / "rclone"
-        path.write_text(
-            f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n",
-            encoding="utf-8",
-        )
-        path.chmod(0o755)
-        return path
+        return write_mock_executable(self.mock_bin, "rclone", body)
 
     def _base_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -238,24 +236,15 @@ class TestS3FailClosedChecks(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write_mock_rclone(self, body: str) -> None:
-        path = self.mock_bin / "rclone"
-        path.write_text(
-            f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n",
-            encoding="utf-8",
-        )
-        path.chmod(0o755)
+        write_mock_executable(self.mock_bin, "rclone", body)
 
     def _run_bash(self, script: str) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env["TMPDIR"] = str(self.tmp)
-        env["PATH"] = f"{self.mock_bin}:{env.get('PATH', '')}"
-        env["S3_SECRET_ACCESS_KEY"] = "test-secret"
-        return subprocess.run(
-            ["bash", "-c", script],
-            capture_output=True,
-            check=False,
-            env=env,
-            text=True,
+        return run_bash(
+            script,
+            strict=False,
+            mock_bin=self.mock_bin,
+            tmpdir=self.tmp,
+            extra_env={"S3_SECRET_ACCESS_KEY": "test-secret"},
         )
 
     def test_has_resume_stage_distinguishes_not_found_from_s3_error(

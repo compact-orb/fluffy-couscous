@@ -10,8 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-COMMON_SH = REPO_ROOT / "lib" / "common.sh"
+try:
+    from tests.helpers import COMMON_SH, REPO_ROOT, run_bash
+except ModuleNotFoundError:
+    from helpers import COMMON_SH, REPO_ROOT, run_bash
 INSTALL_SH = REPO_ROOT / "bin" / "install.sh"
 BUILD_GCE_SH = REPO_ROOT / "bin" / "build-gce.sh"
 BUILD_OCI_SH = REPO_ROOT / "bin" / "build-oci.sh"
@@ -44,21 +46,6 @@ def _create_fixture_repos(base_dir: Path) -> dict[str, int]:
         os.symlink(".git/HEAD", repo_dir / "head-link")
         inodes[repo] = repo_dir.stat().st_ino
     return inodes
-
-
-def _run_bash(script: str, env: dict[str, str] | None = None) -> (
-    subprocess.CompletedProcess[str]
-):
-    """Execute a bash snippet with strict mode enabled."""
-    run_env = os.environ.copy()
-    if env:
-        run_env.update(env)
-    return subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", script],
-        capture_output=True,
-        env=run_env,
-        text=True,
-    )
 
 
 def _can_run_as_root() -> bool:
@@ -180,27 +167,32 @@ class TestPersistReposStatic(unittest.TestCase):
         for script_path in (BUILD_GCE_SH, BUILD_OCI_SH):
             with self.subTest(script=script_path.name):
                 text = script_path.read_text(encoding="utf-8")
-                self.assertIn(
-                    'readonly REPO_STAGING_DIR='
-                    '"${TARGET_ROOT}/var/db/.repos-tmp"',
-                    text,
-                )
-                subvol_pos = text.index("mount_target_subvolumes")
-                stage_pos = text.index(
-                    'mount_target_repo_staging "${REPO_STAGING_DIR}"'
-                )
-                prep_pos = text.index("prepare_chroot_environment")
-                finalize_pos = text.index(
-                    'finalize_target_portage "${TARGET_ROOT}" "${PROFILE}"'
-                    ' "move" \\\n    "${REPO_STAGING_DIR}"'
-                )
-                unmount_pos = text.index(
-                    'unmount_target_repo_staging "${REPO_STAGING_DIR}"'
-                )
-                self.assertLess(subvol_pos, stage_pos)
-                self.assertLess(stage_pos, prep_pos)
-                self.assertLess(prep_pos, finalize_pos)
-                self.assertLess(finalize_pos, unmount_pos)
+                self.assertIn("build_cloud_disk_image", text)
+
+        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        cloud_start = build_sh.index("build_cloud_disk_image() {")
+        cloud_end = build_sh.index("\n}\n", cloud_start)
+        cloud_body = build_sh[cloud_start:cloud_end]
+        self.assertIn(
+            'local repo_staging_dir="${target_root}/var/db/.repos-tmp"',
+            cloud_body,
+        )
+        subvol_pos = cloud_body.index("mount_target_subvolumes")
+        stage_pos = cloud_body.index(
+            'mount_target_repo_staging "${repo_staging_dir}"'
+        )
+        prep_pos = cloud_body.index("prepare_chroot_environment")
+        finalize_pos = cloud_body.index(
+            'finalize_target_portage "${target_root}" "${profile}"'
+            ' "move" \\\n        "${repo_staging_dir}"'
+        )
+        unmount_pos = cloud_body.index(
+            'unmount_target_repo_staging "${repo_staging_dir}"'
+        )
+        self.assertLess(subvol_pos, stage_pos)
+        self.assertLess(stage_pos, prep_pos)
+        self.assertLess(prep_pos, finalize_pos)
+        self.assertLess(finalize_pos, unmount_pos)
 
         ps4_text = BUILD_PS4_SH.read_text(encoding="utf-8")
         self.assertIn(
@@ -242,7 +234,7 @@ source "{COMMON_SH}"
 REPO_PERSIST_JOBS="{bad_val}"
 persist_ebuild_repositories "/nonexistent"
 """
-                res = _run_bash(script)
+                res = run_bash(script)
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn("Invalid REPO_PERSIST_JOBS", res.stderr)
 
@@ -281,7 +273,7 @@ tar() {{
 }}
 persist_ebuild_repositories "{target_root}" "copy" "{src}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
 
             # Verify no recursive chown was called; only parent dir chown.
@@ -353,7 +345,7 @@ cp() {{
 }}
 persist_ebuild_repositories "{target_root}" "copy" "{src}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
 
             cp_lines = cp_log.read_text(encoding="utf-8").splitlines()
@@ -404,7 +396,7 @@ chown() {{
 persist_ebuild_repositories "{target_root}" "move" "{staging_dir}"
 remove_directory "{staging_dir}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             self.assertFalse(staging_dir.exists())
 
@@ -447,7 +439,7 @@ _persist_ebuild_repository() {{
 }}
 REPO_PERSIST_JOBS=2 persist_ebuild_repositories "{target_root}" "copy" "{src}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
 
             active = 0
@@ -490,7 +482,7 @@ _persist_ebuild_repository() {{
 }}
 REPO_PERSIST_JOBS=3 persist_ebuild_repositories "{target_root}" "copy" "{src}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("Failed to persist repository fast-fail", res.stderr)
             completed = set(done_log.read_text(encoding="utf-8").splitlines())
@@ -528,7 +520,7 @@ mount_target_repo_staging "{staging_dir}"
 test -d "{staging_dir}"
 unmount_target_repo_staging "{staging_dir}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             self.assertEqual(
                 created_log.read_text(encoding="utf-8").splitlines(),
@@ -568,7 +560,7 @@ mount_target_repo_staging "{staging_dir}"
 printf "leftover\\n" > "{staging_dir}/stray"
 unmount_target_repo_staging "{staging_dir}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertNotEqual(res.returncode, 0)
             self.assertTrue((staging_dir / "stray").is_file())
 
@@ -605,7 +597,7 @@ managed_mount "_active_target_mounts" --types "btrfs" /dev/loop0p2 \\
 mount_target_repo_staging "{staging_dir}"
 exit 1
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 1)
             self.assertEqual(
                 umount_log.read_text(encoding="utf-8").splitlines(),
@@ -642,7 +634,7 @@ chown() {{
 }}
 persist_ebuild_repositories "{target_root}" "move" "{staging_dir}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
 
             chown_lines = chown_log.read_text(encoding="utf-8").splitlines()
@@ -689,7 +681,7 @@ chown() {{
 }}
 persist_ebuild_repositories "{target_root}" "move" "{staging_dir}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
 
             chown_lines = chown_log.read_text(encoding="utf-8").splitlines()
@@ -734,7 +726,7 @@ cp() {{
 }}
 persist_ebuild_repositories "{target_root}" "copy" "{src}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
 
             cp_lines = cp_log.read_text(encoding="utf-8").splitlines()
@@ -951,7 +943,7 @@ git() {{
 }}
 _sync_ebuild_repository "demo" "file://{origin}" "{dst_repo}"
 """
-            res = _run_bash(sync_script)
+            res = run_bash(sync_script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
 
             clone_tags = subprocess.run(
@@ -991,7 +983,7 @@ _sync_ebuild_repository "demo" "file://{origin}" "{dst_repo}"
                 env=git_env,
             )
 
-            res = _run_bash(sync_script)
+            res = run_bash(sync_script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
 
             update_tags = subprocess.run(

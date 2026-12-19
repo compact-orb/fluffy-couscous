@@ -2234,10 +2234,15 @@ _check_validsig_fingerprint() {
 }
 
 cleanup_ephemeral_gnupghome() {
+    local rc=0
     if [[ -n "${_ephemeral_gnupghome:-}" ]]; then
         gpgconf --homedir "${_ephemeral_gnupghome}" --kill all \
             2> /dev/null || true
-        force_remove "${_ephemeral_gnupghome}"
+        if ! force_remove "${_ephemeral_gnupghome}"; then
+            log_warn "Failed to remove ephemeral GnuPG directory" \
+                "${_ephemeral_gnupghome}"
+            rc=1
+        fi
         _ephemeral_gnupghome=""
     fi
 
@@ -2245,10 +2250,14 @@ cleanup_ephemeral_gnupghome() {
     for d in "${_active_isolated_gnupghomes[@]}"; do
         if [[ -n "${d}" ]]; then
             gpgconf --homedir "${d}" --kill all 2> /dev/null || true
-            force_remove "${d}"
+            if ! force_remove "${d}"; then
+                log_warn "Failed to remove isolated GnuPG directory ${d}"
+                rc=1
+            fi
         fi
     done
     _active_isolated_gnupghomes=()
+    return "${rc}"
 }
 
 # === Retry & S3 Stage Archives ===
@@ -3005,7 +3014,7 @@ chroot_run() {
     ' _ "${real_target_root}" "${*}" || exit_code="${?}"
 
     rmdir "${real_target_root}/.oldroot" 2> /dev/null || true
-    kill_chroot_processes "${real_target_root}"
+    kill_chroot_processes "${real_target_root}" || true
 
     return "${exit_code}"
 }
@@ -3016,13 +3025,18 @@ _active_ansible_mounts=()
 _active_ansible_tmp_dirs=()
 
 cleanup_ansible_temp_dirs() {
+    local rc=0
     local d
     for d in "${_active_ansible_tmp_dirs[@]}"; do
         if [[ -n "${d}" ]]; then
-            force_remove "${d}"
+            if ! force_remove "${d}"; then
+                log_warn "Failed to remove Ansible temp directory ${d}"
+                rc=1
+            fi
         fi
     done
     _active_ansible_tmp_dirs=()
+    return "${rc}"
 }
 
 run_verified_ansible() {

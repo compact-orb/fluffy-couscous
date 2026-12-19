@@ -10,7 +10,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import (
+        REPO_ROOT,
+        generate_gpg_keypair,
+        kill_gpg,
+        run_bash,
+        write_mock_executable,
+    )
+except ModuleNotFoundError:
+    from helpers import (
+        REPO_ROOT,
+        generate_gpg_keypair,
+        kill_gpg,
+        run_bash,
+        write_mock_executable,
+    )
 
 SENSITIVE_ENV_VARS = {
     "SIGNING_KEY": "CANARY_SIGNING_KEY_001",
@@ -21,66 +36,6 @@ SENSITIVE_ENV_VARS = {
     "PASSWORD": "CANARY_USER_PASSWORD_006",
     "IMAGE_SSH_PUBLIC_KEY": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICanary",
 }
-
-
-def _generate_keypair(gnupg_dir: Path, uid: str) -> tuple[str, Path]:
-    """Generate a test GPG keypair in gnupg_dir and export its public key."""
-    gnupg_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env["GNUPGHOME"] = str(gnupg_dir)
-    subprocess.run(
-        [
-            "gpg",
-            "--batch",
-            "--passphrase",
-            "",
-            "--quick-generate-key",
-            uid,
-            "default",
-            "default",
-            "never",
-        ],
-        check=True,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    colons = subprocess.run(
-        ["gpg", "--batch", "--list-keys", "--with-colons"],
-        check=True,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ).stdout
-    fpr = ""
-    for line in colons.splitlines():
-        if line.startswith("fpr:"):
-            fpr = line.split(":")[9]
-            break
-    if not fpr:
-        raise AssertionError("Failed to extract primary fingerprint")
-
-    pub_file = gnupg_dir.parent / f"{gnupg_dir.name}.asc"
-    pub_armored = subprocess.run(
-        ["gpg", "--armor", "--batch", "--export", fpr],
-        check=True,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ).stdout
-    pub_file.write_text(pub_armored, encoding="utf-8")
-    return fpr, pub_file
-
-
-def _kill_gpg(gnupg_dir: Path) -> None:
-    subprocess.run(
-        ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
 
 
 def _create_git_repo(
@@ -136,17 +91,17 @@ class TestVerifiedAnsibleExecution(unittest.TestCase):
         cls._cls_tmp = Path(tempfile.mkdtemp(prefix="ansible-verify-cls-"))
         cls.trusted_home = cls._cls_tmp / "trusted"
         cls.untrusted_home = cls._cls_tmp / "untrusted"
-        cls.trusted_fpr, cls.trusted_pub = _generate_keypair(
+        cls.trusted_fpr, cls.trusted_pub, _ = generate_gpg_keypair(
             cls.trusted_home, "Trusted Repo Signer <trusted@example.test>"
         )
-        cls.untrusted_fpr, cls.untrusted_pub = _generate_keypair(
+        cls.untrusted_fpr, cls.untrusted_pub, _ = generate_gpg_keypair(
             cls.untrusted_home, "Untrusted Signer <untrusted@example.test>"
         )
 
     @classmethod
     def tearDownClass(cls) -> None:
         for d in (cls.trusted_home, cls.untrusted_home):
-            _kill_gpg(d)
+            kill_gpg(d)
         shutil.rmtree(cls._cls_tmp, ignore_errors=True)
 
     def setUp(self) -> None:
@@ -163,33 +118,24 @@ class TestVerifiedAnsibleExecution(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write_mock(self, name: str, body: str) -> Path:
-        path = self.mock_bin / name
-        path.write_text(
-            f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n",
-            encoding="utf-8",
-        )
-        path.chmod(0o755)
-        return path
+        return write_mock_executable(self.mock_bin, name, body)
 
     def _run_bash(
         self,
         script: str,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env["HOME"] = str(self.fake_home)
-        env["TMPDIR"] = str(self.tmp)
-        env["PATH"] = f"{self.mock_bin}:{env.get('PATH', '')}"
-        env.pop("GNUPGHOME", None)
-        env.update(SENSITIVE_ENV_VARS)
+        env = dict(SENSITIVE_ENV_VARS)
         if extra_env:
             env.update(extra_env)
-        return subprocess.run(
-            ["bash", "-c", script],
-            capture_output=True,
-            check=False,
-            env=env,
-            text=True,
+        return run_bash(
+            script,
+            strict=False,
+            mock_bin=self.mock_bin,
+            fake_home=self.fake_home,
+            tmpdir=self.tmp,
+            strip_gnupghome=True,
+            extra_env=env,
         )
 
     def test_rejects_unsigned_commit_before_invoking_ansible(self) -> None:
@@ -401,24 +347,33 @@ run_verified_ansible "{self.target_root}" "file://{repo_dir}" "{self.trusted_pub
         self.assertFalse(seeded_dir.exists())
 
     def test_all_four_scripts_use_run_verified_ansible(self) -> None:
-        scripts = (
-            "bin/build-gce.sh",
-            "bin/build-oci.sh",
+        direct_scripts = (
             "bin/build-ps4.sh",
             "bin/install.sh",
         )
-        for rel_path in scripts:
+        for rel_path in direct_scripts:
             with self.subTest(script=rel_path):
                 content = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
                 self.assertIn("run_verified_ansible", content)
                 self.assertNotIn("ansible-pull --url=", content)
 
         for cloud_script in ("bin/build-gce.sh", "bin/build-oci.sh"):
-            content = (REPO_ROOT / cloud_script).read_text(encoding="utf-8")
-            self.assertLess(
-                content.index("run_verified_ansible"),
-                content.index('--env "IMAGE_SSH_PUBLIC_KEY='),
-            )
+            with self.subTest(script=cloud_script):
+                content = (REPO_ROOT / cloud_script).read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn("build_cloud_disk_image", content)
+                self.assertNotIn("ansible-pull --url=", content)
+
+        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        helper_start = build_sh.index("build_cloud_disk_image() {")
+        helper_end = build_sh.index("\n}\n", helper_start)
+        helper_body = build_sh[helper_start:helper_end]
+        self.assertNotIn("ansible-pull --url=", helper_body)
+        self.assertLess(
+            helper_body.index("run_verified_ansible"),
+            helper_body.index('--env "IMAGE_SSH_PUBLIC_KEY='),
+        )
 
 
 if __name__ == "__main__":

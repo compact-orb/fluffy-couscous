@@ -11,7 +11,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import REPO_ROOT, run_bash, write_mock_executable
+except ModuleNotFoundError:
+    from helpers import REPO_ROOT, run_bash, write_mock_executable
+
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 ATTEMPT_ACTION_YML = ACTIONS_DIR / "run-resumable-attempt" / "action.yml"
 BOOTSTRAP_SH = REPO_ROOT / "bin" / "bootstrap.sh"
@@ -36,26 +40,20 @@ class TestBatchTransfers(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write_mock_executable(self, name: str, body: str) -> Path:
-        path = self.mock_bin / name
-        path.write_text(f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n")
-        path.chmod(0o755)
-        return path
+        return write_mock_executable(self.mock_bin, name, body)
 
     def _run_bash(
         self, script: str, *, extra_env: dict[str, str] | None = None
     ) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env["TMPDIR"] = str(self.tmp)
-        env["PATH"] = f"{self.mock_bin}:{env.get('PATH', '')}"
-        env["S3_SECRET_ACCESS_KEY"] = "test-secret"
+        env = {"S3_SECRET_ACCESS_KEY": "test-secret"}
         if extra_env:
             env.update(extra_env)
-        return subprocess.run(
-            ["bash", "-c", script],
-            capture_output=True,
-            check=False,
-            env=env,
-            text=True,
+        return run_bash(
+            script,
+            strict=False,
+            mock_bin=self.mock_bin,
+            tmpdir=self.tmp,
+            extra_env=env,
         )
 
     def _install_mock_rclone(
