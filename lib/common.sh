@@ -42,7 +42,8 @@ required_commands+=(
 )
 
 readonly _COMMON_SH_INCLUDED=1
-readonly WORK_DIR="$(realpath "$(dirname "${BASH_SOURCE[0]}")/..")"
+WORK_DIR="$(realpath "$(dirname "${BASH_SOURCE[0]}")/..")"
+readonly WORK_DIR
 env_file="${WORK_DIR}/.env"
 if [[ -f "${env_file}" ]]; then
     # Preserve environment variables already set before sourcing .env so
@@ -2963,8 +2964,9 @@ run_verified_ansible() {
         "fluffy-ansible-pull.XXXXXX")"
     _active_ansible_tmp_dirs+=("${chroot_mount_dir}" "${chroot_pull_dir}")
 
-    local chroot_mount_rel="/var/tmp/$(basename "${chroot_mount_dir}")"
-    local chroot_pull_rel="/var/tmp/$(basename "${chroot_pull_dir}")"
+    local chroot_mount_rel chroot_pull_rel
+    chroot_mount_rel="/var/tmp/$(basename "${chroot_mount_dir}")"
+    chroot_pull_rel="/var/tmp/$(basename "${chroot_pull_dir}")"
 
     local exit_code=0
     local unmount_rc=0
@@ -3188,6 +3190,10 @@ generate_target_fstab() {
     local root_uuid="${2}"
     local boot_uuid="${3}"
     local swap_size_gib="${4:-0}"
+    if [[ -z "${root_uuid}" ]]; then
+        log_error "Root filesystem UUID must not be empty"
+        return 1
+    fi
     validate_non_negative_integer "${swap_size_gib}" "swap size" || return 1
     log_info "Generating fstab for ${target_root}"
 

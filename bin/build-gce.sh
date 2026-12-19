@@ -31,7 +31,8 @@ cli_define_option "PROFILE" "-p|--profile" \
 
 cli_parse "${@}"
 readonly PROFILE
-readonly TARGET_ARCH="$(get_profile_arch "${PROFILE}")"
+TARGET_ARCH="$(get_profile_arch "${PROFILE}")"
+readonly TARGET_ARCH
 
 check_root
 check_required_commands
@@ -84,10 +85,17 @@ mkfs.btrfs --force "${ROOT_PARTITION}"
 
 udevadm settle
 
-readonly BOOT_UUID="$(blkid --match-tag "UUID" --output "value" \
-    "${BOOT_PARTITION}")"
-readonly ROOT_UUID="$(blkid --match-tag "UUID" --output "value" \
-    "${ROOT_PARTITION}")"
+BOOT_UUID="$(blkid --match-tag "UUID" --output "value" "${BOOT_PARTITION}")"
+if [[ -z "${BOOT_UUID}" ]]; then
+    log_error "Failed to determine boot UUID for ${BOOT_PARTITION}"
+    exit 1
+fi
+ROOT_UUID="$(blkid --match-tag "UUID" --output "value" "${ROOT_PARTITION}")"
+if [[ -z "${ROOT_UUID}" ]]; then
+    log_error "Failed to determine root UUID for ${ROOT_PARTITION}"
+    exit 1
+fi
+readonly BOOT_UUID ROOT_UUID
 
 prepare_target_subvolumes "${ROOT_PARTITION}"
 
