@@ -929,7 +929,7 @@ finalize_target_image() {
     sync
     managed_unmount_all "${mounts_array_name}" || return "${?}"
     if [[ -n "${loop_dev}" ]]; then
-        managed_losetup detach "${loop_dev}"
+        managed_losetup detach "${loop_dev}" || return "${?}"
     fi
 }
 
@@ -968,6 +968,7 @@ clear_resume_stage() {
 _active_binpkg_mounts=()
 _active_binpkg_chroot_mounts=()
 _binpkg_mount_profile=""
+_binpkg_mount_pid=""
 _binpkg_refresh_pid=""
 _binpkg_refresh_job_id=""
 _binpkg_upload_pid=""
@@ -981,10 +982,76 @@ get_host_binpkgs_dir() {
     fi
 }
 
+_terminate_binpkg_mount_process() {
+    local mount_pid="${_binpkg_mount_pid}"
+    _binpkg_mount_pid=""
+    if [[ -z "${mount_pid}" ]]; then
+        return 0
+    fi
+    if ! kill -0 "${mount_pid}" 2> /dev/null; then
+        wait "${mount_pid}" 2> /dev/null || true
+        return 0
+    fi
+    local -a target_pids=("${mount_pid}")
+    local children=""
+    if { IFS= read -r children \
+        < "/proc/${mount_pid}/task/${mount_pid}/children" \
+        || [[ -n "${children}" ]]; } 2> /dev/null \
+        && [[ -n "${children}" ]]; then
+        local -a child_pids=()
+        IFS=" " read -r -a child_pids <<< "${children}"
+        target_pids+=("${child_pids[@]}")
+    fi
+    log_warn "Terminating wedged rclone mount process (PID ${mount_pid})"
+    local pid
+    for pid in "${target_pids[@]}"; do
+        if [[ -n "${pid}" ]]; then
+            kill "${pid}" 2> /dev/null || true
+        fi
+    done
+    local attempts=20
+    while (( attempts > 0 )); do
+        local alive=0
+        for pid in "${target_pids[@]}"; do
+            if [[ -n "${pid}" ]] && kill -0 "${pid}" 2> /dev/null; then
+                local stat_line=""
+                if { IFS= read -r stat_line < "/proc/${pid}/stat" \
+                    || [[ -n "${stat_line}" ]]; } 2> /dev/null; then
+                    local stat_after="${stat_line##*) }"
+                    if [[ "${stat_after:0:1}" == "Z" ]]; then
+                        continue
+                    fi
+                else
+                    continue
+                fi
+                alive=1
+                break
+            fi
+        done
+        if (( alive == 0 )); then
+            break
+        fi
+        sleep 0.1
+        ((attempts--))
+    done
+    for pid in "${target_pids[@]}"; do
+        if [[ -n "${pid}" ]] && kill -0 "${pid}" 2> /dev/null; then
+            kill -9 "${pid}" 2> /dev/null || true
+        fi
+    done
+    wait "${mount_pid}" 2> /dev/null || true
+}
+
 cleanup_binary_packages_dir() {
+    if (( ${#_active_binpkg_mounts[@]} > 0 )) \
+        && [[ -n "${_binpkg_mount_pid}" ]]; then
+        _terminate_binpkg_mount_process
+        managed_unmount_all "_active_binpkg_mounts" || true
+    fi
     if (( ${#_active_binpkg_mounts[@]} == 0 )) \
         && (( ${#_active_binpkg_chroot_mounts[@]} == 0 )); then
         _binpkg_mount_profile=""
+        _binpkg_mount_pid=""
         if [[ -n "${_host_binpkgs_dir}" ]]; then
             force_remove "${_host_binpkgs_dir}"
             _host_binpkgs_dir=""
@@ -1060,6 +1127,7 @@ start_binary_packages_mount() {
             register_mount_array "_active_binpkg_mounts"
         fi
         _binpkg_mount_profile="${profile}"
+        _binpkg_mount_pid=""
         _binpkg_refresh_pid=""
         _binpkg_refresh_job_id=""
         if [[ -s "${job_id_file}" ]]; then
@@ -1124,6 +1192,7 @@ start_binary_packages_mount() {
     _active_binpkg_mounts+=("${lowerdir}")
     register_mount_array "_active_binpkg_mounts"
     _binpkg_mount_profile="${profile}"
+    _binpkg_mount_pid="${mount_pid}"
 
     # Pre-load the FUSE directory cache asynchronously so Portage does not
     # stall listing S3 directories one by one.
@@ -1137,6 +1206,10 @@ _wait_for_binpkg_refresh_job() {
     local rc_sock="${1}"
     local job_id="${2}"
     local poll_interval="${_BINPKG_REFRESH_POLL_INTERVAL:-0.2}"
+    local timeout_seconds="${BINPKG_REFRESH_TIMEOUT_SECONDS:-300}"
+    validate_non_negative_integer "${timeout_seconds}" \
+        "binary packages refresh timeout" || return 1
+    local deadline=$(( SECONDS + timeout_seconds ))
 
     log_info "Waiting for pre-warmed binary packages refresh job ${job_id}"
     local status_json="" status_state=""
@@ -1166,6 +1239,14 @@ else:
                 return 0
                 ;;
             running)
+                if (( SECONDS >= deadline )); then
+                    log_error \
+                        "Timed out waiting for binary packages refresh" \
+                        "job ${job_id} after ${timeout_seconds}s"
+                    rclone rc --no-output --unix-socket "${rc_sock}" \
+                        "job/stop" "jobid=${job_id}" > /dev/null 2>&1 || true
+                    return 1
+                fi
                 sleep "${poll_interval}"
                 ;;
             error:*)
@@ -1185,6 +1266,31 @@ finish_binary_packages_mount() {
     if [[ -n "${_binpkg_refresh_pid}" ]]; then
         local refresh_pid="${_binpkg_refresh_pid}"
         _binpkg_refresh_pid=""
+        local poll_interval="${_BINPKG_REFRESH_POLL_INTERVAL:-0.2}"
+        local timeout_seconds="${BINPKG_REFRESH_TIMEOUT_SECONDS:-300}"
+        validate_non_negative_integer "${timeout_seconds}" \
+            "binary packages refresh timeout" || return 1
+        local deadline=$(( SECONDS + timeout_seconds ))
+        while kill -0 "${refresh_pid}" 2> /dev/null; do
+            local stat_line=""
+            if { IFS= read -r stat_line < "/proc/${refresh_pid}/stat" \
+                || [[ -n "${stat_line}" ]]; } 2> /dev/null; then
+                local stat_after="${stat_line##*) }"
+                if [[ "${stat_after:0:1}" == "Z" ]]; then
+                    break
+                fi
+            else
+                break
+            fi
+            if (( SECONDS >= deadline )); then
+                log_error \
+                    "Timed out waiting for binary packages refresh" \
+                    "(PID ${refresh_pid}) after ${timeout_seconds}s"
+                _terminate_background_worker "${refresh_pid}"
+                return 1
+            fi
+            sleep "${poll_interval}"
+        done
         if ! wait "${refresh_pid}"; then
             log_error "Failed to pre-load metadata for binary packages"
             return 1
@@ -1280,6 +1386,12 @@ unmount_binary_packages() {
     managed_unmount_all "_active_binpkg_mounts" || rc="${?}"
     if (( ${#_active_binpkg_mounts[@]} == 0 )); then
         _binpkg_mount_profile=""
+        _binpkg_mount_pid=""
+    elif [[ -n "${_binpkg_mount_pid}" ]]; then
+        _terminate_binpkg_mount_process
+        if managed_unmount_all "_active_binpkg_mounts"; then
+            _binpkg_mount_profile=""
+        fi
     fi
     cleanup_binary_packages_dir
     return "${rc}"
@@ -2511,16 +2623,39 @@ handle_build_failure() {
     log_warn "Build failed with exit code ${exit_code};" \
         "uploading built packages"
     if [[ -n "${resume_id}" ]]; then
-        clear_resume_stage "${profile}" "${resume_id}" "stage3"
+        if ! clear_resume_stage "${profile}" "${resume_id}" "stage3"; then
+            log_warn "Failed to clear resume stage3 snapshot"
+        fi
     fi
-    upload_mounted_binary_packages "${stage_dir}" "${profile}"
-    unmount_binary_packages
-    unmount_repos
-    unmount_signing_keys
-    remove_portage_configuration "${stage_dir}"
-    upload_portage_failure_logs "${exit_code}"
-    force_remove "${stage_dir}"
-    force_remove "$(get_criu_dir "${stage_dir}")"
+    if ! upload_mounted_binary_packages "${stage_dir}" "${profile}"; then
+        log_warn "Failed to upload built binary packages after build failure"
+    fi
+    if ! unmount_binary_packages; then
+        log_warn "Failed to unmount binary packages after build failure"
+    fi
+    if ! unmount_repos; then
+        log_warn "Failed to unmount ebuild repositories after build failure"
+    fi
+    if ! unmount_signing_keys; then
+        log_warn "Failed to unmount signing keys after build failure"
+    fi
+    if ! remove_portage_configuration "${stage_dir}"; then
+        log_warn "Failed to remove Portage configuration after build failure"
+    fi
+    if ! upload_portage_failure_logs "${exit_code}"; then
+        log_warn "Failed to upload Portage failure logs"
+    fi
+    if ! force_remove "${stage_dir}"; then
+        log_warn "Failed to remove stage directory ${stage_dir}"
+    fi
+    local criu_dir=""
+    if criu_dir="$(get_criu_dir "${stage_dir}")"; then
+        if ! force_remove "${criu_dir}"; then
+            log_warn "Failed to remove CRIU directory ${criu_dir}"
+        fi
+    else
+        log_warn "Failed to resolve CRIU directory for ${stage_dir}"
+    fi
     exit "${exit_code}"
 }
 

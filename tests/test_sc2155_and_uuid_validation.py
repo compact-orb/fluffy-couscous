@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -227,6 +228,20 @@ class TestSC2155StaticCheck(unittest.TestCase):
         )
 
 
+def _find_block_device() -> Path | None:
+    """Return any existing block device in /dev for -b symlink checks."""
+    dev_dir = Path("/dev")
+    if not dev_dir.is_dir():
+        return None
+    for entry in sorted(dev_dir.iterdir()):
+        try:
+            if stat.S_ISBLK(entry.stat().st_mode):
+                return entry
+        except OSError:
+            continue
+    return None
+
+
 class TestFstabAndScriptValidation(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="sc2155-test-"))
@@ -239,6 +254,11 @@ class TestFstabAndScriptValidation(unittest.TestCase):
         (self.target_root / "etc").mkdir(parents=True)
         self.fake_drive = self.tmp / "fake-drive"
         self.fake_drive.write_text("", encoding="utf-8")
+        self.fake_loop = self.tmp / "loop99"
+        blk_dev = _find_block_device()
+        if blk_dev is not None:
+            for suffix in ("p1", "p2"):
+                (self.tmp / f"loop99{suffix}").symlink_to(blk_dev)
         self.work_dir = self._create_isolated_work_dir()
         self.binpkgs_dir = self.tmp / "binpkgs"
         (self.binpkgs_dir / "lower").mkdir(parents=True)
@@ -310,7 +330,7 @@ class TestFstabAndScriptValidation(unittest.TestCase):
             "losetup",
             f'printf "losetup %s\\n" "$*" >> "{self.call_log}"\n'
             'if [[ "$*" == *"--find"* ]]; then\n'
-            '    printf "/dev/loop99\\n"\n'
+            f'    printf "%s\\n" "{self.fake_loop}"\n'
             "fi",
         )
 
