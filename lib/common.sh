@@ -2910,6 +2910,8 @@ _validate_chroot_env_entry() {
 _parse_chroot_run_options() {
     local caller_name="${1}"
     local -n out_env="${2}"
+    # Bash local -n array nameref false positive in ShellCheck.
+    # shellcheck disable=SC2178
     local -n out_args="${3}"
     shift 3
 

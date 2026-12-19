@@ -2463,6 +2463,8 @@ _criu_restore_chroot() {
     local criu_dir="${2}"
     local exit_file="${3}"
     local criu_verbosity="${4}"
+    # Bash local -n array nameref false positive in ShellCheck.
+    # shellcheck disable=SC2178
     local -n restore_args_ref="${5}"
     local -n out_ns_init_pid="${6}"
 
@@ -2641,6 +2643,8 @@ _criu_wait_or_dump() {
     local tail_pid="${5}"
     local timeout_secs="${6}"
     local criu_verbosity="${7}"
+    # Bash local -n array nameref false positive in ShellCheck.
+    # shellcheck disable=SC2178
     local -n dump_args_ref="${8}"
 
     local start_secs="${SECONDS}"
