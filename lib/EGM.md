@@ -50,4 +50,4 @@
 ## Verification
 - Full offline Python suite: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`
 - Standalone shell suites: `./tests/test_binpkg_upload.sh` and `./tests/test_sparse_packaging.sh`
-- Module coverage spans all `tests/test_*.py` and `tests/test_*.sh` files (requiring `python3`, `bash` 4+, `gpg`/`gpgconf`, `git`, `tar`, `sha256sum`, `unzip`, and GNU coreutils; `zstd` falls back to a `gzip` stub, `mknod`/`sudo` fall back to a Python `os.lstat` mock and `user.overlay.opaque` xattrs, and `criu` is mocked).
+- Module coverage spans all `tests/test_*.py` (sharing stdlib harness helpers in `tests/helpers.py`) and `tests/test_*.sh` files (requiring `python3`, `bash` 4+, `gpg`/`gpgconf`, `git`, `tar`, `sha256sum`, `unzip`, and GNU coreutils; `zstd` falls back to a `gzip` stub, `mknod`/`sudo` fall back to a Python `os.lstat` mock and `user.overlay.opaque` xattrs, and `criu` is mocked).

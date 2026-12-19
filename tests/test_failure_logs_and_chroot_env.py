@@ -11,7 +11,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import REPO_ROOT, write_mock_executable
+except ModuleNotFoundError:
+    from helpers import REPO_ROOT, write_mock_executable
 
 SECRET_ENV_VARS = (
     "SIGNING_KEY",
@@ -47,11 +50,7 @@ exec gzip -c
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write_stub(self, name: str, body: str) -> Path:
-        stub = self.bin_dir / name
-        stub.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body,
-                        encoding="utf-8")
-        stub.chmod(0o755)
-        return stub
+        return write_mock_executable(self.bin_dir, name, body)
 
     def _base_env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         env = os.environ.copy()

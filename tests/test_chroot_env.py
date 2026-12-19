@@ -11,7 +11,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import REPO_ROOT, write_mock_executable
+except ModuleNotFoundError:
+    from helpers import REPO_ROOT, write_mock_executable
 
 CANARY_SECRETS = {
     "SIGNING_KEY": "CANARY_SIGNING_KEY_001",
@@ -48,13 +51,7 @@ class TestChrootEnvSanitization(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write_mock(self, name: str, body: str) -> Path:
-        path = self.mock_bin / name
-        path.write_text(
-            f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n",
-            encoding="utf-8",
-        )
-        path.chmod(0o755)
-        return path
+        return write_mock_executable(self.mock_bin, name, body)
 
     def _base_env(self) -> dict[str, str]:
         env = os.environ.copy()
