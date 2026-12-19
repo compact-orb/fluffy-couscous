@@ -63,7 +63,14 @@ udevadm settle
 # /ps4hdd/app/linux.img directly with `mount -o loop`.
 mkfs.btrfs --force --label="PS4LINUX" "${loop_dev}"
 
-readonly ROOT_UUID="$(blkid --match-tag=UUID --output=value "${loop_dev}")"
+udevadm settle
+
+ROOT_UUID="$(blkid --match-tag=UUID --output=value "${loop_dev}")"
+if [[ -z "${ROOT_UUID}" ]]; then
+    log_error "Failed to determine root UUID for ${loop_dev}"
+    exit 1
+fi
+readonly ROOT_UUID
 
 prepare_target_subvolumes "${loop_dev}"
 _active_ps4_mounts=()

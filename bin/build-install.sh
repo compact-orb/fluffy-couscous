@@ -29,8 +29,9 @@ cli_define_option "PROFILE" "-p|--profile" \
 
 cli_parse "${@}"
 readonly PROFILE
-readonly TARGET_ARCH="$(get_profile_arch "${PROFILE}")"
-readonly EFI_ARCH="$(get_efi_arch "${TARGET_ARCH}")"
+TARGET_ARCH="$(get_profile_arch "${PROFILE}")"
+EFI_ARCH="$(get_efi_arch "${TARGET_ARCH}")"
+readonly TARGET_ARCH EFI_ARCH
 
 check_root
 check_required_commands
@@ -41,10 +42,10 @@ readonly ISO_DIR="${BUILD_DIR}/iso"
 readonly ISO_VOLID="INSTALL"
 parsed_profile="$(parse_profile "${PROFILE}")"
 IFS=" " read -r _ repo_profile <<< "${parsed_profile}"
-readonly ISO_FILE=\
-"${BUILD_DIR}/install-${repo_profile//\//-}-$(date --utc +%Y%m%d).iso"
+date_tag="$(date --utc +%Y%m%d)"
+readonly ISO_FILE="${BUILD_DIR}/install-${repo_profile//\//-}-${date_tag}.iso"
 readonly ISO_SIG_FILE="${ISO_FILE}.sig"
-unset parsed_profile repo_profile
+unset parsed_profile repo_profile date_tag
 
 # === Environment Preparation ===
 
