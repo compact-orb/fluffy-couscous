@@ -42,17 +42,26 @@ Options:
 EOF
 }
 
+missing_option_value() {
+    printf 'Error: option %s requires a value.\n' "${1}" >&2
+    usage >&2
+    exit 1
+}
+
 while (( ${#} > 0 )); do
     case "${1}" in
         --branch)
+            (( ${#} >= 2 )) || missing_option_value "${1}"
             BRANCH="${2}"
             shift 2
             ;;
         --fork)
+            (( ${#} >= 2 )) || missing_option_value "${1}"
             FORK_REPO="${2}"
             shift 2
             ;;
         --fork-url)
+            (( ${#} >= 2 )) || missing_option_value "${1}"
             FORK_URL="${2}"
             shift 2
             ;;
@@ -61,6 +70,7 @@ while (( ${#} > 0 )); do
             exit 0
             ;;
         --overlay)
+            (( ${#} >= 2 )) || missing_option_value "${1}"
             OVERLAY="${2}"
             shift 2
             ;;
@@ -69,14 +79,17 @@ while (( ${#} > 0 )); do
             shift
             ;;
         --unmask-file)
+            (( ${#} >= 2 )) || missing_option_value "${1}"
             UNMASK_FILE="${2}"
             shift 2
             ;;
         --upstream)
+            (( ${#} >= 2 )) || missing_option_value "${1}"
             UPSTREAM_REPO="${2}"
             shift 2
             ;;
         --upstream-url)
+            (( ${#} >= 2 )) || missing_option_value "${1}"
             UPSTREAM_URL="${2}"
             shift 2
             ;;
