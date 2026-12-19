@@ -38,6 +38,7 @@ required_commands+=(
     "sed"
     "setsid"
     "sleep"
+    "sort"
     "sync"
     "tail"
     "tar"
@@ -399,6 +400,21 @@ sign_file() {
         --output "${sig_file}" --yes "${in_args[@]}"
 }
 
+clearsign_text() {
+    local output_file="${1:-}"
+
+    if [[ -z "${output_file}" ]]; then
+        log_error "clearsign_text requires <output_file>"
+        return 1
+    fi
+
+    import_signing_key
+
+    gpg --batch --clearsign \
+        --local-user "${_signing_key_fingerprint}" \
+        --output "${output_file}" --yes
+}
+
 write_and_sign_stream() {
     local output_file="${1:-}"
     local sig_file="${2:-}"
@@ -614,9 +630,27 @@ has_resume_stage() {
     local stage_prefix="${stage_type}-${repo_profile//\//-}"
     local image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst.gpg"
 
-    local output
+    local stderr_file
+    stderr_file="$(mktemp)"
+    local output=""
+    local lsf_rc=0
     output="$(s3_rclone lsf \
-        ":s3:${S3_BUCKET_NAME}/resumes/${image_filename}" 2> /dev/null || true)"
+        ":s3:${S3_BUCKET_NAME}/resumes/${image_filename}" \
+        2> "${stderr_file}")" || lsf_rc="${?}"
+    if (( lsf_rc != 0 )); then
+        if _s3_rclone_is_not_found "${lsf_rc}"; then
+            force_remove "${stderr_file}"
+            return 1
+        fi
+        if [[ -s "${stderr_file}" ]]; then
+            cat "${stderr_file}" >&2
+        fi
+        force_remove "${stderr_file}"
+        log_error "Failed to check resume stage ${image_filename} in S3" \
+            "(exit code ${lsf_rc})"
+        return 2
+    fi
+    force_remove "${stderr_file}"
     [[ "${output//$'\r'/}" == "${image_filename}" ]]
 }
 
@@ -641,10 +675,31 @@ list_resume_objects() {
 
     validate_path_segment "${resume_id}" "resume ID" || return 1
 
-    s3_rclone lsf --files-only \
+    local stderr_file
+    stderr_file="$(mktemp)"
+    local output=""
+    local lsf_rc=0
+    output="$(s3_rclone lsf --files-only \
         --include "*-resume-${resume_id}.img.tar.zst.gpg" \
-        ":s3:${S3_BUCKET_NAME}/resumes/" 2> /dev/null | \
-        tr --delete '\r' || true
+        ":s3:${S3_BUCKET_NAME}/resumes/" 2> "${stderr_file}")" \
+        || lsf_rc="${?}"
+    if (( lsf_rc != 0 )); then
+        if _s3_rclone_is_not_found "${lsf_rc}"; then
+            force_remove "${stderr_file}"
+            return 0
+        fi
+        if [[ -s "${stderr_file}" ]]; then
+            cat "${stderr_file}" >&2
+        fi
+        force_remove "${stderr_file}"
+        log_error "Failed to list resume objects for ${resume_id} in S3" \
+            "(exit code ${lsf_rc})"
+        return 2
+    fi
+    force_remove "${stderr_file}"
+    if [[ -n "${output}" ]]; then
+        printf '%s\n' "${output//$'\r'/}"
+    fi
 }
 
 resolve_resume_stage() {
@@ -660,13 +715,20 @@ resolve_resume_stage() {
     validate_relative_path "${repo_profile}" "profile path" || return 1
     local profile_slug="${repo_profile//\//-}"
 
+    local objects=""
+    local list_rc=0
+    objects="$(list_resume_objects "${resume_id}")" || list_rc="${?}"
+    if (( list_rc != 0 )); then
+        return "${list_rc}"
+    fi
+
     local -A existing=()
     local filename
     while IFS= read -r filename; do
         if [[ -n "${filename}" ]]; then
             existing["${filename}"]=1
         fi
-    done < <(list_resume_objects "${resume_id}")
+    done <<< "${objects}"
 
     local stage_type expected
     for stage_type in "${@}"; do
@@ -688,13 +750,20 @@ list_resumable_profiles() {
 
     validate_path_segment "${resume_id}" "resume ID" || return 1
 
+    local objects=""
+    local list_rc=0
+    objects="$(list_resume_objects "${resume_id}")" || list_rc="${?}"
+    if (( list_rc != 0 )); then
+        return "${list_rc}"
+    fi
+
     local -A existing=()
     local filename
     while IFS= read -r filename; do
         if [[ -n "${filename}" ]]; then
             existing["${filename}"]=1
         fi
-    done < <(list_resume_objects "${resume_id}")
+    done <<< "${objects}"
 
     local profile parsed_profile repo repo_profile profile_slug expected
     for profile in "${@}"; do
@@ -711,6 +780,79 @@ list_resumable_profiles() {
 
 # === Stage Uploading ===
 
+_prune_old_stage_versions() {
+    local profile_slug="${1}"
+    local stage_filename="${2}"
+    local current_version="${3}"
+    local keep_count="${STAGE_VERSION_RETENTION:-2}"
+
+    if (( keep_count < 2 )); then
+        keep_count=2
+    fi
+
+    local remote_profile_dir=":s3:${S3_BUCKET_NAME}/stages/${profile_slug}/"
+    local stderr_file
+    stderr_file="$(mktemp)"
+    local raw_versions=""
+    local lsf_rc=0
+    raw_versions="$(s3_rclone lsf --dirs-only "${remote_profile_dir}" \
+        2> "${stderr_file}")" || lsf_rc="${?}"
+    if (( lsf_rc != 0 )); then
+        if ! _s3_rclone_is_not_found "${lsf_rc}"; then
+            if [[ -s "${stderr_file}" ]]; then
+                cat "${stderr_file}" >&2
+            fi
+            log_warn "Failed to list old stage versions under" \
+                "${remote_profile_dir} (exit code ${lsf_rc})"
+        fi
+        force_remove "${stderr_file}"
+        return 0
+    fi
+    force_remove "${stderr_file}"
+
+    local -a versions=()
+    local entry
+    while IFS= read -r entry; do
+        entry="${entry//$'\r'/}"
+        entry="${entry%/}"
+        if [[ -z "${entry}" ]]; then
+            continue
+        fi
+        if validate_path_segment "${entry}" "stage version" 2> /dev/null; then
+            versions+=("${entry}")
+        fi
+    done < <(printf '%s\n' "${raw_versions}" | LC_ALL=C sort)
+
+    local total="${#versions[@]}"
+    if (( total <= keep_count )); then
+        return 0
+    fi
+
+    local prune_end=$((total - keep_count))
+    local -a prune_files=()
+    local idx version_dir
+    for (( idx = 0; idx < prune_end; idx++ )); do
+        version_dir="${versions[idx]}"
+        if [[ "${version_dir}" == "${current_version}" ]]; then
+            continue
+        fi
+        prune_files+=(
+            "${version_dir}/${stage_filename}"
+            "${version_dir}/${stage_filename}.sig"
+        )
+    done
+
+    if (( ${#prune_files[@]} == 0 )); then
+        return 0
+    fi
+
+    if ! s3_rclone_delete_files "${remote_profile_dir}" \
+        "${prune_files[@]}"; then
+        log_warn "Failed to prune old stage versions under" \
+            "${remote_profile_dir}"
+    fi
+}
+
 publish_stage_archive() {
     local target_root="${1}"
     local profile="${2}"
@@ -725,15 +867,24 @@ publish_stage_archive() {
 
     import_signing_key
 
-    local profile_name="${repo_profile//\//-}"
-    local stage_filename="${stage_type}-${profile_name}.tar.zst"
+    local profile_slug="${repo_profile//\//-}"
+    local stage_filename="${stage_type}-${profile_slug}.tar.zst"
     local sig_filename="${stage_filename}.sig"
+    local pointer_filename="${stage_type}-${profile_slug}.latest.asc"
+    local version
+    version="$(printf '%s-%05d-%05d' \
+        "$(date --utc +%Y%m%dT%H%M%SZ)" "$$" "${RANDOM}")"
+    local version_prefix="stages/${profile_slug}/${version}"
+    local archive_key="${version_prefix}/${stage_filename}"
+    local remote_version_dir=":s3:${S3_BUCKET_NAME}/${version_prefix}"
+
     local archive_dir
     archive_dir="$(mktemp --directory)"
     local sig_file="${archive_dir}/${sig_filename}"
+    local pointer_file="${archive_dir}/${pointer_filename}"
     local sign_fifo="${archive_dir}/sign.fifo"
 
-    log_info "Streaming stage archive ${stage_filename} to S3"
+    log_info "Streaming stage archive ${archive_key} to S3"
     if ! mkfifo --mode=0600 "${sign_fifo}"; then
         force_remove "${archive_dir}"
         return 1
@@ -763,7 +914,7 @@ publish_stage_archive() {
         --exclude="./var/tmp/*" \
         "." \
         | tee "${sign_fifo}" \
-        | s3_rclone rcat ":s3:${S3_BUCKET_NAME}/${stage_filename}"; then
+        | s3_rclone rcat ":s3:${S3_BUCKET_NAME}/${archive_key}"; then
         pipe_status=("${PIPESTATUS[@]}")
     else
         pipe_status=("${PIPESTATUS[@]}")
@@ -787,6 +938,11 @@ publish_stage_archive() {
     wait "${sign_pid}" || sign_rc="${?}"
 
     if (( pipeline_failed != 0 || sign_rc != 0 )); then
+        if ! s3_rclone_delete_files "${remote_version_dir}/" \
+            "${stage_filename}"; then
+            log_warn "Failed to remove partial stage archive" \
+                "${archive_key} from S3"
+        fi
         force_remove "${sign_fifo}"
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
@@ -794,16 +950,51 @@ publish_stage_archive() {
     fi
     force_remove "${sign_fifo}"
 
-    log_info "Uploading stage signature ${sig_file}"
-    if ! s3_rclone_copy_files "${archive_dir}" ":s3:${S3_BUCKET_NAME}" \
+    log_info "Uploading stage signature ${version_prefix}/${sig_filename}"
+    if ! s3_rclone_copy_files "${archive_dir}" "${remote_version_dir}" \
         "${sig_filename}"; then
+        if ! s3_rclone_delete_files "${remote_version_dir}/" \
+            "${stage_filename}" "${sig_filename}"; then
+            log_warn "Failed to remove partial stage objects under" \
+                "${remote_version_dir}"
+        fi
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
         return 1
     fi
 
+    log_info "Signing stage pointer ${pointer_filename} -> ${archive_key}"
+    if ! printf '%s\n' "${archive_key}" | clearsign_text "${pointer_file}"; then
+        if ! s3_rclone_delete_files "${remote_version_dir}/" \
+            "${stage_filename}" "${sig_filename}"; then
+            log_warn "Failed to remove partial stage objects under" \
+                "${remote_version_dir}"
+        fi
+        force_remove "${sig_file}"
+        force_remove "${pointer_file}"
+        force_remove "${archive_dir}"
+        return 1
+    fi
+
+    log_info "Publishing clearsigned stage pointer ${pointer_filename}"
+    if ! s3_rclone_copy_files "${archive_dir}" ":s3:${S3_BUCKET_NAME}" \
+        "${pointer_filename}"; then
+        if ! s3_rclone_delete_files "${remote_version_dir}/" \
+            "${stage_filename}" "${sig_filename}"; then
+            log_warn "Failed to remove partial stage objects under" \
+                "${remote_version_dir}"
+        fi
+        force_remove "${sig_file}"
+        force_remove "${pointer_file}"
+        force_remove "${archive_dir}"
+        return 1
+    fi
+
     force_remove "${sig_file}"
+    force_remove "${pointer_file}"
     force_remove "${archive_dir}"
+
+    _prune_old_stage_versions "${profile_slug}" "${stage_filename}" "${version}"
 }
 
 publish_resume_stage() {
@@ -843,10 +1034,18 @@ publish_resume_stage() {
     chroot_remove "${target_root}" "${target_root}${PORTAGE_SECUREBOOT_DIR}" \
         || return 1
 
-    btrfs filesystem sync /mnt/btrfs 2> /dev/null || true
-    fstrim /mnt/btrfs 2> /dev/null || true
+    if ! btrfs filesystem sync /mnt/btrfs; then
+        log_error "Failed to sync /mnt/btrfs before snapshotting"
+        return 1
+    fi
+    if ! fstrim /mnt/btrfs; then
+        log_warn "fstrim /mnt/btrfs failed; continuing with snapshot"
+    fi
     sync
-    mount --options "remount,ro" /mnt/btrfs 2> /dev/null || true
+    if ! mount --options "remount,ro" /mnt/btrfs; then
+        log_error "Failed to remount /mnt/btrfs read-only before snapshotting"
+        return 1
+    fi
 
     local archive_dir
     archive_dir="$(mktemp --directory)"
@@ -890,8 +1089,11 @@ publish_resume_stage() {
     wait "${sign_pid}" || sign_rc="${?}"
 
     if (( pipeline_failed != 0 || sign_rc != 0 )); then
-        s3_rclone_delete_files "${remote_resumes}/" \
-            "${encrypted_filename}" > /dev/null 2>&1 || true
+        if ! s3_rclone_delete_files "${remote_resumes}/" \
+            "${encrypted_filename}"; then
+            log_warn "Failed to remove partial resume object" \
+                "${encrypted_filename} from ${remote_resumes}"
+        fi
         force_remove "${sign_fifo}"
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
@@ -902,8 +1104,11 @@ publish_resume_stage() {
     log_info "Uploading resume signature ${sig_file}"
     if ! s3_rclone_copy_files "${archive_dir}" \
         "${remote_resumes}" "${sig_filename}"; then
-        s3_rclone_delete_files "${remote_resumes}/" \
-            "${encrypted_filename}" > /dev/null 2>&1 || true
+        if ! s3_rclone_delete_files "${remote_resumes}/" \
+            "${encrypted_filename}"; then
+            log_warn "Failed to remove orphaned resume object" \
+                "${encrypted_filename} from ${remote_resumes}"
+        fi
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
         return 1
@@ -959,8 +1164,12 @@ clear_resume_stage() {
         target_files+=("${image_filename}" "${image_filename}.sig")
     done
 
-    s3_rclone_delete_files ":s3:${S3_BUCKET_NAME}/resumes/" \
-        "${target_files[@]}" > /dev/null 2>&1 || true
+    if ! s3_rclone_delete_files ":s3:${S3_BUCKET_NAME}/resumes/" \
+        "${target_files[@]}"; then
+        log_error "Failed to delete resume snapshot(s) for ${profile}" \
+            "(${resume_id})"
+        return 1
+    fi
 }
 
 # === Binary Package Caching Mount ===
@@ -2624,7 +2833,8 @@ handle_build_failure() {
         "uploading built packages"
     if [[ -n "${resume_id}" ]]; then
         if ! clear_resume_stage "${profile}" "${resume_id}" "stage3"; then
-            log_warn "Failed to clear resume stage3 snapshot"
+            log_warn "Failed to clear stage3 resume snapshot for" \
+                "${profile} (${resume_id}); continuing failure cleanup"
         fi
     fi
     if ! upload_mounted_binary_packages "${stage_dir}" "${profile}"; then
