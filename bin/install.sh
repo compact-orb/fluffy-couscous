@@ -68,7 +68,8 @@ if [[ -n "${TPM2_PIN_FILE:-}" && ! -r "${TPM2_PIN_FILE}" ]]; then
 fi
 readonly PROFILE INSTALL_DRIVE SWAP_SIZE_GIB ENCRYPT \
     PASSWORD_FILE TPM2_PIN_FILE
-readonly TARGET_ARCH="$(get_profile_arch "${PROFILE}")"
+TARGET_ARCH="$(get_profile_arch "${PROFILE}")"
+readonly TARGET_ARCH
 
 check_root
 
@@ -186,8 +187,13 @@ unset part_prefix
 if (( ENCRYPT )); then
     # Format root with LUKS2 using a 20-byte random base32 emergency key.
     # Pause execution so user has time to record the recovery key.
-    readonly RECOVERY_KEY="$(head --bytes=20 /dev/urandom | base32 | \
+    RECOVERY_KEY="$(head --bytes=20 /dev/urandom | base32 | \
         fold --width=5 | paste --delimiters='-' --serial -)"
+    if [[ -z "${RECOVERY_KEY}" ]]; then
+        log_error "Failed to generate LUKS2 recovery key"
+        exit 1
+    fi
+    readonly RECOVERY_KEY
     luks_key_file=""
     if [[ -d "/run" && -w "/run" ]]; then
         luks_key_file="$(mktemp --tmpdir="/run" \
@@ -266,10 +272,17 @@ mkfs.btrfs --force "${ROOT_TARGET_DEV}"
 
 udevadm settle
 
-readonly BOOT_UUID="$(blkid --match-tag "UUID" --output "value" \
-    "${BOOT_PARTITION}")"
-readonly ROOT_UUID="$(blkid --match-tag "UUID" --output "value" \
-    "${ROOT_TARGET_DEV}")"
+BOOT_UUID="$(blkid --match-tag "UUID" --output "value" "${BOOT_PARTITION}")"
+if [[ -z "${BOOT_UUID}" ]]; then
+    log_error "Failed to determine boot UUID for ${BOOT_PARTITION}"
+    exit 1
+fi
+ROOT_UUID="$(blkid --match-tag "UUID" --output "value" "${ROOT_TARGET_DEV}")"
+if [[ -z "${ROOT_UUID}" ]]; then
+    log_error "Failed to determine root UUID for ${ROOT_TARGET_DEV}"
+    exit 1
+fi
+readonly BOOT_UUID ROOT_UUID
 
 prepare_target_subvolumes "${ROOT_TARGET_DEV}"
 
