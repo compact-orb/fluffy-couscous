@@ -13,7 +13,13 @@ from portage.util import grabfile_package, stack_lists
 
 
 def scan_profile(path):
-    return stack_lists([grabfile_package(os.path.join(x, path)) for x in portage.settings.profiles], incremental=1)
+    return stack_lists(
+        [
+            grabfile_package(os.path.join(x, path))
+            for x in portage.settings.profiles
+        ],
+        incremental=1,
+    )
 
 
 # loaded the stacked packages / packages.build files

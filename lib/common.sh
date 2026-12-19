@@ -59,7 +59,7 @@ if [[ -f "${env_file}" ]]; then
 
     for _var_name in "${!_preserved_env[@]}"; do
         printf -v "${_var_name}" '%s' "${_preserved_env[${_var_name}]}"
-        export "${_var_name}"
+        export "${_var_name?}"
     done
     unset _preserved_env _var_name
 fi
@@ -345,7 +345,7 @@ recursive_copy() {
 
 create_empty_file() {
     log_debug "Creating empty file ${1}"
-    > "${1}"
+    : > "${1}"
 }
 
 create_file() {
@@ -1264,7 +1264,11 @@ validate_package_atoms() {
     fi
 
     local set_re='^@[A-Za-z0-9][A-Za-z0-9._+-]*$'
-    local atom_re='^(<=|>=|<|>|=|~)?[A-Za-z0-9_][A-Za-z0-9+_.-]*/[A-Za-z0-9_][A-Za-z0-9+_.-]*(:[A-Za-z0-9_][A-Za-z0-9+_.-]*(/[A-Za-z0-9_][A-Za-z0-9+_.-]*)?)?(::[A-Za-z0-9_][A-Za-z0-9_-]*)?$'
+    local atom_name='[A-Za-z0-9_][A-Za-z0-9+_.-]*'
+    local atom_slot="(:${atom_name}(/${atom_name})?)?"
+    local atom_repo='(::[A-Za-z0-9_][A-Za-z0-9_-]*)?'
+    local atom_re="^(<=|>=|<|>|=|~)?${atom_name}/${atom_name}"
+    atom_re+="${atom_slot}${atom_repo}$"
     local token
     for token in "${tokens[@]}"; do
         if [[ ! "${token}" =~ ${set_re} && ! "${token}" =~ ${atom_re} ]]; then
@@ -1451,6 +1455,7 @@ managed_mount() {
 }
 
 managed_unmount_all() {
+    # shellcheck disable=SC2178
     declare -n mounts_array_name="${1}"
 
     local proc_mounts="${_PROC_MOUNTS_FILE:-/proc/mounts}"
@@ -1806,8 +1811,9 @@ _sync_ebuild_repository() {
                         HOME=/nonexistent \
                         XDG_CONFIG_HOME=/nonexistent \
                         setpriv --clear-groups --regid=250 --reuid=250 \
-                        git -c checkout.workers=0 clone --depth 1 --no-tags --quiet \
-                        "${repo_url}" "${repo_dir}"
+                        git -c checkout.workers=0 clone \
+                            --depth 1 --no-tags --quiet \
+                            "${repo_url}" "${repo_dir}"
             )
         else
             git -c checkout.workers=0 clone --depth 1 --no-tags --quiet \
@@ -2879,7 +2885,8 @@ kill_chroot_processes() {
                 ;;
             *)
                 if [[ -n "${level}" ]]; then
-                    log_warn "${level}${message:+	${message}}"
+                    local tab=$'\t'
+                    log_warn "${level}${message:+${tab}${message}}"
                 fi
                 ;;
         esac
@@ -3072,8 +3079,9 @@ run_verified_ansible() {
         return 1
     fi
 
-    log_info \
-        "Verifying Ansible repository commit signature ($(basename "${key_file}"))"
+    local key_name
+    key_name="$(basename "${key_file}")"
+    log_info "Verifying Ansible repository commit signature (${key_name})"
     if ! verify_git_commit "${host_repo_dir}" "HEAD" "${key_file}" \
         "${repo_url}"; then
         log_error "Refusing to execute unverified Ansible repository"
@@ -3102,9 +3110,9 @@ run_verified_ansible() {
     local unmount_rc=0
     if chroot_managed_mount "${target_root}" "_active_ansible_mounts" \
         --bind --options "ro" "${host_repo_dir}" "${chroot_mount_dir}"; then
-        chroot_run "${target_root}" \
-            "ansible-pull --directory='${chroot_pull_rel}' --purge --url='file://${chroot_mount_rel}'" \
-            || exit_code="${?}"
+        local pull_cmd="ansible-pull --directory='${chroot_pull_rel}'"
+        pull_cmd+=" --purge --url='file://${chroot_mount_rel}'"
+        chroot_run "${target_root}" "${pull_cmd}" || exit_code="${?}"
         managed_unmount_all "_active_ansible_mounts" || unmount_rc="${?}"
         if (( unmount_rc != 0 && exit_code == 0 )); then
             exit_code="${unmount_rc}"

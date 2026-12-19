@@ -225,9 +225,12 @@ class TestInputValidation(unittest.TestCase):
         self.assertFalse(
             (self.target_root / "etc" / "portage" / "binrepos.conf").exists()
         )
+        rclone_calls = (
+            self.rclone_log.read_text() if self.rclone_log.exists() else ""
+        )
         self.assertFalse(
             self.rclone_log.exists(),
-            msg=f"Unexpected rclone calls: {self.rclone_log.read_text() if self.rclone_log.exists() else ''}",
+            msg=f"Unexpected rclone calls: {rclone_calls}",
         )
 
     def test_mount_binary_packages_rejects_traversed_profile(self) -> None:
@@ -241,16 +244,23 @@ class TestInputValidation(unittest.TestCase):
         self.assertFalse(self.rclone_log.exists())
 
     def test_resume_helpers_reject_invalid_resume_id_and_profile(self) -> None:
+        prof = "automatic-journey:amd64/x86-64-v3/gnome"
         calls = [
-            'has_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "../escape" "stage3"',
+            f'has_resume_stage "{prof}" "../escape" "stage3"',
             'has_resume_stage "automatic-journey:../escape" "12345" "stage3"',
-            f'publish_resume_stage "{self.target_root}" "automatic-journey:amd64/x86-64-v3/gnome" "/../../escape" "stage3"',
-            f'publish_resume_stage "{self.target_root}" "automatic-journey:../escape" "12345" "stage3"',
+            (
+                f'publish_resume_stage "{self.target_root}" '
+                f'"{prof}" "/../../escape" "stage3"'
+            ),
+            (
+                f'publish_resume_stage "{self.target_root}" '
+                '"automatic-journey:../escape" "12345" "stage3"'
+            ),
             'clear_resume_stage "automatic-journey:../escape" "12345" "stage3"',
-            'clear_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "bad/id" "stage3"',
-            'resolve_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "../escape" "stage3"',
+            f'clear_resume_stage "{prof}" "bad/id" "stage3"',
+            f'resolve_resume_stage "{prof}" "../escape" "stage3"',
             'list_resume_objects "../escape"',
-            'list_resumable_profiles "../escape" "stage3" "automatic-journey:amd64/x86-64-v3/gnome"',
+            f'list_resumable_profiles "../escape" "stage3" "{prof}"',
         ]
         for call in calls:
             with self.subTest(call=call):
@@ -297,14 +307,17 @@ class TestInputValidation(unittest.TestCase):
         self.assertTrue(make_profile.is_symlink())
         self.assertEqual(
             os.readlink(make_profile),
-            "../../var/db/repos/automatic-journey/profiles/arm64/armv8.2-a/gnome",
+            "../../var/db/repos/automatic-journey/profiles/"
+            "arm64/armv8.2-a/gnome",
         )
 
         binrepos_dir = self.target_root / "etc" / "portage" / "binrepos.conf"
         conf_files = list(binrepos_dir.glob("*.conf"))
         self.assertGreater(len(conf_files), 0)
         for conf in conf_files:
-            self.assertIn("/arm64/armv8.2-a/gnome", conf.read_text(encoding="utf-8"))
+            self.assertIn(
+                "/arm64/armv8.2-a/gnome", conf.read_text(encoding="utf-8")
+            )
 
 
 if __name__ == "__main__":
