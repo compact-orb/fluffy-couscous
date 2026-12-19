@@ -13,7 +13,7 @@ Read [EGM.md](./EGM.md) and the relevant subsystem blueprint before reading or e
 - [EGM.md](./EGM.md) — system overview, architecture diagram, `config/` + `portage/` + `keys/`, global invariants, boundaries
 - [bin/EGM.md](./bin/EGM.md) — 10 CLI entrypoints (`bootstrap`, `update`, `build`, `build.py`, `install`, `build-{install,gce,oci,ps4}`, `sync-overlay`)
 - [lib/EGM.md](./lib/EGM.md) — shared runtime (`common.sh`, `build.sh`, `chroot_proc.py`, `workaround.sh`)
-- [.github/EGM.md](./.github/EGM.md) — 8 dispatch + 2 reusable workflows and composite actions (`setup-tools`, `run-resumable-attempt`)
+- [.github/EGM.md](./.github/EGM.md) — 8 dispatch + 2 reusable + 1 CI workflow and composite actions (`setup-tools`, `run-resumable-attempt`)
 - [README.md](./README.md) — user setup, image import instructions (GCE/OCI/PS4), and secrets overview
 
 Whenever code changes affect CLI flags, config keys, Portage masks, workflows, or invariants, update the corresponding `EGM.md` files and [README.md](./README.md).

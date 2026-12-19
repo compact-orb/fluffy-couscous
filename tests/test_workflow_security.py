@@ -21,6 +21,7 @@ EXPECTED_WORKFLOWS = (
     "build-oci.yml",
     "build-ps4.yml",
     "build.yml",
+    "ci.yml",
     "sync.yml",
     "update.yml",
 )
@@ -52,7 +53,7 @@ def _collect_block(
 
 
 class TestWorkflowSecurity(unittest.TestCase):
-    def test_all_ten_workflows_declare_least_privilege_permissions(
+    def test_all_workflows_declare_least_privilege_permissions(
         self,
     ) -> None:
         workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
