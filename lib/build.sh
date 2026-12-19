@@ -542,8 +542,11 @@ fetch_seed_stage() {
     local architecture="${2}"
     local name="${3}"
 
-    if [[ ! "${GENTOO_MIRROR_URL:-}" =~ ^https://[^[:space:]/]+[^[:space:]]*$ ]]; then
-        log_error "GENTOO_MIRROR_URL must use https:// (got: ${GENTOO_MIRROR_URL:-<empty>})"
+    local mirror_url="${GENTOO_MIRROR_URL:-}"
+    local https_re='^https://[^[:space:]/]+[^[:space:]]*$'
+    if [[ ! "${mirror_url}" =~ ${https_re} ]]; then
+        log_error "GENTOO_MIRROR_URL must use https://" \
+            "(got: ${mirror_url:-<empty>})"
         return 1
     fi
 

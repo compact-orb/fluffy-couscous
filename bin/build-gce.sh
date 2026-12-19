@@ -113,8 +113,10 @@ prepare_chroot_environment \
     "${TARGET_ROOT}" "${PROFILE}"
 
 chroot_create_directory "${TARGET_ROOT}" "${TARGET_ROOT}/etc/kernel"
+cmdline="rw console=tty0 console=ttyS0,38400n8d"
+cmdline+=" lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality"
 chroot_create_file "${TARGET_ROOT}" "${TARGET_ROOT}/etc/kernel/cmdline" \
-    "rw console=tty0 console=ttyS0,38400n8d lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality"
+    "${cmdline}"
 
 install_packages=(
     "app-admin/ansible"

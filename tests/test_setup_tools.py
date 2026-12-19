@@ -17,7 +17,9 @@ import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SETUP_TOOLS_YML = REPO_ROOT / ".github" / "actions" / "setup-tools" / "action.yml"
+SETUP_TOOLS_YML = (
+    REPO_ROOT / ".github" / "actions" / "setup-tools" / "action.yml"
+)
 RESUMABLE_ATTEMPT_YML = (
     REPO_ROOT / ".github" / "actions" / "run-resumable-attempt" / "action.yml"
 )
@@ -56,7 +58,9 @@ def extract_step_run_script(action_path: Path, step_name: str) -> str:
         script_lines.append(line[run_indent:])
 
     if not script_lines:
-        raise AssertionError(f"Could not extract run script for step {step_name!r}")
+        raise AssertionError(
+            f"Could not extract run script for step {step_name!r}"
+        )
     return "\n".join(script_lines) + "\n"
 
 
@@ -94,7 +98,8 @@ class TestSetupToolsVerification(unittest.TestCase):
 
     def _write_executable(self, path: Path, content: str) -> None:
         path.write_text(content, encoding="utf-8")
-        path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        mode = path.stat().st_mode
+        path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     def _install_sudo_shim(self) -> None:
         shim = f"""#!/usr/bin/env bash
@@ -166,7 +171,9 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
 
     def _create_rclone_zip(self, pkg_name: str, binary_bytes: bytes) -> str:
         zip_path = self.dl_fixtures / pkg_name
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        with zipfile.ZipFile(
+            zip_path, "w", compression=zipfile.ZIP_DEFLATED
+        ) as zf:
             zf.writestr("rclone-pkg/rclone", binary_bytes)
         return sha256_bytes(zip_path.read_bytes())
 
@@ -310,7 +317,9 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
             env_overrides={"TOOL_RCLONE_VERSION": "v9.9.9"},
         )
         self.assertNotEqual(unpinned_rclone.returncode, 0)
-        self.assertIn("Missing or invalid SHA-256 digest", unpinned_rclone.stderr)
+        self.assertIn(
+            "Missing or invalid SHA-256 digest", unpinned_rclone.stderr
+        )
 
         unpinned_sg = self._run_install(
             home_dir=empty_home,

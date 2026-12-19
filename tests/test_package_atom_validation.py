@@ -154,14 +154,19 @@ class TestPackageAtomValidation(unittest.TestCase):
         self,
     ) -> None:
         canaries = [self.tmp / f"canary_{i}" for i in range(1, 6)]
-        normalize = "normalize_atoms() { sed 's/#.*//; s/\\r//' <<< \"${1}\" | tr '\\n' ' '; }\n"
+        normalize = (
+            "normalize_atoms() { "
+            "sed 's/#.*//; s/\\r//' <<< \"${1}\" | tr '\\n' ' '; "
+            "}\n"
+        )
 
         cases = [
             (
                 "build_packages",
                 f'"{REPO_ROOT}/bin/build.sh" '
                 '--profile="gentoo:default/linux/amd64/23.0" '
-                f'--packages="$(normalize_atoms "app-misc/hello; touch {canaries[0]}")" '
+                '--packages="$(normalize_atoms '
+                f'"app-misc/hello; touch {canaries[0]}")" '
                 "--skip-binhost-fix",
             ),
             (
@@ -169,7 +174,8 @@ class TestPackageAtomValidation(unittest.TestCase):
                 f'"{REPO_ROOT}/bin/build.sh" '
                 '--profile="gentoo:default/linux/amd64/23.0" '
                 '--packages="app-misc/hello" '
-                f'--pre-packages="$(normalize_atoms "app-misc/hello; touch {canaries[1]}")" '
+                '--pre-packages="$(normalize_atoms '
+                f'"app-misc/hello; touch {canaries[1]}")" '
                 "--skip-binhost-fix",
             ),
             (
@@ -177,21 +183,24 @@ class TestPackageAtomValidation(unittest.TestCase):
                 f'"{REPO_ROOT}/bin/build.sh" '
                 '--profile="gentoo:default/linux/amd64/23.0" '
                 '--packages="app-misc/hello" '
-                f'--usepkg-exclude="$(normalize_atoms "\\$(touch {canaries[2]})")" '
+                '--usepkg-exclude="$(normalize_atoms '
+                f'"\\$(touch {canaries[2]})")" '
                 "--skip-binhost-fix",
             ),
             (
                 "update_packages",
                 f'"{REPO_ROOT}/bin/update.sh" '
                 '--profile="gentoo:default/linux/amd64/23.0" '
-                f'--packages="$(normalize_atoms "app-misc/hello; touch {canaries[3]}")" '
+                '--packages="$(normalize_atoms '
+                f'"app-misc/hello; touch {canaries[3]}")" '
                 "--skip-system --skip-binhost-fix",
             ),
             (
                 "update_usepkg_exclude",
                 f'"{REPO_ROOT}/bin/update.sh" '
                 '--profile="gentoo:default/linux/amd64/23.0" '
-                f'--usepkg-exclude="$(normalize_atoms "\\$(touch {canaries[4]})")" '
+                '--usepkg-exclude="$(normalize_atoms '
+                f'"\\$(touch {canaries[4]})")" '
                 "--skip-binhost-fix",
             ),
         ]
@@ -302,7 +311,8 @@ class TestPackageAtomValidation(unittest.TestCase):
                         "[<=llvm-runtimes/clang-runtime-21:21]", log_text
                     )
                     self.assertIn(
-                        "[--usepkg-exclude=>=app-misc/hello-2.10:0 dev-libs/foo]",
+                        "[--usepkg-exclude=>=app-misc/hello-2.10:0 "
+                        "dev-libs/foo]",
                         log_text,
                     )
                 else:
@@ -344,7 +354,9 @@ printf '0\\n' > {shlex.quote(str(exit_file))}
         )
         res = self._run_bash(script, args=[str(tricky_root)])
         self.assertEqual(res.returncode, 0, msg=res.stderr)
-        self.assertFalse(canary.exists(), msg="Injection executed via target_root")
+        self.assertFalse(
+            canary.exists(), msg="Injection executed via target_root"
+        )
 
         raw_args = [
             a
@@ -361,7 +373,9 @@ printf '0\\n' > {shlex.quote(str(exit_file))}
     def test_composite_action_validates_atoms_before_sudo(self) -> None:
         action_text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
         self.assertIn("validate_package_atoms()", action_text)
-        self.assertIn('validate_package_atoms "${pkgs}" "packages"', action_text)
+        self.assertIn(
+            'validate_package_atoms "${pkgs}" "packages"', action_text
+        )
         self.assertIn(
             'validate_package_atoms "${pre_pkgs}" "pre_packages"', action_text
         )
@@ -377,7 +391,9 @@ printf '0\\n' > {shlex.quote(str(exit_file))}
             action_text,
             re.DOTALL,
         )
-        self.assertIsNotNone(match, msg="Could not locate helper functions in action.yml")
+        self.assertIsNotNone(
+            match, msg="Could not locate helper functions in action.yml"
+        )
         assert match is not None
         helpers = "\n".join(
             line[8:] if line.startswith("        ") else line
@@ -396,7 +412,8 @@ printf '0\\n' > {shlex.quote(str(exit_file))}
         good = self._run_bash(
             "set -euo pipefail\n"
             + helpers
-            + '\npkgs="$(normalize_atoms ">=app-misc/hello-2.10:0 # comment\n@world")"\n'
+            + '\npkgs="$(normalize_atoms '
+            + '">=app-misc/hello-2.10:0 # comment\n@world")"\n'
             + 'validate_package_atoms "${pkgs}" "packages"\n'
         )
         self.assertEqual(good.returncode, 0, msg=good.stderr)

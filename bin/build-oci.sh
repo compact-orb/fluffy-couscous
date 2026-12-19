@@ -127,8 +127,10 @@ case "${TARGET_ARCH}" in
 esac
 
 chroot_create_directory "${TARGET_ROOT}" "${TARGET_ROOT}/etc/kernel"
+cmdline="rw console=tty0 console=${serial_console}"
+cmdline+=" lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality"
 chroot_create_file "${TARGET_ROOT}" "${TARGET_ROOT}/etc/kernel/cmdline" \
-    "rw console=tty0 console=${serial_console} lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality"
+    "${cmdline}"
 
 install_packages=(
     "app-admin/ansible"
