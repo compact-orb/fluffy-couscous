@@ -6,6 +6,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: sync-overlays
+  cancel-in-progress: false
+
 jobs:
   sync:
     name: Sync
