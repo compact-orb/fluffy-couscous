@@ -110,7 +110,8 @@ kill_chroot_processes() {
                 ;;
             *)
                 if [[ -n "${level}" ]]; then
-                    log_warn "${level}${message:+	${message}}"
+                    local tab=$'\t'
+                    log_warn "${level}${message:+${tab}${message}}"
                 fi
                 ;;
         esac

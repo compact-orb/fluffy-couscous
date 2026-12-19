@@ -51,8 +51,9 @@ run_verified_ansible() {
         return 1
     fi
 
-    log_info \
-        "Verifying Ansible repository commit signature ($(basename "${key_file}"))"
+    local key_name
+    key_name="$(basename "${key_file}")"
+    log_info "Verifying Ansible repository commit signature (${key_name})"
     if ! verify_git_commit "${host_repo_dir}" "HEAD" "${key_file}" \
         "${repo_url}"; then
         log_error "Refusing to execute unverified Ansible repository"
@@ -81,9 +82,9 @@ run_verified_ansible() {
     local unmount_rc=0
     if chroot_managed_mount "${target_root}" "_active_ansible_mounts" \
         --bind --options "ro" "${host_repo_dir}" "${chroot_mount_dir}"; then
-        chroot_run "${target_root}" \
-            "ansible-pull --directory='${chroot_pull_rel}' --purge --url='file://${chroot_mount_rel}'" \
-            || exit_code="${?}"
+        local pull_cmd="ansible-pull --directory='${chroot_pull_rel}'"
+        pull_cmd+=" --purge --url='file://${chroot_mount_rel}'"
+        chroot_run "${target_root}" "${pull_cmd}" || exit_code="${?}"
         managed_unmount_all "_active_ansible_mounts" || unmount_rc="${?}"
         if (( unmount_rc != 0 && exit_code == 0 )); then
             exit_code="${unmount_rc}"

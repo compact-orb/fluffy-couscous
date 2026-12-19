@@ -94,7 +94,11 @@ validate_package_atoms() {
     fi
 
     local set_re='^@[A-Za-z0-9][A-Za-z0-9._+-]*$'
-    local atom_re='^(<=|>=|<|>|=|~)?[A-Za-z0-9_][A-Za-z0-9+_.-]*/[A-Za-z0-9_][A-Za-z0-9+_.-]*(:[A-Za-z0-9_][A-Za-z0-9+_.-]*(/[A-Za-z0-9_][A-Za-z0-9+_.-]*)?)?(::[A-Za-z0-9_][A-Za-z0-9_-]*)?$'
+    local atom_name='[A-Za-z0-9_][A-Za-z0-9+_.-]*'
+    local atom_slot="(:${atom_name}(/${atom_name})?)?"
+    local atom_repo='(::[A-Za-z0-9_][A-Za-z0-9_-]*)?'
+    local atom_re="^(<=|>=|<|>|=|~)?${atom_name}/${atom_name}"
+    atom_re+="${atom_slot}${atom_repo}$"
     local token
     for token in "${tokens[@]}"; do
         if [[ ! "${token}" =~ ${set_re} && ! "${token}" =~ ${atom_re} ]]; then

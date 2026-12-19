@@ -60,8 +60,7 @@ if [[ -f "${env_file}" ]]; then
 
     for _var_name in "${!_preserved_env[@]}"; do
         printf -v "${_var_name}" '%s' "${_preserved_env[${_var_name}]}"
-        # shellcheck disable=SC2163
-        export "${_var_name}"
+        export "${_var_name?}"
     done
     unset _preserved_env _var_name
 fi

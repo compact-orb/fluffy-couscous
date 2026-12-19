@@ -35,7 +35,7 @@ Sibling checkouts may exist alongside this repo at `../<repo>`:
 ## Design Philosophy & Code Style
 
 - **One canonical way:** Prefer the smallest complete change. Avoid redundant fallbacks, duplicate code paths, compatibility shims, or speculative abstractions.
-- **Bash:** `set -euo pipefail`, `IFS=$'\n\t'` (`lib/common.sh`-based scripts), 4-space indentation, zero tabs, `<=80` columns, sorted GNU `--long` flags where practical, single trailing newline, `bash -n` / `shellcheck` clean (no automated `lint.sh` exists yet).
+- **Bash:** `set -euo pipefail`, `IFS=$'\n\t'` (`lib/common.sh`-based scripts), 4-space indentation, zero tabs, `<=80` columns, sorted GNU `--long` flags where practical, single trailing newline, `bash -n` / `shellcheck` clean (enforced by `./lint.sh`).
 - **Python (`lib/chroot_proc.py`, `lib/binpkg_upperdir.py`, `tests/*.py`):** Python 3 standard library only (`unittest`), `<=80` columns.
 - **GitHub Actions YAML (`.github/`):** Never interpolate `${{ inputs.* }}` directly inside `run:` shell blocks; pass via `env:` and validate before `sudo`.
 - **Portage (`portage/`):** Keep `FEATURES` sorted alphabetically (enforced by `tests/test_chroot_proc.py`).
@@ -51,8 +51,9 @@ Sibling checkouts may exist alongside this repo at `../<repo>`:
 
 ## Verification
 
-- Run the full offline mocked test suite from the repo root (use `PYTHONDONTWRITEBYTECODE=1` to avoid untracked `__pycache__/`):
+- Run all lint checks and the full offline mocked test suite from the repo root via `./lint.sh` (or run individual suites with `PYTHONDONTWRITEBYTECODE=1` to avoid untracked `__pycache__/`):
   ```bash
+  ./lint.sh
   PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
   ./tests/test_binpkg_upload.sh
   ./tests/test_sparse_packaging.sh

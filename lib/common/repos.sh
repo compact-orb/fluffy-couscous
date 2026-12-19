@@ -88,8 +88,9 @@ _sync_ebuild_repository() {
                         HOME=/nonexistent \
                         XDG_CONFIG_HOME=/nonexistent \
                         setpriv --clear-groups --regid=250 --reuid=250 \
-                        git -c checkout.workers=0 clone --depth 1 --no-tags --quiet \
-                        "${repo_url}" "${repo_dir}"
+                        git -c checkout.workers=0 clone \
+                            --depth 1 --no-tags --quiet \
+                            "${repo_url}" "${repo_dir}"
             )
         else
             git -c checkout.workers=0 clone --depth 1 --no-tags --quiet \
