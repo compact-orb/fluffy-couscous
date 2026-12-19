@@ -39,6 +39,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: s3-binhost-pipeline
+  cancel-in-progress: false
+
 jobs:
   update:
     name: Update
