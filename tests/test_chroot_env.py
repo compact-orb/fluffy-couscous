@@ -562,7 +562,6 @@ IFS=$'\\n\\t'
 required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
 source "{REPO_ROOT}/lib/build.sh"
-has_resume_stage() {{ return 0; }}
 prepare_stage_environment "{stage_dir}" "gentoo:amd64" 1 "run-123"
 """
         resumed = subprocess.run(

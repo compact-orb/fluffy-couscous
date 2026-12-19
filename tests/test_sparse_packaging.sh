@@ -130,14 +130,7 @@ assert_eq "$(wc --lines < "${FILES_FROM_LOG}")" "1" \
 assert_eq "$(sed --quiet '1p' "${FILES_FROM_LOG}")" "${EXPECTED_NAME}.sig" \
     "copy upload must include .img.tar.zst.gpg.sig"
 
-# 2. has_resume_stage queries the exact same .img.tar.zst object
-: > "${RCLONE_LOG}"
-has_resume_stage "${PROFILE}" "${RESUME_ID}" "${STAGE_TYPE}"
-assert_eq "$(sed --quiet '1p' "${RCLONE_LOG}")" \
-    "lsf ${EXPECTED_REMOTE}/${EXPECTED_NAME}" \
-    "has_resume_stage must query .img.tar.zst"
-
-# 3. clear_resume_stage deletes the exact same .img.tar.zst and .sig objects
+# 2. clear_resume_stage deletes the exact same .img.tar.zst and .sig objects
 : > "${RCLONE_LOG}"
 : > "${FILES_FROM_LOG}"
 clear_resume_stage "${PROFILE}" "${RESUME_ID}" "${STAGE_TYPE}"

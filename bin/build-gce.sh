@@ -5,16 +5,17 @@ IFS=$'\n\t'
 # === CLI Arguments & Setup ===
 
 required_commands=(
+    "awk"
     "blkid"
     "date"
     "dirname"
+    "du"
     "env"
     "mkfs.btrfs"
     "mkfs.fat"
-    "partx"
     "realpath"
     "sfdisk"
-    "storageto"
+    "storageto" # Required by upload_to_storageto
     "tar"
     "truncate"
     "udevadm"
