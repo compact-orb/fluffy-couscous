@@ -18,43 +18,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check Shell Syntax
+      - name: Install Validation Tools
         run: |
-          count=0
-          while IFS= read -r -d '' script; do
-            bash -n "${script}"
-            count=$((count + 1))
-          done < <(find . -name '*.sh' -not -path './.git/*' -print0)
-          if (( count == 0 )); then
-            echo "ERROR: No .sh files found" >&2
-            exit 1
-          fi
-          echo "Checked ${count} shell scripts."
-
-      - name: Validate Workflow & Action YAML
-        run: |
-          if ! python3 -c 'import yaml' 2>/dev/null; then
+          if ! command -v shellcheck >/dev/null 2>&1 || \
+              ! python3 -c 'import yaml' 2>/dev/null; then
             sudo apt-get update
-            sudo apt-get install --no-install-recommends --yes python3-yaml
+            sudo apt-get install --no-install-recommends --yes \
+              python3-yaml \
+              shellcheck
           fi
-          python3 - <<'EOF'
-          import glob
-          import sys
-          import yaml
 
-          paths = sorted(
-              glob.glob(".github/workflows/*.yml")
-              + glob.glob(".github/actions/*/action.yml")
-          )
-          if not paths:
-              sys.exit("ERROR: No workflow or action YAML files found")
-          for path in paths:
-              with open(path, encoding="utf-8") as handle:
-                  data = yaml.safe_load(handle)
-              if not isinstance(data, dict):
-                  sys.exit(f"ERROR: {path} did not parse to a YAML mapping")
-          print(f"Validated {len(paths)} YAML files.")
-          EOF
+      - name: Run Lint & Style Checks
+        run: ./lint.sh --lint-only
 
       - name: Run Python Unit Tests
         run: |

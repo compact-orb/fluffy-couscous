@@ -316,9 +316,11 @@ configure_portage_binary_packages "${INSTALL_MOUNT_DIR}" "${PROFILE}"
 
 chroot_create_directory "${INSTALL_MOUNT_DIR}" \
     "${INSTALL_MOUNT_DIR}/etc/kernel"
+cmdline="rw lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality"
+cmdline+=" quiet splash rd.systemd.show_status=false vt.global_cursor_default=0"
 chroot_create_file "${INSTALL_MOUNT_DIR}" \
     "${INSTALL_MOUNT_DIR}/etc/kernel/cmdline" \
-    "rw lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality quiet splash rd.systemd.show_status=false vt.global_cursor_default=0"
+    "${cmdline}"
 
 install_packages=(
     "app-admin/ansible"
