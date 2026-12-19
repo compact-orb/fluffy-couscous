@@ -991,7 +991,9 @@ class TestResumableWorkflowStructure(unittest.TestCase):
 
 class TestSparseImagePackaging(unittest.TestCase):
     def test_publish_resume_stage_uses_sparse_tar_not_raw_zstd(self) -> None:
-        text = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        text = (REPO_ROOT / "lib" / "build" / "stages.sh").read_text(
+            encoding="utf-8"
+        )
         match = re.search(
             r"^publish_resume_stage\(\) \{.*?^\}",
             text,
@@ -1045,17 +1047,13 @@ class TestBootstrapStage3InitHandoff(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="bootstrap-handoff-test-"))
         self.repo_dir = self.tmp / "repo"
         (self.repo_dir / "bin").mkdir(parents=True)
-        (self.repo_dir / "lib").mkdir(parents=True)
+        shutil.copytree(REPO_ROOT / "lib", self.repo_dir / "lib")
         (self.repo_dir / "config").mkdir(parents=True)
         (self.repo_dir / "keys").mkdir(parents=True)
 
         shutil.copy2(
             REPO_ROOT / "bin" / "bootstrap.sh",
             self.repo_dir / "bin" / "bootstrap.sh",
-        )
-        shutil.copy2(
-            REPO_ROOT / "lib" / "common.sh",
-            self.repo_dir / "lib" / "common.sh",
         )
         shutil.copy2(
             REPO_ROOT / "config" / "env",
@@ -1271,21 +1269,13 @@ class TestBootstrapSeedPortageOrdering(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="bootstrap-seed-order-"))
         self.repo_dir = self.tmp / "repo"
         (self.repo_dir / "bin").mkdir(parents=True)
-        (self.repo_dir / "lib").mkdir(parents=True)
+        shutil.copytree(REPO_ROOT / "lib", self.repo_dir / "lib")
         (self.repo_dir / "config").mkdir(parents=True)
         (self.repo_dir / "keys").mkdir(parents=True)
 
         shutil.copy2(
             REPO_ROOT / "bin" / "bootstrap.sh",
             self.repo_dir / "bin" / "bootstrap.sh",
-        )
-        shutil.copy2(
-            REPO_ROOT / "lib" / "common.sh",
-            self.repo_dir / "lib" / "common.sh",
-        )
-        shutil.copy2(
-            REPO_ROOT / "lib" / "workaround.sh",
-            self.repo_dir / "lib" / "workaround.sh",
         )
         shutil.copy2(
             REPO_ROOT / "config" / "env",
@@ -2220,11 +2210,7 @@ class TestScopedCriuRequirement(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="scoped-criu-req-"))
         self.work_dir = self.tmp / "work"
         (self.work_dir / "bin").mkdir(parents=True)
-        (self.work_dir / "lib").mkdir(parents=True)
-        shutil.copy2(
-            REPO_ROOT / "lib" / "common.sh",
-            self.work_dir / "lib" / "common.sh",
-        )
+        shutil.copytree(REPO_ROOT / "lib", self.work_dir / "lib")
         shutil.copy2(
             REPO_ROOT / "bin" / "bootstrap.sh",
             self.work_dir / "bin" / "bootstrap.sh",
@@ -2678,15 +2664,12 @@ handle_build_timeout "{stage_dir}" "gentoo:default/linux/amd64/23.0" \
         if repo_dir.exists():
             shutil.rmtree(repo_dir)
         (repo_dir / "bin").mkdir(parents=True)
-        (repo_dir / "lib").mkdir(parents=True)
+        shutil.copytree(REPO_ROOT / "lib", repo_dir / "lib")
         (repo_dir / "config").mkdir(parents=True)
         (repo_dir / "keys").mkdir(parents=True)
 
         shutil.copy2(
             REPO_ROOT / "bin" / script_name, repo_dir / "bin" / script_name
-        )
-        shutil.copy2(
-            REPO_ROOT / "lib" / "common.sh", repo_dir / "lib" / "common.sh"
         )
         shutil.copy2(
             REPO_ROOT / "config" / "env", repo_dir / "config" / "env"
@@ -2805,16 +2788,13 @@ finish_stage_build() {{
         if repo_dir.exists():
             shutil.rmtree(repo_dir)
         (repo_dir / "bin").mkdir(parents=True)
-        (repo_dir / "lib").mkdir(parents=True)
+        shutil.copytree(REPO_ROOT / "lib", repo_dir / "lib")
         (repo_dir / "config").mkdir(parents=True)
         (repo_dir / "keys").mkdir(parents=True)
 
         shutil.copy2(
             REPO_ROOT / "bin" / "bootstrap.sh",
             repo_dir / "bin" / "bootstrap.sh",
-        )
-        shutil.copy2(
-            REPO_ROOT / "lib" / "common.sh", repo_dir / "lib" / "common.sh"
         )
         shutil.copy2(
             REPO_ROOT / "config" / "env", repo_dir / "config" / "env"

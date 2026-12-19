@@ -427,16 +427,18 @@ wait_for_partition_devices "{devs[0]}" "{missing_p1}" "{missing_p2}"
             self.assertIn("build_cloud_disk_image", text)
             self.assertNotIn("partx --update", text)
 
-        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
-        helper_start = build_sh.index("build_cloud_disk_image() {")
-        helper_end = build_sh.index("\n}\n", helper_start)
-        helper_body = build_sh[helper_start:helper_end]
+        images_sh = (
+            REPO_ROOT / "lib" / "build" / "images.sh"
+        ).read_text(encoding="utf-8")
+        helper_start = images_sh.index("_cloud_image_prepare_disk() {")
+        helper_end = images_sh.index("\n}\n", helper_start)
+        helper_body = images_sh[helper_start:helper_end]
         self.assertIn("wait_for_partition_devices", helper_body)
         self.assertLess(
             helper_body.index("wait_for_partition_devices"),
             helper_body.index("mkfs.fat -F 32"),
         )
-        self.assertNotIn("partx --update", helper_body)
+        self.assertNotIn("partx --update", images_sh)
 
 
 if __name__ == "__main__":

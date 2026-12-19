@@ -371,16 +371,15 @@ source "{REPO_ROOT}/lib/build.sh"
             self.assertNotIn("export IMAGE_USER IMAGE_SSH_PUBLIC_KEY", content)
             self.assertIn("build_cloud_disk_image", content)
 
-        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
-        helper_start = build_sh.index("build_cloud_disk_image() {")
-        helper_end = build_sh.index("\n}\n", helper_start)
-        helper_body = build_sh[helper_start:helper_end]
-        self.assertNotIn("export IMAGE_USER IMAGE_SSH_PUBLIC_KEY", helper_body)
+        images_sh = (
+            REPO_ROOT / "lib" / "build" / "images.sh"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("export IMAGE_USER IMAGE_SSH_PUBLIC_KEY", images_sh)
         self.assertIn(
-            '--env "IMAGE_SSH_PUBLIC_KEY=${IMAGE_SSH_PUBLIC_KEY}"', helper_body
+            '--env "IMAGE_SSH_PUBLIC_KEY=${IMAGE_SSH_PUBLIC_KEY}"', images_sh
         )
-        self.assertIn('--env "IMAGE_USER=${IMAGE_USER}"', helper_body)
-        self.assertIn("unset IMAGE_SSH_PUBLIC_KEY", helper_body)
+        self.assertIn('--env "IMAGE_USER=${IMAGE_USER}"', images_sh)
+        self.assertIn("unset IMAGE_SSH_PUBLIC_KEY", images_sh)
 
     def test_chroot_run_ignores_untrusted_dot_criu_when_timeout_unset(
         self,

@@ -12,7 +12,7 @@ Read [EGM.md](./EGM.md) and the relevant subsystem blueprint before reading or e
 
 - [EGM.md](./EGM.md) — system overview, architecture diagram, `config/` + `portage/` + `keys/`, global invariants, boundaries
 - [bin/EGM.md](./bin/EGM.md) — 10 CLI entrypoints (`bootstrap`, `update`, `build`, `build.py`, `install`, `build-{install,gce,oci,ps4}`, `sync-overlay`)
-- [lib/EGM.md](./lib/EGM.md) — shared runtime (`common.sh`, `build.sh`, `chroot_proc.py`, `workaround.sh`)
+- [lib/EGM.md](./lib/EGM.md) — shared runtime (`common.sh` -> `lib/common/*.sh`, `build.sh` -> `lib/build/*.sh`, `chroot_proc.py`, `binpkg_upperdir.py`, `workaround.sh`)
 - [.github/EGM.md](./.github/EGM.md) — 8 dispatch + 2 reusable + 1 CI workflow and composite actions (`setup-tools`, `run-resumable-attempt`)
 - [README.md](./README.md) — user setup, image import instructions (GCE/OCI/PS4), and secrets overview
 
@@ -36,7 +36,7 @@ Sibling checkouts may exist alongside this repo at `../<repo>`:
 
 - **One canonical way:** Prefer the smallest complete change. Avoid redundant fallbacks, duplicate code paths, compatibility shims, or speculative abstractions.
 - **Bash:** `set -euo pipefail`, `IFS=$'\n\t'` (`lib/common.sh`-based scripts), 4-space indentation, zero tabs, `<=80` columns, sorted GNU `--long` flags where practical, single trailing newline, `bash -n` / `shellcheck` clean (enforced by `./lint.sh`).
-- **Python (`lib/chroot_proc.py`, `tests/*.py`):** Python 3 standard library only (`unittest`), `<=80` columns.
+- **Python (`lib/chroot_proc.py`, `lib/binpkg_upperdir.py`, `tests/*.py`):** Python 3 standard library only (`unittest`), `<=80` columns.
 - **GitHub Actions YAML (`.github/`):** Never interpolate `${{ inputs.* }}` directly inside `run:` shell blocks; pass via `env:` and validate before `sudo`.
 - **Portage (`portage/`):** Keep `FEATURES` sorted alphabetically (enforced by `tests/test_chroot_proc.py`).
 

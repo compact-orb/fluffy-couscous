@@ -371,14 +371,20 @@ run_verified_ansible "{self.target_root}" "file://{repo_dir}" \
                 self.assertIn("build_cloud_disk_image", content)
                 self.assertNotIn("ansible-pull --url=", content)
 
-        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
-        helper_start = build_sh.index("build_cloud_disk_image() {")
-        helper_end = build_sh.index("\n}\n", helper_start)
-        helper_body = build_sh[helper_start:helper_end]
-        self.assertNotIn("ansible-pull --url=", helper_body)
+        images_sh = (
+            REPO_ROOT / "lib" / "build" / "images.sh"
+        ).read_text(encoding="utf-8")
+        helper_start = images_sh.index("build_cloud_disk_image() {")
+        helper_end = images_sh.index("\n}\n", helper_start)
+        helper_body = images_sh[helper_start:helper_end]
+        user_start = images_sh.index("_cloud_image_configure_user() {")
+        user_end = images_sh.index("\n}\n", user_start)
+        user_body = images_sh[user_start:user_end]
+        self.assertNotIn("ansible-pull --url=", images_sh)
+        self.assertIn('--env "IMAGE_SSH_PUBLIC_KEY=', user_body)
         self.assertLess(
             helper_body.index("run_verified_ansible"),
-            helper_body.index('--env "IMAGE_SSH_PUBLIC_KEY='),
+            helper_body.index("_cloud_image_configure_user"),
         )
 
 

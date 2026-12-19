@@ -79,7 +79,13 @@ class TestImageBuilderAndFifoHelpers(unittest.TestCase):
         )
 
     def test_single_fifo_signing_helper_and_thin_entrypoints(self) -> None:
-        build_text = BUILD_SH.read_text(encoding="utf-8")
+        build_files = [
+            BUILD_SH,
+            *sorted((REPO_ROOT / "lib" / "build").glob("*.sh")),
+        ]
+        build_text = "\n".join(
+            path.read_text(encoding="utf-8") for path in build_files
+        )
         self.assertEqual(
             len(re.findall(r"mkfifo --mode=0600", build_text)),
             1,

@@ -244,8 +244,10 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         self.assertIn("/swap/swapfile none swap defaults 0 0", fstab_pos)
 
     def test_btrfs_base_opts_uses_heuristic_compression(self) -> None:
-        common_text = COMMON_SH.read_text(encoding="utf-8")
-        self.assertNotIn("compress-force", common_text)
+        target_text = (REPO_ROOT / "lib" / "common" / "target.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("compress-force", target_text)
 
         res = self._run_bash(
             f'required_commands=()\nsource "{COMMON_SH}"\n'
