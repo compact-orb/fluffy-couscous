@@ -75,6 +75,6 @@ flowchart TD
 ## System Verification
 - Local entrypoint (`./lint.sh`): enforces `bash -n`, `shellcheck`, zero tabs, `<=80` columns, 4-space indentation, workflow/action YAML parsing, and runs the full offline Python and Bash test suites (`./lint.sh --lint-only` runs static checks only).
 - Automated CI (`.github/workflows/ci.yml`): runs on every `pull_request` and `push` to `main` on `ubuntu-26.04` without secrets, executing `./lint.sh --lint-only` and the offline Python and Bash suites below.
-- Offline Python unit suite: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`
+- Offline Python unit suite: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests` (shared stdlib harness helpers live in `tests/helpers.py`)
 - Offline Bash suites: `./tests/test_binpkg_upload.sh` and `./tests/test_sparse_packaging.sh`
 - Host prerequisites for the offline test suite: `python3`, `bash` 4+, `gpg`, `gpgconf`, `git`, `tar`, `sha256sum`, `unzip`, and GNU coreutils (`zstd` falls back to a `gzip` stub if absent; `mknod`/`sudo` fall back to a Python `os.lstat` mock and `user.overlay.opaque` xattrs; `criu` is mocked and not required).

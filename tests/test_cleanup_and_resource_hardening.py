@@ -3,36 +3,15 @@
 
 import os
 from pathlib import Path
-import shutil
 import signal
 import stat
-import subprocess
 import tempfile
 import unittest
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _prepare_isolated_workdir(root: Path) -> tuple[Path, Path, Path]:
-    work = root / "work"
-    lib_dir = work / "lib"
-    lib_dir.mkdir(parents=True)
-    for name in ("common.sh", "build.sh"):
-        shutil.copy2(REPO_ROOT / "lib" / name, lib_dir / name)
-    for name in ("config", "keys", "portage"):
-        (work / name).symlink_to(REPO_ROOT / name)
-    return work / "build", lib_dir / "common.sh", lib_dir / "build.sh"
-
-
-def _run_bash(
-    script: str, timeout: float = 15.0
-) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", script],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+try:
+    from tests.helpers import REPO_ROOT, prepare_isolated_workdir, run_bash
+except ModuleNotFoundError:
+    from helpers import REPO_ROOT, prepare_isolated_workdir, run_bash
 
 
 def _find_block_devices(count: int) -> list[str]:
@@ -55,7 +34,7 @@ class CleanupAndResourceHardeningTests(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _, common_sh, _ = _prepare_isolated_workdir(root)
+            _, common_sh, _ = prepare_isolated_workdir(root)
             secret_file = root / "secret.key"
             secret_file.write_text("top-secret\n", encoding="utf-8")
             events_log = root / "events.log"
@@ -94,7 +73,7 @@ cleanup_ansible_temp_dirs() {{
 
 exit 42
 """
-            res = _run_bash(script)
+            res = run_bash(script, timeout=15.0)
             self.assertEqual(res.returncode, 42, msg=res.stderr)
             self.assertFalse(secret_file.exists())
             events = events_log.read_text(encoding="utf-8").splitlines()
@@ -119,7 +98,7 @@ exit 42
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             stage_dir.mkdir(parents=True)
             criu_dir = build_dir / ".stage.criu"
@@ -163,7 +142,7 @@ upload_portage_failure_logs() {{
 handle_build_failure "{stage_dir}" \\
     "automatic-journey:amd64/x86-64-v3/gnome" "resume-1" 37
 """
-            res = _run_bash(script)
+            res = run_bash(script, timeout=15.0)
             self.assertEqual(res.returncode, 37, msg=res.stderr)
             self.assertFalse(stage_dir.exists())
             self.assertFalse(criu_dir.exists())
@@ -186,7 +165,7 @@ handle_build_failure "{stage_dir}" \\
     def test_wait_for_binpkg_refresh_job_times_out_and_stops_job(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
             rc_log = root / "rc.log"
 
             script = f"""
@@ -207,7 +186,7 @@ rclone() {{
 
 _wait_for_binpkg_refresh_job "{root}/rc.sock" "77"
 """
-            res = _run_bash(script)
+            res = run_bash(script, timeout=15.0)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn(
                 "Timed out waiting for binary packages refresh", res.stderr
@@ -220,7 +199,7 @@ _wait_for_binpkg_refresh_job "{root}/rc.sock" "77"
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             stage_dir.mkdir(parents=True)
             pid_file = root / "worker.pid"
@@ -238,7 +217,7 @@ printf "%s\\n" "${{_binpkg_refresh_pid}}" > "{pid_file}"
 
 finish_binary_packages_mount "{stage_dir}"
 """
-            res = _run_bash(script)
+            res = run_bash(script, timeout=15.0)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn(
                 "Timed out waiting for binary packages refresh", res.stderr
@@ -252,7 +231,7 @@ finish_binary_packages_mount "{stage_dir}"
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
             host_binpkgs = root / "host-binpkgs"
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
@@ -297,7 +276,7 @@ rc=0
 unmount_binary_packages || rc="${{?}}"
 printf "unmount_rc=%s\\n" "${{rc}}"
 """
-            res = _run_bash(script)
+            res = run_bash(script, timeout=15.0)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             self.assertIn("unmount_rc=1", res.stdout)
             self.assertIn("Terminating wedged rclone mount process", res.stderr)
@@ -313,7 +292,7 @@ printf "unmount_rc=%s\\n" "${{rc}}"
     def test_prepare_target_subvolumes_unmounts_on_btrfs_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _, common_sh, _ = _prepare_isolated_workdir(root)
+            _, common_sh, _ = prepare_isolated_workdir(root)
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
             events_log = root / "events.log"
@@ -342,7 +321,7 @@ btrfs() {{
 
 prepare_target_subvolumes "/dev/fake"
 """
-            res = _run_bash(script)
+            res = run_bash(script, timeout=15.0)
             self.assertNotEqual(res.returncode, 0)
             events = events_log.read_text(encoding="utf-8").splitlines()
             mount_lines = [e for e in events if e.startswith("mount ")]
@@ -363,7 +342,7 @@ prepare_target_subvolumes "/dev/fake"
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
             attempts_file = root / "attempts.log"
 
             script = f"""
@@ -389,7 +368,7 @@ finalize_target_image "{root}" "_test_mounts" "{loop_dev}" || rc="${{?}}"
 printf "finalize_rc=%s\\n" "${{rc}}"
 printf "tracked=%s\\n" "${{_active_loop_devices[*]}}"
 """
-            res = _run_bash(script)
+            res = run_bash(script, timeout=15.0)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             self.assertIn("finalize_rc=1", res.stdout)
             self.assertIn(f"tracked={loop_dev}", res.stdout)
@@ -407,7 +386,7 @@ printf "tracked=%s\\n" "${{_active_loop_devices[*]}}"
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _, common_sh, _ = _prepare_isolated_workdir(root)
+            _, common_sh, _ = prepare_isolated_workdir(root)
             missing_p1 = root / "missing-p1"
             missing_p2 = root / "missing-p2"
 
@@ -421,7 +400,7 @@ udevadm() {{ return 0; }}
 
 wait_for_partition_devices "{devs[0]}" "{devs[0]}" "{devs[1]}"
 """
-            ok_res = _run_bash(ok_script)
+            ok_res = run_bash(ok_script, timeout=15.0)
             self.assertEqual(ok_res.returncode, 0, msg=ok_res.stderr)
             self.assertIn("partx --update failed", ok_res.stderr)
 
@@ -435,7 +414,7 @@ udevadm() {{ return 0; }}
 
 wait_for_partition_devices "{devs[0]}" "{missing_p1}" "{missing_p2}"
 """
-            fail_res = _run_bash(fail_script)
+            fail_res = run_bash(fail_script, timeout=15.0)
             self.assertNotEqual(fail_res.returncode, 0)
             self.assertIn(
                 "Timed out waiting for partition block devices", fail_res.stderr
