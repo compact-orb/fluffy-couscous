@@ -326,7 +326,13 @@ install_portage_gpg_key() {
     local tmp_gnupg=""
     _create_empty_isolated_gnupghome "fluffy-portage-sign" tmp_gnupg
 
-    if ! gpg --batch --export-secret-keys --no-options \
+    if [[ -n "${SIGNING_KEY:-}" ]]; then
+        if ! gpg --batch --homedir "${tmp_gnupg}" --import --no-options \
+            --quiet <<< "${SIGNING_KEY}"; then
+            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            return 1
+        fi
+    elif ! gpg --batch --export-secret-keys --no-options \
         "${_signing_key_fingerprint}" | \
         gpg --batch --homedir "${tmp_gnupg}" --import --no-options; then
         cleanup_isolated_gnupghome "${tmp_gnupg}"
@@ -419,6 +425,12 @@ clearsign_text() {
 }
 
 run_fifo_signing_pipeline() {
+    local skip_import=0
+    if [[ "${1:-}" == "--no-import" ]]; then
+        skip_import=1
+        shift
+    fi
+
     local sig_file="${1:-}"
     if [[ -z "${sig_file}" ]]; then
         log_error "run_fifo_signing_pipeline requires <sig_file>"
@@ -496,7 +508,9 @@ run_fifo_signing_pipeline() {
     fi
     local -a producer_cmd=("${@}")
 
-    import_signing_key || return 1
+    if (( skip_import == 0 )); then
+        import_signing_key || return 1
+    fi
 
     local fifo_dir
     fifo_dir="$(mktemp --directory)" || return 1
@@ -567,6 +581,30 @@ run_fifo_signing_pipeline() {
         fi
         force_remove "${sig_file}"
         return 1
+    fi
+}
+
+_stream_and_sign_stdin() {
+    local sig_file="${1:-}"
+    local output_file="${2:-}"
+    if (( $# < 2 )) || [[ -z "${sig_file}" ]]; then
+        log_error \
+            "_stream_and_sign_stdin requires <sig_file> <output_file> [cmd...]"
+        return 1
+    fi
+    shift 2
+    if [[ -z "${output_file}" ]] && (( $# == 0 )); then
+        log_error \
+            "_stream_and_sign_stdin requires <output_file> or sink command"
+        return 1
+    fi
+
+    if [[ -n "${output_file}" ]]; then
+        run_fifo_signing_pipeline --no-import "${sig_file}" \
+            --output "${output_file}" -- cat
+    else
+        run_fifo_signing_pipeline --no-import "${sig_file}" \
+            --sink "${@}" -- cat
     fi
 }
 
@@ -738,10 +776,8 @@ has_resume_stage() {
 
     validate_path_segment "${resume_id}" "resume ID" || return 1
 
-    local parsed_profile repo repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     local stage_prefix="${stage_type}-${repo_profile//\//-}"
     local image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst.gpg"
@@ -825,10 +861,8 @@ resolve_resume_stage() {
 
     validate_path_segment "${resume_id}" "resume ID" || return 1
 
-    local parsed_profile repo repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
     local profile_slug="${repo_profile//\//-}"
 
     local objects=""
@@ -881,10 +915,9 @@ list_resumable_profiles() {
         fi
     done <<< "${objects}"
 
-    local profile parsed_profile repo repo_profile profile_slug expected
+    local profile repo="" repo_profile="" profile_slug expected
     for profile in "${@}"; do
-        parsed_profile="$(parse_profile "${profile}")" || return 1
-        IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
+        parse_profile_vars "${profile}" repo repo_profile || return 1
         profile_slug="${repo_profile//\//-}"
         expected="${stage_type}-${profile_slug}-resume-${resume_id}"
         expected+=".img.tar.zst.gpg"
@@ -974,10 +1007,8 @@ publish_stage_archive() {
     local profile="${2}"
     local stage_type="${3}"
 
-    local parsed_profile repo repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     log_info "Uploading Gentoo ${stage_type} from ${target_root}"
 
@@ -1086,10 +1117,8 @@ publish_resume_stage() {
 
     validate_path_segment "${resume_id}" "resume ID" || return 1
 
-    local parsed_profile repo repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     if [[ -z "${RESUME_ENCRYPTION_KEY:-}" ]]; then
         log_error "RESUME_ENCRYPTION_KEY is not set or empty"
@@ -1426,10 +1455,8 @@ clear_resume_stage() {
 
     validate_path_segment "${resume_id}" "resume ID" || return 1
 
-    local parsed_profile repo repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     if (( $# == 0 )); then
         return 0
@@ -1561,10 +1588,8 @@ cleanup_binary_packages_dir() {
 start_binary_packages_mount() {
     local profile="${1}"
 
-    local parsed_profile repo repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     if (( ${#_active_binpkg_mounts[@]} > 0 )) \
         && [[ -n "${_binpkg_mount_profile}" ]]; then
@@ -2118,10 +2143,8 @@ upload_mounted_binary_packages() {
     local lowerdir="${4:-${host_binpkgs_base:+${host_binpkgs_base}/lower}}"
     local mergeddir="${5:-${host_binpkgs_base:+${host_binpkgs_base}/merged}}"
 
-    local parsed_profile repo repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     local remote=":s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}"
 
@@ -2401,38 +2424,359 @@ get_criu_dir() {
     printf '%s/.%s.criu\n' "${parent_dir}" "${base_name}"
 }
 
-chroot_run_criu() {
-    local -a extra_env=()
-    while (( $# > 0 )); do
-        case "${1}" in
-            --env)
-                if (( $# < 2 )); then
-                    log_error \
-                        "chroot_run_criu: --env requires a KEY=VALUE argument"
-                    return 1
-                fi
-                _validate_chroot_env_entry "${2}" || return 1
-                extra_env+=("${2}")
-                shift 2
-                ;;
-            --)
-                shift
-                break
-                ;;
-            --*)
-                log_error "chroot_run_criu: unknown option: ${1}"
-                return 1
-                ;;
-            *)
-                break
-                ;;
-        esac
-    done
+_tail_safe_chroot_file() {
+    if [[ "${1:-}" == "--follow" ]]; then
+        local start_arg="${2}"
+        local root="${3}"
+        local path="${4}"
+        local -n out_pid="${5}"
+        out_pid=""
+        if _is_safe_chroot_file "${root}" "${path}"; then
+            tail --follow=descriptor "${start_arg}" "${path}" \
+                2> /dev/null &
+            out_pid="${!}"
+        elif [[ -e "${path}" || -L "${path}" ]]; then
+            log_warn "Skipping unsafe chroot file: ${path}"
+        fi
+        return 0
+    fi
 
-    if (( $# < 2 )); then
-        log_error "chroot_run_criu: requires target_root and command arguments"
+    local root="${1}"
+    local path="${2}"
+    local lines="${3}"
+    local header="${4:-}"
+
+    if _is_safe_chroot_file "${root}" "${path}"; then
+        if [[ -n "${header}" ]]; then
+            log_warn "${header}"
+        fi
+        tail --lines="${lines}" "${path}" >&2 || true
+    elif [[ -e "${path}" || -L "${path}" ]]; then
+        log_warn "Skipping unsafe chroot file: ${path}"
+    fi
+}
+
+_stop_chroot_log_tail() {
+    local pid="${1:-}"
+    if [[ -n "${pid}" ]]; then
+        kill "${pid}" 2> /dev/null || true
+        wait "${pid}" 2> /dev/null || true
+    fi
+}
+
+_criu_restore_chroot() {
+    local real_target_root="${1}"
+    local criu_dir="${2}"
+    local exit_file="${3}"
+    local criu_verbosity="${4}"
+    # Bash local -n array nameref false positive in ShellCheck.
+    # shellcheck disable=SC2178
+    local -n restore_args_ref="${5}"
+    local -n out_ns_init_pid="${6}"
+
+    if [[ ! -d "${criu_dir}" || -L "${criu_dir}" ]]; then
+        log_error "CRIU checkpoint not found in ${criu_dir}"
         return 1
     fi
+    log_info "Restoring CRIU checkpoint for ${real_target_root}"
+    chroot_remove "${real_target_root}" "${exit_file}" || return 1
+
+    local sock_dir sock
+    for sock_dir in \
+        "${real_target_root}/root/.gnupg" \
+        "${real_target_root}${PORTAGE_GPG_DIR}"; do
+        validate_chroot_path "${real_target_root}" "${sock_dir}" || return 1
+        if [[ -d "${sock_dir}" ]]; then
+            for sock in "${sock_dir}/S."*; do
+                if [[ -e "${sock}" || -L "${sock}" ]]; then
+                    chroot_remove "${real_target_root}" "${sock}" \
+                        2> /dev/null || true
+                fi
+            done
+        fi
+    done
+
+    local pidfile="${criu_dir}/restore.pid"
+    validate_chroot_path "${criu_dir}" "${pidfile}" || return 1
+    rm --force "${pidfile}"
+    if ! criu restore \
+        --cpu-cap="none" \
+        --file-locks \
+        --images-dir "${criu_dir}" \
+        --link-remap \
+        --log-file="restore.log" \
+        --pidfile "${pidfile}" \
+        --restore-detached \
+        --root "${real_target_root}" \
+        --tcp-close \
+        --verbosity="${criu_verbosity}" \
+        "${restore_args_ref[@]}"; then
+        _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/restore.log" 50
+        log_error "CRIU restore failed for ${real_target_root}"
+        return 1
+    fi
+    out_ns_init_pid="$(<"${pidfile}")"
+    log_info "Restored CRIU process tree (PID ${out_ns_init_pid})"
+}
+
+_criu_launch_chroot() {
+    local real_target_root="${1}"
+    local criu_dir="${2}"
+    local log_file="${3}"
+    local exit_file="${4}"
+    local cmd_file="${5}"
+    local criu_py_rel="${6}"
+    local criu_py_dir="${7}"
+    local criu_tunables="${8}"
+    local -n extra_env_ref="${9}"
+    local -n out_unshare_pid="${10}"
+    local -n out_ns_init_pid="${11}"
+    local cmd_str="${12}"
+
+    local criu_sitecustomize="${criu_py_dir}/sitecustomize.py"
+    local tunables_export=""
+    if [[ -n "${criu_tunables}" ]]; then
+        local quoted_tunables=""
+        printf -v quoted_tunables '%q' "${criu_tunables}"
+        tunables_export="export GLIBC_TUNABLES=${quoted_tunables}
+export PYTHONPATH=\"${criu_py_rel}\""
+    fi
+
+    force_remove "${criu_dir}"
+    rm --force "${exit_file}" "${log_file}"
+    chroot_remove "${real_target_root}" "${criu_py_dir}" || return 1
+    chroot_create_empty_file "${real_target_root}" "${log_file}" || return 1
+
+    if [[ -n "${criu_tunables}" ]]; then
+        chroot_create_directory "${real_target_root}" "${criu_py_dir}" \
+            || return 1
+        chroot_create_file "${real_target_root}" "${criu_sitecustomize}" \
+            'import os
+
+if os.environ.get("GLIBC_TUNABLES"):
+    try:
+        from portage.package.ebuild._config import special_env_vars
+
+        special_env_vars.environ_whitelist |= {"GLIBC_TUNABLES"}
+        if os.environ.get("PYTHONPATH") == "/var/tmp/.fluffy-criu-py":
+            special_env_vars.environ_filter |= {"PYTHONPATH"}
+    except Exception:
+        pass' "0644" || return 1
+    fi
+
+    chroot_create_file "${real_target_root}" "${cmd_file}" "#!/bin/bash
+export TERM=\"dumb\"
+${tunables_export}
+exec < /dev/null >> /var/tmp/.fluffy-chroot.log 2>&1
+set +e
+(
+    source /etc/profile 2> /dev/null || true
+    set -e
+    ${cmd_str}
+)
+rc=\$?
+printf \"%s\n\" \"\${rc}\" > /var/tmp/.fluffy-chroot.exit
+exit \"\${rc}\"" "0755" || return 1
+
+    local -a criu_env=(
+        "HOME=/root"
+        "PATH=${_CHROOT_DEFAULT_PATH}"
+        "TERM=dumb"
+    )
+    if [[ -n "${criu_tunables}" ]]; then
+        criu_env+=("GLIBC_TUNABLES=${criu_tunables}")
+    fi
+    if (( ${#extra_env_ref[@]} > 0 )); then
+        criu_env+=("${extra_env_ref[@]}")
+    fi
+
+    local unshare_bin
+    unshare_bin="$(type -P unshare)" || unshare_bin="unshare"
+
+    env --ignore-environment "${criu_env[@]}" \
+        "${unshare_bin}" --fork --pid setsid \
+        unshare --ipc --mount --uts /bin/bash -c '
+        set -e
+        target_root="${1}"
+        criu_tunables="${2}"
+        mount --make-rprivate /
+        mount --rbind "${target_root}" "${target_root}"
+        cd "${target_root}"
+        pivot_root . .oldroot
+        mount --types proc proc /proc
+        mount --options ro --types sysfs sysfs /sys
+        mount --options newinstance,ptmxmode=0666,mode=0620 \
+            --types devpts devpts /dev/pts
+        umount --lazy /.oldroot
+        if [[ -n "${criu_tunables}" ]]; then
+            export GLIBC_TUNABLES="${criu_tunables}"
+        fi
+        exec /bin/bash /var/tmp/.fluffy-chroot-cmd.sh
+    ' _ "${real_target_root}" "${criu_tunables}" \
+        < /dev/null > /dev/null 2>&1 &
+    out_unshare_pid="${!}"
+
+    local attempt discovered_pid=""
+    for (( attempt=0; attempt<100; attempt++ )); do
+        discovered_pid="$(awk '{print $1; exit}' \
+            "/proc/${out_unshare_pid}/task/${out_unshare_pid}/children" \
+            2> /dev/null || true)"
+        if [[ -n "${discovered_pid}" ]] && \
+            is_chroot_process "/proc/${discovered_pid}" \
+                "${real_target_root}"; then
+            break
+        fi
+        if ! kill -0 "${out_unshare_pid}" 2> /dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    out_ns_init_pid="${discovered_pid}"
+
+    if [[ -z "${out_ns_init_pid}" ]] && \
+        ! _is_safe_chroot_file "${real_target_root}" "${exit_file}"; then
+        wait "${out_unshare_pid}" 2> /dev/null || true
+        log_error "Failed to start CRIU namespace for ${real_target_root}"
+        return 1
+    fi
+}
+
+_criu_wait_or_dump() {
+    local real_target_root="${1}"
+    local criu_dir="${2}"
+    local ns_init_pid="${3}"
+    local unshare_pid="${4}"
+    local tail_pid="${5}"
+    local timeout_secs="${6}"
+    local criu_verbosity="${7}"
+    # Bash local -n array nameref false positive in ShellCheck.
+    # shellcheck disable=SC2178
+    local -n dump_args_ref="${8}"
+
+    local start_secs="${SECONDS}"
+    local timed_out=0
+
+    while [[ -n "${ns_init_pid}" ]] && \
+        kill -0 "${ns_init_pid}" 2> /dev/null; do
+        if (( timeout_secs > 0 && \
+            (SECONDS - start_secs) >= timeout_secs )); then
+            timed_out=1
+            break
+        fi
+        sleep 1
+    done
+
+    if (( timed_out == 0 )) || [[ -z "${ns_init_pid}" ]] || \
+        ! kill -0 "${ns_init_pid}" 2> /dev/null; then
+        return 0
+    fi
+
+    log_warn "Timeout (${CHROOT_TIMEOUT}) reached; checkpointing with CRIU"
+    if ! wait_for_criu_safe_point "${real_target_root}"; then
+        _stop_chroot_log_tail "${tail_pid}"
+        force_remove "${criu_dir}"
+        kill_chroot_processes "${real_target_root}" || true
+        if [[ -n "${unshare_pid}" ]]; then
+            wait "${unshare_pid}" 2> /dev/null || true
+        fi
+        log_error "Aborting CRIU dump for ${real_target_root}:" \
+            "safe point not reached"
+        return 1
+    fi
+
+    if ! kill -0 "${ns_init_pid}" 2> /dev/null; then
+        log_info "Chroot process finished while waiting for CRIU safe point"
+        return 0
+    fi
+
+    _stop_chroot_log_tail "${tail_pid}"
+    force_remove "${criu_dir}"
+    mkdir --parents "$(dirname -- "${criu_dir}")"
+    mkdir --mode=0700 "${criu_dir}"
+
+    if ! criu dump \
+        --file-locks \
+        --ghost-limit "1G" \
+        --images-dir "${criu_dir}" \
+        --link-remap \
+        --log-file="dump.log" \
+        --network-lock "skip" \
+        --tcp-close \
+        --tree "${ns_init_pid}" \
+        --verbosity="${criu_verbosity}" \
+        "${dump_args_ref[@]}"; then
+        _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/dump.log" 50
+        force_remove "${criu_dir}"
+        kill_chroot_processes "${real_target_root}" || true
+        if [[ -n "${unshare_pid}" ]]; then
+            wait "${unshare_pid}" 2> /dev/null || true
+        fi
+        log_error "CRIU dump failed for ${real_target_root}"
+        return 1
+    fi
+
+    local dump_log="${criu_dir}/dump.log"
+    validate_chroot_path "${criu_dir}" "${dump_log}" || return 1
+    rm --force "${dump_log}"
+    log_info "CRIU checkpoint saved to ${criu_dir}"
+    if [[ -n "${unshare_pid}" ]]; then
+        wait "${unshare_pid}" 2> /dev/null || true
+    fi
+    kill_chroot_processes "${real_target_root}" || true
+    return 124
+}
+
+_criu_finalize_exit() {
+    local real_target_root="${1}"
+    local criu_dir="${2}"
+    local log_file="${3}"
+    local exit_file="${4}"
+    local cmd_file="${5}"
+    local criu_py_dir="${6}"
+
+    local exit_code=1
+    local exit_file_missing=0
+    if _is_safe_chroot_file "${real_target_root}" "${exit_file}"; then
+        if ! exit_code="$(_read_chroot_exit_code "${exit_file}")"; then
+            exit_code=1
+            log_warn \
+                "Invalid chroot exit code in ${exit_file}; defaulting to 1"
+        fi
+    elif [[ -e "${exit_file}" || -L "${exit_file}" ]]; then
+        log_warn "Skipping unsafe chroot file: ${exit_file}"
+    else
+        exit_file_missing=1
+    fi
+
+    if [[ "${exit_code}" != "0" ]]; then
+        log_warn "Chroot execution failed with exit code ${exit_code}"
+        if (( exit_file_missing == 1 )); then
+            log_warn "Exit code file (${exit_file}) not found"
+        fi
+        log_warn "Kernel dmesg (last 30 lines):"
+        dmesg --ctime 2> /dev/null | tail --lines=30 >&2 || true
+        _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/restore.log" 100 \
+            "CRIU restore log output:"
+        _tail_safe_chroot_file "${real_target_root}" "${log_file}" 200 \
+            "Chroot command log output:"
+    else
+        rm --force "${cmd_file}" "${exit_file}" "${log_file}"
+        chroot_remove "${real_target_root}" "${criu_py_dir}" \
+            2> /dev/null || true
+        force_remove "${criu_dir}"
+    fi
+    rmdir "${real_target_root}/.oldroot" 2> /dev/null || true
+    kill_chroot_processes "${real_target_root}" || true
+
+    return "${exit_code}"
+}
+
+chroot_run_criu() {
+    local -a extra_env=()
+    local -a positional_args=()
+    _parse_chroot_run_options "chroot_run_criu" extra_env positional_args \
+        "${@}" || return 1
+    set -- "${positional_args[@]}"
 
     local real_target_root
     real_target_root="$(realpath "${1}")"
@@ -2454,17 +2798,9 @@ chroot_run_criu() {
     local cmd_file="${real_target_root}/var/tmp/.fluffy-chroot-cmd.sh"
     local criu_py_rel="/var/tmp/.fluffy-criu-py"
     local criu_py_dir="${real_target_root}${criu_py_rel}"
-    local criu_sitecustomize="${criu_py_dir}/sitecustomize.py"
 
     local criu_tunables
     criu_tunables="$(get_criu_glibc_tunables)"
-    local tunables_export=""
-    if [[ -n "${criu_tunables}" ]]; then
-        local quoted_tunables=""
-        printf -v quoted_tunables '%q' "${criu_tunables}"
-        tunables_export="export GLIBC_TUNABLES=${quoted_tunables}
-export PYTHONPATH=\"${criu_py_rel}\""
-    fi
 
     local criu_verbosity="${CRIU_VERBOSITY:-2}"
     case "${criu_verbosity}" in
@@ -2497,151 +2833,14 @@ export PYTHONPATH=\"${criu_py_rel}\""
     validate_chroot_path "${real_target_root}" "${criu_py_dir}" || return 1
 
     if [[ "${CHROOT_CRIU_RESUME:-0}" == "1" ]]; then
-        if [[ ! -d "${criu_dir}" || -L "${criu_dir}" ]]; then
-            log_error "CRIU checkpoint not found in ${criu_dir}"
-            return 1
-        fi
-        log_info "Restoring CRIU checkpoint for ${real_target_root}"
-        chroot_remove "${real_target_root}" "${exit_file}" || return 1
-        local sock_dir sock
-        for sock_dir in \
-            "${real_target_root}/root/.gnupg" \
-            "${real_target_root}${PORTAGE_GPG_DIR}"; do
-            validate_chroot_path "${real_target_root}" "${sock_dir}" || return 1
-            if [[ -d "${sock_dir}" ]]; then
-                for sock in "${sock_dir}/S."*; do
-                    if [[ -e "${sock}" || -L "${sock}" ]]; then
-                        chroot_remove "${real_target_root}" "${sock}" \
-                            2> /dev/null || true
-                    fi
-                done
-            fi
-        done
-
-        local pidfile="${criu_dir}/restore.pid"
-        validate_chroot_path "${criu_dir}" "${pidfile}" || return 1
-        rm --force "${pidfile}"
-        if ! criu restore \
-            --cpu-cap="none" \
-            --file-locks \
-            --images-dir "${criu_dir}" \
-            --link-remap \
-            --log-file="restore.log" \
-            --pidfile "${pidfile}" \
-            --restore-detached \
-            --root "${real_target_root}" \
-            --tcp-close \
-            --verbosity="${criu_verbosity}" \
-            "${ext_restore_args[@]}"; then
-            if _is_safe_chroot_file "${criu_dir}" \
-                "${criu_dir}/restore.log"; then
-                tail --lines=50 "${criu_dir}/restore.log" >&2 || true
-            elif [[ -e "${criu_dir}/restore.log" || \
-                -L "${criu_dir}/restore.log" ]]; then
-                log_warn "Skipping unsafe chroot file: ${criu_dir}/restore.log"
-            fi
-            log_error "CRIU restore failed for ${real_target_root}"
-            return 1
-        fi
-        ns_init_pid="$(<"${pidfile}")"
-        log_info "Restored CRIU process tree (PID ${ns_init_pid})"
+        _criu_restore_chroot "${real_target_root}" "${criu_dir}" \
+            "${exit_file}" "${criu_verbosity}" ext_restore_args \
+            ns_init_pid || return 1
     else
-        force_remove "${criu_dir}"
-        rm --force "${exit_file}" "${log_file}"
-        chroot_remove "${real_target_root}" "${criu_py_dir}" || return 1
-        chroot_create_empty_file "${real_target_root}" "${log_file}" || return 1
-
-        if [[ -n "${criu_tunables}" ]]; then
-            chroot_create_directory "${real_target_root}" "${criu_py_dir}" \
-                || return 1
-            chroot_create_file "${real_target_root}" "${criu_sitecustomize}" \
-                'import os
-
-if os.environ.get("GLIBC_TUNABLES"):
-    try:
-        from portage.package.ebuild._config import special_env_vars
-
-        special_env_vars.environ_whitelist |= {"GLIBC_TUNABLES"}
-        if os.environ.get("PYTHONPATH") == "/var/tmp/.fluffy-criu-py":
-            special_env_vars.environ_filter |= {"PYTHONPATH"}
-    except Exception:
-        pass' "0644" || return 1
-        fi
-
-        chroot_create_file "${real_target_root}" "${cmd_file}" "#!/bin/bash
-export TERM=\"dumb\"
-${tunables_export}
-exec < /dev/null >> /var/tmp/.fluffy-chroot.log 2>&1
-set +e
-(
-    source /etc/profile 2> /dev/null || true
-    set -e
-    ${*}
-)
-rc=\$?
-printf \"%s\n\" \"\${rc}\" > /var/tmp/.fluffy-chroot.exit
-exit \"\${rc}\"" "0755" || return 1
-
-        local -a criu_env=(
-            "HOME=/root"
-            "PATH=${_CHROOT_DEFAULT_PATH}"
-            "TERM=dumb"
-        )
-        if [[ -n "${criu_tunables}" ]]; then
-            criu_env+=("GLIBC_TUNABLES=${criu_tunables}")
-        fi
-        if (( ${#extra_env[@]} > 0 )); then
-            criu_env+=("${extra_env[@]}")
-        fi
-
-        local unshare_bin
-        unshare_bin="$(type -P unshare)" || unshare_bin="unshare"
-
-        env --ignore-environment "${criu_env[@]}" \
-            "${unshare_bin}" --fork --pid setsid \
-            unshare --ipc --mount --uts /bin/bash -c '
-            set -e
-            target_root="${1}"
-            criu_tunables="${2}"
-            mount --make-rprivate /
-            mount --rbind "${target_root}" "${target_root}"
-            cd "${target_root}"
-            pivot_root . .oldroot
-            mount --types proc proc /proc
-            mount --options ro --types sysfs sysfs /sys
-            mount --options newinstance,ptmxmode=0666,mode=0620 \
-                --types devpts devpts /dev/pts
-            umount --lazy /.oldroot
-            if [[ -n "${criu_tunables}" ]]; then
-                export GLIBC_TUNABLES="${criu_tunables}"
-            fi
-            exec /bin/bash /var/tmp/.fluffy-chroot-cmd.sh
-        ' _ "${real_target_root}" "${criu_tunables}" \
-            < /dev/null > /dev/null 2>&1 &
-        unshare_pid="${!}"
-
-        local attempt
-        for (( attempt=0; attempt<100; attempt++ )); do
-            ns_init_pid="$(awk '{print $1; exit}' \
-                "/proc/${unshare_pid}/task/${unshare_pid}/children" \
-                2> /dev/null || true)"
-            if [[ -n "${ns_init_pid}" ]] && \
-                is_chroot_process "/proc/${ns_init_pid}" \
-                    "${real_target_root}"; then
-                break
-            fi
-            if ! kill -0 "${unshare_pid}" 2> /dev/null; then
-                break
-            fi
-            sleep 0.05
-        done
-
-        if [[ -z "${ns_init_pid}" ]] && \
-            ! _is_safe_chroot_file "${real_target_root}" "${exit_file}"; then
-            wait "${unshare_pid}" 2> /dev/null || true
-            log_error "Failed to start CRIU namespace for ${real_target_root}"
-            return 1
-        fi
+        _criu_launch_chroot "${real_target_root}" "${criu_dir}" \
+            "${log_file}" "${exit_file}" "${cmd_file}" "${criu_py_rel}" \
+            "${criu_py_dir}" "${criu_tunables}" extra_env unshare_pid \
+            ns_init_pid "${*}" || return 1
     fi
 
     local tail_start_arg="--lines=+1"
@@ -2650,150 +2849,25 @@ exit \"\${rc}\"" "0755" || return 1
         tail_start_arg="--lines=0"
     fi
     local tail_pid=""
-    if _is_safe_chroot_file "${real_target_root}" "${log_file}"; then
-        tail --follow=descriptor "${tail_start_arg}" "${log_file}" \
-            2> /dev/null &
-        tail_pid="${!}"
-    elif [[ -e "${log_file}" || -L "${log_file}" ]]; then
-        log_warn "Skipping unsafe chroot file: ${log_file}"
-    fi
+    _tail_safe_chroot_file --follow "${tail_start_arg}" \
+        "${real_target_root}" "${log_file}" tail_pid
 
-    local start_secs="${SECONDS}"
-    local timed_out=0
-
-    while [[ -n "${ns_init_pid}" ]] && \
-        kill -0 "${ns_init_pid}" 2> /dev/null; do
-        if (( timeout_secs > 0 && \
-            (SECONDS - start_secs) >= timeout_secs )); then
-            timed_out=1
-            break
-        fi
-        sleep 1
-    done
-
-    if (( timed_out == 1 )) && [[ -n "${ns_init_pid}" ]] && \
-        kill -0 "${ns_init_pid}" 2> /dev/null; then
-        log_warn "Timeout (${CHROOT_TIMEOUT}) reached; checkpointing with CRIU"
-        if ! wait_for_criu_safe_point "${real_target_root}"; then
-            if [[ -n "${tail_pid}" ]]; then
-                kill "${tail_pid}" 2> /dev/null || true
-                wait "${tail_pid}" 2> /dev/null || true
-            fi
-            force_remove "${criu_dir}"
-            kill_chroot_processes "${real_target_root}" || true
-            if [[ -n "${unshare_pid}" ]]; then
-                wait "${unshare_pid}" 2> /dev/null || true
-            fi
-            log_error "Aborting CRIU dump for ${real_target_root}:" \
-                "safe point not reached"
-            return 1
-        fi
-
-        if kill -0 "${ns_init_pid}" 2> /dev/null; then
-            if [[ -n "${tail_pid}" ]]; then
-                kill "${tail_pid}" 2> /dev/null || true
-                wait "${tail_pid}" 2> /dev/null || true
-            fi
-
-            force_remove "${criu_dir}"
-            mkdir --parents "$(dirname -- "${criu_dir}")"
-            mkdir --mode=0700 "${criu_dir}"
-
-            if ! criu dump \
-                --file-locks \
-                --ghost-limit "1G" \
-                --images-dir "${criu_dir}" \
-                --link-remap \
-                --log-file="dump.log" \
-                --network-lock "skip" \
-                --tcp-close \
-                --tree "${ns_init_pid}" \
-                --verbosity="${criu_verbosity}" \
-                "${ext_dump_args[@]}"; then
-                if _is_safe_chroot_file "${criu_dir}" \
-                    "${criu_dir}/dump.log"; then
-                    tail --lines=50 "${criu_dir}/dump.log" >&2 || true
-                elif [[ -e "${criu_dir}/dump.log" || \
-                    -L "${criu_dir}/dump.log" ]]; then
-                    log_warn \
-                        "Skipping unsafe chroot file: ${criu_dir}/dump.log"
-                fi
-                force_remove "${criu_dir}"
-                kill_chroot_processes "${real_target_root}" || true
-                if [[ -n "${unshare_pid}" ]]; then
-                    wait "${unshare_pid}" 2> /dev/null || true
-                fi
-                log_error "CRIU dump failed for ${real_target_root}"
-                return 1
-            fi
-
-            local dump_log="${criu_dir}/dump.log"
-            validate_chroot_path "${criu_dir}" "${dump_log}" || return 1
-            rm --force "${dump_log}"
-            log_info "CRIU checkpoint saved to ${criu_dir}"
-            if [[ -n "${unshare_pid}" ]]; then
-                wait "${unshare_pid}" 2> /dev/null || true
-            fi
-            kill_chroot_processes "${real_target_root}" || true
-            return 124
-        fi
-        log_info "Chroot process finished while waiting for CRIU safe point"
+    local wait_rc=0
+    _criu_wait_or_dump "${real_target_root}" "${criu_dir}" \
+        "${ns_init_pid}" "${unshare_pid}" "${tail_pid}" "${timeout_secs}" \
+        "${criu_verbosity}" ext_dump_args || wait_rc="${?}"
+    if (( wait_rc != 0 )); then
+        return "${wait_rc}"
     fi
 
     if [[ -n "${unshare_pid}" ]]; then
         wait "${unshare_pid}" 2> /dev/null || true
     fi
     sleep 0.2
-    if [[ -n "${tail_pid}" ]]; then
-        kill "${tail_pid}" 2> /dev/null || true
-        wait "${tail_pid}" 2> /dev/null || true
-    fi
+    _stop_chroot_log_tail "${tail_pid}"
 
-    local exit_code=1
-    local exit_file_missing=0
-    if _is_safe_chroot_file "${real_target_root}" "${exit_file}"; then
-        if ! exit_code="$(_read_chroot_exit_code "${exit_file}")"; then
-            exit_code=1
-            log_warn \
-                "Invalid chroot exit code in ${exit_file}; defaulting to 1"
-        fi
-    elif [[ -e "${exit_file}" || -L "${exit_file}" ]]; then
-        log_warn "Skipping unsafe chroot file: ${exit_file}"
-    else
-        exit_file_missing=1
-    fi
-
-    if [[ "${exit_code}" != "0" ]]; then
-        log_warn "Chroot execution failed with exit code ${exit_code}"
-        if (( exit_file_missing == 1 )); then
-            log_warn "Exit code file (${exit_file}) not found"
-        fi
-        log_warn "Kernel dmesg (last 30 lines):"
-        dmesg --ctime 2> /dev/null | tail --lines=30 >&2 || true
-        if _is_safe_chroot_file "${criu_dir}" \
-            "${criu_dir}/restore.log"; then
-            log_warn "CRIU restore log output:"
-            tail --lines=100 "${criu_dir}/restore.log" >&2 || true
-        elif [[ -e "${criu_dir}/restore.log" || \
-            -L "${criu_dir}/restore.log" ]]; then
-            log_warn "Skipping unsafe chroot file: ${criu_dir}/restore.log"
-        fi
-        if _is_safe_chroot_file "${real_target_root}" "${log_file}"; then
-            log_warn "Chroot command log output:"
-            tail --lines=200 "${log_file}" >&2 || true
-        elif [[ -e "${log_file}" || -L "${log_file}" ]]; then
-            log_warn "Skipping unsafe chroot file: ${log_file}"
-        fi
-    else
-        rm --force "${cmd_file}" "${exit_file}" "${log_file}"
-        chroot_remove "${real_target_root}" "${criu_py_dir}" \
-            2> /dev/null || true
-        force_remove "${criu_dir}"
-    fi
-    rmdir "${real_target_root}/.oldroot" 2> /dev/null || true
-    kill_chroot_processes "${real_target_root}" || true
-
-    return "${exit_code}"
+    _criu_finalize_exit "${real_target_root}" "${criu_dir}" "${log_file}" \
+        "${exit_file}" "${cmd_file}" "${criu_py_dir}"
 }
 
 # === Stage Build Lifecycle ===
@@ -3047,6 +3121,47 @@ prepare_stage_environment() {
     fi
 }
 
+_upload_binpkgs_with_publish() {
+    local stage_dir="${1}"
+    local profile="${2}"
+    local publish_label="${3}"
+    shift 3
+
+    local publish_rc=0
+    local upload_rc=0
+    (
+        trap '_cleanup_background_worker' EXIT
+        trap 'exit 143' INT TERM
+        upload_mounted_binary_packages "${stage_dir}" "${profile}"
+    ) &
+    _binpkg_upload_pid="${!}"
+
+    "${@}" || publish_rc="${?}"
+
+    if (( publish_rc != 0 )); then
+        log_error \
+            "${publish_label} failed; cancelling binary package upload"
+        cancel_binary_packages_upload
+    else
+        local upload_pid="${_binpkg_upload_pid}"
+        _binpkg_upload_pid=""
+        wait "${upload_pid}" || upload_rc="${?}"
+        if (( upload_rc != 0 )); then
+            log_error "Background binary package upload failed"
+        fi
+    fi
+
+    if (( publish_rc != 0 || upload_rc != 0 )); then
+        unmount_binary_packages || true
+        if (( publish_rc != 0 )); then
+            return "${publish_rc}"
+        fi
+        return "${upload_rc}"
+    fi
+
+    unmount_binary_packages
+}
+
 handle_build_timeout() {
     local stage_dir="${1}"
     local profile="${2}"
@@ -3059,41 +3174,12 @@ handle_build_timeout() {
     unmount_repos
 
     if [[ -n "${resume_id}" ]] && (( no_resume_save == 0 )); then
-        local publish_rc=0
-        local upload_rc=0
-        (
-            trap '_cleanup_background_worker' EXIT
-            trap 'exit 143' INT TERM
-            upload_mounted_binary_packages "${stage_dir}" "${profile}"
-        ) &
-        _binpkg_upload_pid="${!}"
-
-        publish_resume_stage "${stage_dir}" "${profile}" "${resume_id}" \
-            "stage3" || publish_rc="${?}"
-
-        if (( publish_rc != 0 )); then
-            log_error \
-                "Resume stage publish failed; cancelling binary package upload"
-            cancel_binary_packages_upload
-        else
-            local upload_pid="${_binpkg_upload_pid}"
-            _binpkg_upload_pid=""
-            wait "${upload_pid}" || upload_rc="${?}"
-            if (( upload_rc != 0 )); then
-                log_error "Background binary package upload failed"
-            fi
-        fi
-
-        if (( publish_rc != 0 || upload_rc != 0 )); then
-            unmount_binary_packages || true
-            if (( publish_rc != 0 )); then
-                exit "${publish_rc}"
-            fi
-            exit "${upload_rc}"
-        fi
-
-        unmount_binary_packages
-        exit 0
+        local handoff_rc=0
+        _upload_binpkgs_with_publish "${stage_dir}" "${profile}" \
+            "Resume stage publish" \
+            publish_resume_stage "${stage_dir}" "${profile}" "${resume_id}" \
+            "stage3" || handoff_rc="${?}"
+        exit "${handoff_rc}"
     fi
 
     if (( no_resume_save == 1 )); then
@@ -3179,45 +3265,21 @@ finish_stage_build() {
     remove_portage_configuration "${stage_dir}"
     unmount_signing_keys
 
-    local publish_rc=0
-    local upload_rc=0
     if [[ -n "${publish_stage}" ]]; then
-        (
-            trap '_cleanup_background_worker' EXIT
-            trap 'exit 143' INT TERM
-            upload_mounted_binary_packages "${stage_dir}" "${profile}"
-        ) &
-        _binpkg_upload_pid="${!}"
-
-        publish_stage_archive "${stage_dir}" "${profile}" "${publish_stage}" \
-            || publish_rc="${?}"
-
-        if (( publish_rc != 0 )); then
-            log_error \
-                "Stage archive publish failed; cancelling binary package upload"
-            cancel_binary_packages_upload
-        else
-            local upload_pid="${_binpkg_upload_pid}"
-            _binpkg_upload_pid=""
-            wait "${upload_pid}" || upload_rc="${?}"
-            if (( upload_rc != 0 )); then
-                log_error "Background binary package upload failed"
-            fi
-        fi
+        _upload_binpkgs_with_publish "${stage_dir}" "${profile}" \
+            "Stage archive publish" \
+            publish_stage_archive "${stage_dir}" "${profile}" \
+            "${publish_stage}" || return "${?}"
     else
+        local upload_rc=0
         upload_mounted_binary_packages "${stage_dir}" "${profile}" \
             || upload_rc="${?}"
-    fi
-
-    if (( publish_rc != 0 || upload_rc != 0 )); then
-        unmount_binary_packages || true
-        if (( publish_rc != 0 )); then
-            return "${publish_rc}"
+        if (( upload_rc != 0 )); then
+            unmount_binary_packages || true
+            return "${upload_rc}"
         fi
-        return "${upload_rc}"
+        unmount_binary_packages
     fi
-
-    unmount_binary_packages
 
     local clear_pid=""
     if [[ -n "${resume_id}" ]]; then
