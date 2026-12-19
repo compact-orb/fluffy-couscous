@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-oci-${{ inputs.profile }}
+  cancel-in-progress: false
+
 env:
   SUDO_PRESERVE_ENV: "\
     SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,STORAGETO_KEY,\
