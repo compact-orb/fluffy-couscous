@@ -1107,56 +1107,6 @@ resolve_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "777" \
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(calls), 1)
 
-    def test_list_resumable_profiles_uses_one_lsf_call(self) -> None:
-        lsf_entries = "\n".join(
-            [
-                "stage3-amd64-ps4-gnome-resume-888.img.tar.zst.gpg",
-                "stage3-arm64-armv8.2-a-gnome-resume-888.img.tar.zst.gpg",
-            ]
-        ) + "\n"
-        self._install_mock_rclone(lsf_output=lsf_entries)
-        script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
-list_resumable_profiles "888" "stage3" \
-    "automatic-journey:amd64/goldmont-plus/gnome" \
-    "automatic-journey:amd64/ps4/gnome" \
-    "automatic-journey:amd64/x86-64-v3/gnome" \
-    "automatic-journey:arm64/armv8.2-a/gnome"
-"""
-        res = self._run_bash(script)
-        self.assertEqual(res.returncode, 0, msg=res.stderr)
-        self.assertEqual(
-            res.stdout.splitlines(),
-            [
-                "automatic-journey:amd64/ps4/gnome",
-                "automatic-journey:arm64/armv8.2-a/gnome",
-            ],
-        )
-        calls = self.call_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(calls), 1)
-        self.assertIn(" lsf ", calls[0])
-
-    def test_has_resume_stage_remains_backward_compatible(self) -> None:
-        expected = "stage3-amd64-x86-64-v3-gnome-resume-999.img.tar.zst.gpg\n"
-        self._install_mock_rclone(lsf_output=expected)
-        script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
-has_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "999" "stage3"
-"""
-        res = self._run_bash(script)
-        self.assertEqual(res.returncode, 0, msg=res.stderr)
-        calls = self.call_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(calls), 1)
-        self.assertIn(" lsf ", calls[0])
-
     def test_fetch_seed_stage_omits_force_sequential(self) -> None:
         self._write_mock_executable(
             "curl", "printf '20260101/stage3-amd64-systemd.tar.xz 123\\n'"

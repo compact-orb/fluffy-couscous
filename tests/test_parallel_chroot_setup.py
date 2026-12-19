@@ -341,7 +341,7 @@ fi
             )
             self.assertFalse(worker_gpg.exists())
 
-    def test_bootstrap_seed_mode_and_mount_binary_packages_wrapper(
+    def test_bootstrap_seed_mode_and_binary_packages_mount(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -414,7 +414,8 @@ prepare_chroot_environment \\
     --seed-name "stage3-amd64-systemd" \\
     "{seed_dir}" "automatic-journey:amd64/x86-64-v3/gnome"
 
-mount_binary_packages "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome"
+start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+finish_binary_packages_mount "{stage_dir}"
 """
             res = _run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
@@ -453,11 +454,6 @@ BINPKGS_HOST_DIR="{host_binpkgs}"
 source "{common_sh}"
 source "{build_sh}"
 _PROC_MOUNTS_FILE="{proc_mounts}"
-
-has_resume_stage() {{
-    printf "unexpected_has_resume_stage\\n" >> "{events_log}"
-    return 99
-}}
 
 rclone() {{
     if [[ "${{1:-}}" == "rc" ]]; then

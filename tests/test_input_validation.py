@@ -234,10 +234,12 @@ class TestInputValidation(unittest.TestCase):
             msg=f"Unexpected rclone calls: {self.rclone_log.read_text() if self.rclone_log.exists() else ''}",
         )
 
-    def test_mount_binary_packages_rejects_traversed_profile(self) -> None:
+    def test_start_binary_packages_mount_rejects_traversed_profile(
+        self,
+    ) -> None:
         res = self._run_bash(
             self._source_libs()
-            + f'mount_binary_packages "{self.target_root}" '
+            + 'start_binary_packages_mount '
             + '"automatic-journey:../escape-marker"\n'
         )
         self.assertNotEqual(res.returncode, 0)
@@ -246,15 +248,12 @@ class TestInputValidation(unittest.TestCase):
 
     def test_resume_helpers_reject_invalid_resume_id_and_profile(self) -> None:
         calls = [
-            'has_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "../escape" "stage3"',
-            'has_resume_stage "automatic-journey:../escape" "12345" "stage3"',
             f'publish_resume_stage "{self.target_root}" "automatic-journey:amd64/x86-64-v3/gnome" "/../../escape" "stage3"',
             f'publish_resume_stage "{self.target_root}" "automatic-journey:../escape" "12345" "stage3"',
             'clear_resume_stage "automatic-journey:../escape" "12345" "stage3"',
             'clear_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "bad/id" "stage3"',
             'resolve_resume_stage "automatic-journey:amd64/x86-64-v3/gnome" "../escape" "stage3"',
             'list_resume_objects "../escape"',
-            'list_resumable_profiles "../escape" "stage3" "automatic-journey:amd64/x86-64-v3/gnome"',
         ]
         for call in calls:
             with self.subTest(call=call):

@@ -424,7 +424,6 @@ install_secureboot_keys() {{ :; }}
 unmount_signing_keys() {{ :; }}
 start_binary_packages_mount() {{ :; }}
 finish_binary_packages_mount() {{ :; }}
-mount_binary_packages() {{ :; }}
 unmount_binary_packages() {{ :; }}
 upload_mounted_binary_packages() {{ :; }}
 publish_stage_archive() {{ :; }}
