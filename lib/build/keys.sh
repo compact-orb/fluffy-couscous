@@ -60,7 +60,13 @@ install_portage_gpg_key() {
     local tmp_gnupg=""
     _create_empty_isolated_gnupghome "fluffy-portage-sign" tmp_gnupg
 
-    if ! gpg --batch --export-secret-keys --no-options \
+    if [[ -n "${SIGNING_KEY:-}" ]]; then
+        if ! gpg --batch --homedir "${tmp_gnupg}" --import --no-options \
+            --quiet <<< "${SIGNING_KEY}"; then
+            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            return 1
+        fi
+    elif ! gpg --batch --export-secret-keys --no-options \
         "${_signing_key_fingerprint}" | \
         gpg --batch --homedir "${tmp_gnupg}" --import --no-options; then
         cleanup_isolated_gnupghome "${tmp_gnupg}"
