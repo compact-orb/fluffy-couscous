@@ -575,7 +575,8 @@ fetch_seed_stage() {
     local download_dir
     download_dir="$(mktemp --directory)"
 
-    local seed_tarball="${download_dir}/$(basename -- "${seed_path}")"
+    local seed_tarball
+    seed_tarball="${download_dir}/$(basename -- "${seed_path}")"
 
     log_info "Downloading to ${seed_tarball} and ${seed_tarball}.asc"
     aria2c --check-certificate=true --dir="${download_dir}" \
@@ -1648,7 +1649,9 @@ get_remaining_timeout() {
         fi
         return 0
     fi
-    local remaining="$(( TIMEOUT_DEADLINE - $(date +%s) ))"
+    local now remaining
+    now="$(date +%s)"
+    remaining="$(( TIMEOUT_DEADLINE - now ))"
     # Clamp to 1s; 0s disables the timeout check in chroot_run_criu.
     if (( remaining < 1 )); then
         remaining=1
@@ -1662,7 +1665,9 @@ has_enough_timeout() {
     if (( TIMEOUT_DEADLINE == 0 )); then
         return 0
     fi
-    local remaining="$(( TIMEOUT_DEADLINE - $(date +%s) ))"
+    local now remaining
+    now="$(date +%s)"
+    remaining="$(( TIMEOUT_DEADLINE - now ))"
     (( remaining > min_secs ))
 }
 
