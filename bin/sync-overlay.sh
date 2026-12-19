@@ -141,9 +141,10 @@ parse_sensitive_prefixes() {
     ' "${unmask_path}" | sort --unique
 }
 
-mapfile -t SENSITIVE_PREFIXES < <(
+SENSITIVE_PREFIXES_RAW="$(
     parse_sensitive_prefixes "${UNMASK_FILE}" "${OVERLAY}"
-)
+)"
+mapfile -t SENSITIVE_PREFIXES <<< "${SENSITIVE_PREFIXES_RAW}"
 
 is_sensitive_path() {
     local changed_path="${1}"
@@ -363,12 +364,15 @@ elif [[ "${FORK_SHA}" == "${UPSTREAM_SHA}" ]]; then
     exit 0
 fi
 
+CHANGED_PATHS_RAW="$(
+    git diff --name-only --no-renames "${FORK_SHA}" "${UPSTREAM_SHA}"
+)"
 MATCHED_PATHS=()
 while IFS= read -r changed_path; do
     if [[ -n "${changed_path}" ]] && is_sensitive_path "${changed_path}"; then
         MATCHED_PATHS+=("${changed_path}")
     fi
-done < <(git diff --name-only --no-renames "${FORK_SHA}" "${UPSTREAM_SHA}")
+done <<< "${CHANGED_PATHS_RAW}"
 
 if (( ${#MATCHED_PATHS[@]} == 0 )); then
     printf 'No allowlisted, eclass/, metadata/, or profiles/ changes '
