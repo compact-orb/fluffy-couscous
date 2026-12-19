@@ -560,8 +560,10 @@ fetch_seed_stage() {
     autobuild_url+="/autobuilds/latest-${name}.txt"
 
     local manifest
-    manifest="$(curl --fail --proto "=https" --proto-redir "=https" \
-        --show-error --silent --tlsv1.2 "${autobuild_url}")" || {
+    manifest="$(curl --connect-timeout "15" --fail --max-time "60" \
+        --proto "=https" --proto-redir "=https" --retry "4" \
+        --retry-all-errors --retry-delay "2" --show-error --silent \
+        --tlsv1.2 "${autobuild_url}")" || {
         log_error "Failed to fetch seed manifest from ${autobuild_url}"
         return 1
     }
@@ -591,12 +593,14 @@ fetch_seed_stage() {
     local download_dir
     download_dir="$(mktemp --directory)"
 
-    local seed_tarball="${download_dir}/$(basename -- "${seed_path}")"
+    local seed_tarball
+    seed_tarball="${download_dir}/$(basename -- "${seed_path}")"
 
     log_info "Downloading to ${seed_tarball} and ${seed_tarball}.asc"
-    aria2c --check-certificate=true --dir="${download_dir}" \
-        --file-allocation="none" --max-concurrent-downloads="4" \
-        --max-connection-per-server="4" --max-tries="3" --quiet \
+    aria2c --check-certificate=true --connect-timeout="15" \
+        --dir="${download_dir}" --file-allocation="none" \
+        --max-concurrent-downloads="4" --max-connection-per-server="4" \
+        --max-tries="5" --quiet --retry-wait="5" --timeout="60" \
         "${latest_autobuild_path}" "${latest_autobuild_path}.asc"
 
     verify_file "${seed_tarball}.asc" "${seed_tarball}" \
@@ -1857,7 +1861,9 @@ get_remaining_timeout() {
         fi
         return 0
     fi
-    local remaining="$(( TIMEOUT_DEADLINE - $(date +%s) ))"
+    local now remaining
+    now="$(date +%s)"
+    remaining="$(( TIMEOUT_DEADLINE - now ))"
     # Clamp to 1s; 0s disables the timeout check in chroot_run_criu.
     if (( remaining < 1 )); then
         remaining=1
@@ -1871,7 +1877,9 @@ has_enough_timeout() {
     if (( TIMEOUT_DEADLINE == 0 )); then
         return 0
     fi
-    local remaining="$(( TIMEOUT_DEADLINE - $(date +%s) ))"
+    local now remaining
+    now="$(date +%s)"
+    remaining="$(( TIMEOUT_DEADLINE - now ))"
     (( remaining > min_secs ))
 }
 

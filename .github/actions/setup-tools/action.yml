@@ -223,7 +223,8 @@ runs:
             "rclone archive ${TOOL_RCLONE_VERSION} (${mapped_arch})"
           rclone_url="https://downloads.rclone.org/${TOOL_RCLONE_VERSION}"
           rclone_pkg="rclone-${TOOL_RCLONE_VERSION}-linux-${mapped_arch}.zip"
-          aria2c --dir="${dl_dir}" "${rclone_url}/${rclone_pkg}"
+          aria2c --connect-timeout="15" --dir="${dl_dir}" --max-tries="5" \
+            --retry-wait="5" --timeout="60" "${rclone_url}/${rclone_pkg}"
           verify_sha256 "${rclone_archive_sha256}" \
             "${dl_dir}/${rclone_pkg}" "rclone archive"
           unzip -o -j "${dl_dir}/${rclone_pkg}" \
@@ -243,7 +244,8 @@ runs:
               "storageto archive ${TOOL_STORAGETO_VERSION} (${mapped_arch})"
             sg_url="https://github.com/storageto/cli/releases/download"
             sg_pkg="storageto-linux-${mapped_arch}.tar.gz"
-            aria2c --dir="${dl_dir}" \
+            aria2c --connect-timeout="15" --dir="${dl_dir}" --max-tries="5" \
+              --retry-wait="5" --timeout="60" \
               "${sg_url}/${TOOL_STORAGETO_VERSION}/${sg_pkg}"
             verify_sha256 "${storageto_archive_sha256}" \
               "${dl_dir}/${sg_pkg}" "storageto archive"

@@ -282,9 +282,13 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
         self.assertEqual(cold.returncode, 0, msg=cold.stderr)
         self.assertEqual((self.install_dir / "rclone").read_bytes(), rclone_bin)
         self.assertEqual((self.install_dir / "storageto").read_bytes(), sg_bin)
-        self.assertEqual(
-            len(self.aria2c_log.read_text(encoding="utf-8").splitlines()), 2
-        )
+        aria2c_calls = self.aria2c_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(aria2c_calls), 2)
+        for call in aria2c_calls:
+            self.assertIn("--connect-timeout=15", call)
+            self.assertIn("--max-tries=5", call)
+            self.assertIn("--retry-wait=5", call)
+            self.assertIn("--timeout=60", call)
 
         # Warm cache: verifies cached binaries and reinstalls without aria2c.
         (self.install_dir / "rclone").unlink()

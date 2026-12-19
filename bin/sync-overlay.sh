@@ -157,10 +157,35 @@ is_sensitive_path() {
     return 1
 }
 
+retry_git() {
+    local attempt=1
+    local max_attempts="${SYNC_GIT_MAX_ATTEMPTS:-3}"
+    local delay="${SYNC_RETRY_DELAY:-2}"
+    local rc=0
+
+    while (( attempt <= max_attempts )); do
+        rc=0
+        git "${@}" && return 0 || rc="${?}"
+        if (( attempt < max_attempts )); then
+            printf 'Warning: git %s failed (attempt %d/%d, exit %d); ' \
+                "${1}" "${attempt}" "${max_attempts}" "${rc}" >&2
+            printf 'retrying in %ds...\n' "${delay}" >&2
+            if (( delay > 0 )); then
+                sleep "${delay}"
+            fi
+            delay=$(( delay * 2 ))
+        fi
+        attempt=$(( attempt + 1 ))
+    done
+
+    return "${rc}"
+}
+
 resolve_remote_sha() {
     local remote_url="${1}"
     local line
-    line="$(git ls-remote --heads "${remote_url}" "refs/heads/${BRANCH}")"
+    line="$(retry_git ls-remote --heads "${remote_url}" \
+        "refs/heads/${BRANCH}")"
     printf '%s\n' "${line%%[[:space:]]*}"
 }
 
@@ -276,7 +301,7 @@ fetch_full_remote() {
     if [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
         fetch_args+=(--unshallow)
     fi
-    git fetch "${fetch_args[@]}" "${remote}" "${BRANCH}"
+    retry_git fetch "${fetch_args[@]}" "${remote}" "${BRANCH}"
 }
 
 cd "${TMP_DIR}"
@@ -289,7 +314,8 @@ printf 'Fetching %s (%s) and %s (%s)...\n' \
     "${FORK_REPO}" "${BRANCH}" "${UPSTREAM_REPO}" "${BRANCH}"
 
 if (( SIGN_COMMITS == 1 )); then
-    git fetch --depth=1 --filter=tree:0 --no-tags --quiet fork "${BRANCH}"
+    retry_git fetch --depth=1 --filter=tree:0 --no-tags --quiet \
+        fork "${BRANCH}"
     FORK_SHA="$(git rev-parse "refs/remotes/fork/${BRANCH}")"
     setup_signing_keyring
     if is_signed_by_key "${FORK_SHA}"; then
@@ -299,7 +325,7 @@ if (( SIGN_COMMITS == 1 )); then
             exit 0
         elif commit_has_parent "${FORK_SHA}" "${UPSTREAM_SHA}"; then
             PROBED_UPSTREAM_SHA="${UPSTREAM_SHA}"
-            git fetch --depth=1 --filter=tree:0 --no-tags --quiet \
+            retry_git fetch --depth=1 --filter=tree:0 --no-tags --quiet \
                 upstream "${BRANCH}"
             UPSTREAM_SHA="$(git rev-parse "refs/remotes/upstream/${BRANCH}")"
             FORK_TREE="$(commit_tree_sha "${FORK_SHA}")"

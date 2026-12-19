@@ -110,12 +110,22 @@ s3_rclone version
             [
                 "--checkers",
                 "16",
+                "--contimeout",
+                "30s",
+                "--low-level-retries",
+                "10",
                 "--multi-thread-streams",
                 "16",
+                "--retries",
+                "5",
+                "--retries-sleep",
+                "5s",
                 "--s3-chunk-size",
                 "32M",
                 "--s3-upload-concurrency",
                 "8",
+                "--timeout",
+                "5m",
                 "--transfers",
                 "16",
                 "--verbose",
@@ -165,6 +175,57 @@ fi
         self.assertEqual(
             env_file.read_text(encoding="utf-8").strip(), CANARY_RO_SECRET
         )
+
+    def test_retry_command_succeeds_after_transient_failures(self) -> None:
+        counter_file = self.tmp / "attempts.txt"
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+flaky() {{
+    local count=0
+    if [[ -f "{counter_file}" ]]; then
+        count="$(cat "{counter_file}")"
+    fi
+    count=$(( count + 1 ))
+    printf '%d\\n' "${{count}}" > "{counter_file}"
+    if (( count < 3 )); then
+        return 7
+    fi
+    printf 'ok\\n'
+}}
+retry_command 3 0 flaky
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env(),
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertEqual(res.stdout.strip(), "ok")
+        self.assertEqual(counter_file.read_text(encoding="utf-8").strip(), "3")
+        self.assertIn("attempt 1/3", res.stderr)
+        self.assertIn("attempt 2/3", res.stderr)
+
+    def test_retry_command_returns_last_exit_code_on_exhaustion(self) -> None:
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+always_fail() {{ return 42; }}
+retry_command 2 0 always_fail
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            env=self._base_env(),
+            text=True,
+        )
+        self.assertEqual(res.returncode, 42)
+        self.assertIn("attempt 1/2", res.stderr)
 
 
 class TestS3FailClosedChecks(unittest.TestCase):

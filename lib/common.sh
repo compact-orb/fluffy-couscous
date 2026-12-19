@@ -42,7 +42,8 @@ required_commands+=(
 )
 
 readonly _COMMON_SH_INCLUDED=1
-readonly WORK_DIR="$(realpath "$(dirname "${BASH_SOURCE[0]}")/..")"
+WORK_DIR="$(realpath "$(dirname "${BASH_SOURCE[0]}")/..")"
+readonly WORK_DIR
 env_file="${WORK_DIR}/.env"
 if [[ -f "${env_file}" ]]; then
     # Preserve environment variables already set before sourcing .env so
@@ -2186,7 +2187,43 @@ cleanup_ephemeral_gnupghome() {
     _active_isolated_gnupghomes=()
 }
 
-# === S3 & Stage Archives ===
+# === Retry & S3 Stage Archives ===
+
+retry_command() {
+    if (( $# < 3 )); then
+        log_error "retry_command requires: <max_attempts> <base_delay> <cmd...>"
+        return 1
+    fi
+
+    local max_attempts="${1}"
+    local delay="${2}"
+    shift 2
+
+    validate_non_negative_integer "${max_attempts}" "max_attempts" || return 1
+    validate_non_negative_integer "${delay}" "base_delay" || return 1
+    if (( max_attempts < 1 )); then
+        log_error "retry_command max_attempts must be >= 1"
+        return 1
+    fi
+
+    local attempt=1
+    local rc=0
+    while (( attempt <= max_attempts )); do
+        rc=0
+        "${@}" && return 0 || rc="${?}"
+        if (( attempt < max_attempts )); then
+            log_warn "Command failed (attempt ${attempt}/${max_attempts}," \
+                "exit ${rc}); retrying in ${delay}s: ${1}"
+            if (( delay > 0 )); then
+                sleep "${delay}"
+            fi
+            delay=$(( delay * 2 ))
+        fi
+        attempt=$(( attempt + 1 ))
+    done
+
+    return "${rc}"
+}
 
 s3_rclone() {
     local secret_key="${S3_SECRET_ACCESS_KEY:-${S3_RO_SECRET_ACCESS_KEY}}"
@@ -2199,9 +2236,14 @@ s3_rclone() {
         RCLONE_S3_SECRET_ACCESS_KEY="${secret_key}" \
         rclone \
         --checkers "16" \
+        --contimeout "30s" \
+        --low-level-retries "10" \
         --multi-thread-streams "16" \
+        --retries "5" \
+        --retries-sleep "5s" \
         --s3-chunk-size "32M" \
         --s3-upload-concurrency "8" \
+        --timeout "5m" \
         --transfers "16" \
         --verbose \
         "${@}"
@@ -2965,8 +3007,9 @@ run_verified_ansible() {
         "fluffy-ansible-pull.XXXXXX")"
     _active_ansible_tmp_dirs+=("${chroot_mount_dir}" "${chroot_pull_dir}")
 
-    local chroot_mount_rel="/var/tmp/$(basename "${chroot_mount_dir}")"
-    local chroot_pull_rel="/var/tmp/$(basename "${chroot_pull_dir}")"
+    local chroot_mount_rel chroot_pull_rel
+    chroot_mount_rel="/var/tmp/$(basename "${chroot_mount_dir}")"
+    chroot_pull_rel="/var/tmp/$(basename "${chroot_pull_dir}")"
 
     local exit_code=0
     local unmount_rc=0
@@ -3144,6 +3187,10 @@ generate_target_fstab() {
     local root_uuid="${2}"
     local boot_uuid="${3}"
     local swap_size_gib="${4:-0}"
+    if [[ -z "${root_uuid}" ]]; then
+        log_error "Root filesystem UUID must not be empty"
+        return 1
+    fi
     validate_non_negative_integer "${swap_size_gib}" "swap size" || return 1
     log_info "Generating fstab for ${target_root}"
 
