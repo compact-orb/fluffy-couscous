@@ -68,7 +68,7 @@ add_dracutmodules+=" dmsquash-live "'
 # enable writable overlayfs, and security LSM order.
 chroot_create_directory "${STAGE_DIR}" "${STAGE_DIR}/etc/kernel"
 cmdline="root=live:CDLABEL=${ISO_VOLID} rd.live.overlay.overlayfs=1"
-cmdline="${cmdline} lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality"
+cmdline+=" lsm=lockdown,landlock,yama,apparmor,bpf lockdown=confidentiality"
 chroot_create_file "${STAGE_DIR}" "${STAGE_DIR}/etc/kernel/cmdline" "${cmdline}"
 
 # === Build Install ===

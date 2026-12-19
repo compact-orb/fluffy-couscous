@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for host-verified Ansible checkout and sanitized chroot execution."""
+"""Unit tests for host-verified Ansible checkout and sanitized chroot runs."""
 
 from __future__ import annotations
 
@@ -150,7 +150,8 @@ required_commands=()
 source "{REPO_ROOT}/lib/common.sh"
 chroot_run() {{ touch "{chroot_marker}"; }}
 managed_mount() {{ touch "{chroot_marker}"; }}
-run_verified_ansible "{self.target_root}" "file://{repo_dir}" "{self.trusted_pub}"
+run_verified_ansible "{self.target_root}" "file://{repo_dir}" \
+    "{self.trusted_pub}"
 """
         res = self._run_bash(script)
         self.assertNotEqual(res.returncode, 0)
@@ -241,7 +242,8 @@ managed_unmount_all() {{
     printf '%s\\n' "$*" > "{unmount_log}"
 }}
 unset CHROOT_TIMEOUT
-run_verified_ansible "{self.target_root}" "file://{repo_dir}" "{self.trusted_pub}"
+run_verified_ansible "{self.target_root}" "file://{repo_dir}" \
+    "{self.trusted_pub}"
 """
         res = self._run_bash(script)
         self.assertEqual(res.returncode, 0, msg=res.stderr)
@@ -330,11 +332,15 @@ managed_unmount_all() {{
     printf '%s\\n' "$*" > "{unmount_log}"
 }}
 unset CHROOT_TIMEOUT
-run_verified_ansible "{self.target_root}" "file://{repo_dir}" "{self.trusted_pub}"
+run_verified_ansible "{self.target_root}" "file://{repo_dir}" \
+    "{self.trusted_pub}"
 """
         res = self._run_bash(script)
         self.assertEqual(res.returncode, 42)
-        self.assertIn("_active_ansible_mounts", unmount_log.read_text(encoding="utf-8"))
+        self.assertIn(
+            "_active_ansible_mounts",
+            unmount_log.read_text(encoding="utf-8"),
+        )
         self.assertEqual(list(self.tmp.glob("fluffy-ansible-repo.*")), [])
         self.assertEqual(
             list((self.target_root / "var" / "tmp").glob("fluffy-ansible-*")),
