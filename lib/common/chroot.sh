@@ -228,7 +228,7 @@ chroot_run() {
     ' _ "${real_target_root}" "${*}" || exit_code="${?}"
 
     rmdir "${real_target_root}/.oldroot" 2> /dev/null || true
-    kill_chroot_processes "${real_target_root}"
+    kill_chroot_processes "${real_target_root}" || true
 
     return "${exit_code}"
 }

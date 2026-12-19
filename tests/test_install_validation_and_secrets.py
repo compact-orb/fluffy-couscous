@@ -11,9 +11,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import (
+        COMMON_SH,
+        REPO_ROOT,
+        run_bash,
+        write_mock_executable,
+    )
+except ModuleNotFoundError:
+    from helpers import (
+        COMMON_SH,
+        REPO_ROOT,
+        run_bash,
+        write_mock_executable,
+    )
+
 INSTALL_SCRIPT = REPO_ROOT / "bin" / "install.sh"
-COMMON_SH = REPO_ROOT / "lib" / "common.sh"
 
 REQUIRED_MOCK_TOOLS = (
     "base32",
@@ -83,13 +96,7 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write_mock(self, name: str, body: str) -> Path:
-        path = self.mock_bin / name
-        path.write_text(
-            f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n",
-            encoding="utf-8",
-        )
-        path.chmod(0o755)
-        return path
+        return write_mock_executable(self.mock_bin, name, body)
 
     def _install_base_mocks(
         self,
@@ -128,20 +135,13 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         args: list[str] | None = None,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env["TMPDIR"] = str(self.secrets_dir)
-        env["PATH"] = f"{self.mock_bin}:{env.get('PATH', '')}"
-        if extra_env:
-            env.update(extra_env)
-        cmd = ["bash", "-c", script, "test-runner"]
-        if args:
-            cmd.extend(args)
-        return subprocess.run(
-            cmd,
-            capture_output=True,
-            check=False,
-            env=env,
-            text=True,
+        return run_bash(
+            script,
+            strict=False,
+            args=args,
+            mock_bin=self.mock_bin,
+            tmpdir=self.secrets_dir,
+            extra_env=extra_env,
         )
 
     def _run_install(

@@ -20,15 +20,18 @@ Catalyst:
 - **Live Installer ISO (`bin/build-install.sh`)**: Builds a bootable UEFI Secure
   Boot live installer ISO containing the installer scripts and binary
   repository configs.
-- **Google Cloud Image (`bin/build-gce.sh`)**: Builds a Google Compute Engine
-  (GCE) custom raw disk image (`disk.raw`) packaged for import, with UEFI direct
-  `systemd-boot`.
-- **Oracle Cloud Image (`bin/build-oci.sh`)**: Builds an Oracle Cloud
-  Infrastructure (OCI) custom QCOW2 disk image (`.qcow2`) with UEFI direct
-  `systemd-boot`.
+- **Google Cloud Image (`bin/build-gce.sh`)**: Thin entrypoint over shared cloud
+  image provisioning in `lib/build.sh` that builds a Google Compute Engine (GCE)
+  custom raw disk image (`disk.raw`) packaged as `.tar.gz` with UEFI direct
+  `systemd-boot` and Secure Boot certificate installation.
+- **Oracle Cloud Image (`bin/build-oci.sh`)**: Thin entrypoint over shared cloud
+  image provisioning in `lib/build.sh` that builds an Oracle Cloud
+  Infrastructure (OCI) custom QCOW2 disk image (`.qcow2`) with arch-specific
+  serial console settings and UEFI direct `systemd-boot`.
 - **PlayStation 4 Image (`bin/build-ps4.sh`)**: Builds a compressed Btrfs raw
   disk image (`linux.img.tar.zst`) for PlayStation 4 / PS4 Pro with
-  `thebe-initramfs`.
+  `thebe-initramfs`, reusing shared namespace, base package, and machine-ID
+  scrubbing helpers from `lib/build.sh`.
 - **System Installer (`bin/install.sh`)**: Installs Gentoo onto target storage
   using binary packages, with automatic GPT partitioning (DPS), LUKS2
   encryption, TPM2 unlock, and Btrfs subvolumes.

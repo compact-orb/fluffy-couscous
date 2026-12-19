@@ -468,7 +468,7 @@ _criu_dump_checkpoint() {
                 "Skipping unsafe chroot file: ${criu_dir}/dump.log"
         fi
         force_remove "${criu_dir}"
-        kill_chroot_processes "${real_target_root}"
+        kill_chroot_processes "${real_target_root}" || true
         if [[ -n "${unshare_pid}" ]]; then
             wait "${unshare_pid}" 2> /dev/null || true
         fi
@@ -483,7 +483,7 @@ _criu_dump_checkpoint() {
     if [[ -n "${unshare_pid}" ]]; then
         wait "${unshare_pid}" 2> /dev/null || true
     fi
-    kill_chroot_processes "${real_target_root}"
+    kill_chroot_processes "${real_target_root}" || true
     return 124
 }
 
@@ -537,7 +537,7 @@ _criu_report_failure_and_cleanup() {
         force_remove "${criu_dir}"
     fi
     rmdir "${real_target_root}/.oldroot" 2> /dev/null || true
-    kill_chroot_processes "${real_target_root}"
+    kill_chroot_processes "${real_target_root}" || true
 
     return "${exit_code}"
 }

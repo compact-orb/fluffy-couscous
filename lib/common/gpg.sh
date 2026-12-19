@@ -125,10 +125,15 @@ _check_validsig_fingerprint() {
 }
 
 cleanup_ephemeral_gnupghome() {
+    local rc=0
     if [[ -n "${_ephemeral_gnupghome:-}" ]]; then
         gpgconf --homedir "${_ephemeral_gnupghome}" --kill all \
             2> /dev/null || true
-        force_remove "${_ephemeral_gnupghome}"
+        if ! force_remove "${_ephemeral_gnupghome}"; then
+            log_warn "Failed to remove ephemeral GnuPG directory" \
+                "${_ephemeral_gnupghome}"
+            rc=1
+        fi
         _ephemeral_gnupghome=""
     fi
 
@@ -136,10 +141,14 @@ cleanup_ephemeral_gnupghome() {
     for d in "${_active_isolated_gnupghomes[@]}"; do
         if [[ -n "${d}" ]]; then
             gpgconf --homedir "${d}" --kill all 2> /dev/null || true
-            force_remove "${d}"
+            if ! force_remove "${d}"; then
+                log_warn "Failed to remove isolated GnuPG directory ${d}"
+                rc=1
+            fi
         fi
     done
     _active_isolated_gnupghomes=()
+    return "${rc}"
 }
 
 verify_file() {

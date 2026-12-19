@@ -9,6 +9,7 @@ upload_to_storageto() {
     # write STORAGETO_KEY into a temporary directory when set.
     if [[ -n "${STORAGETO_KEY:-}" ]]; then
         temp_config_dir="$(mktemp --directory)"
+        register_secret_temp_dir "${temp_config_dir}"
         create_directory "${temp_config_dir}/storageto"
         printf "%s" "${STORAGETO_KEY}" > "${temp_config_dir}/storageto/token"
         chmod 0600 "${temp_config_dir}/storageto/token"
@@ -30,7 +31,9 @@ upload_to_storageto() {
             --expression='/^[[:space:]]*$/d' || exit_code="${?}"
 
     if [[ -n "${temp_config_dir}" ]]; then
-        force_remove "${temp_config_dir}"
+        find "${temp_config_dir}" -type f -exec shred --remove {} + \
+            2> /dev/null || true
+        force_remove "${temp_config_dir}" 2> /dev/null || true
     fi
     return "${exit_code}"
 }

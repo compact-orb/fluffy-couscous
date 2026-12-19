@@ -11,81 +11,20 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _generate_test_key(work_dir: Path, name: str) -> tuple[str, str, Path]:
-    """Generate an ephemeral test GPG keypair and return (priv, fpr, pub)."""
-    gnupg_dir = work_dir / f"gen-{name}"
-    gnupg_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env["GNUPGHOME"] = str(gnupg_dir)
-    subprocess.run(
-        [
-            "gpg",
-            "--batch",
-            "--no-options",
-            "--passphrase",
-            "",
-            "--quick-generate-key",
-            f"Fluffy {name} <{name}@example.invalid>",
-            "default",
-            "default",
-            "never",
-        ],
-        check=True,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+try:
+    from tests.helpers import (
+        REPO_ROOT,
+        generate_gpg_keypair,
+        kill_gpg,
+        run_bash,
     )
-    colons = subprocess.run(
-        ["gpg", "--batch", "--no-options", "--list-keys", "--with-colons"],
-        check=True,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ).stdout
-    fpr = ""
-    for line in colons.splitlines():
-        if line.startswith("fpr:"):
-            fpr = line.split(":")[9]
-            break
-    if not fpr:
-        raise AssertionError("Failed to extract generated key fingerprint")
-    priv = subprocess.run(
-        [
-            "gpg",
-            "--armor",
-            "--batch",
-            "--no-options",
-            "--export-secret-keys",
-            fpr,
-        ],
-        check=True,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ).stdout
-    pub_path = work_dir / f"{name}.asc"
-    pub = subprocess.run(
-        ["gpg", "--armor", "--batch", "--no-options", "--export", fpr],
-        check=True,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ).stdout
-    pub_path.write_text(pub, encoding="utf-8")
-    subprocess.run(
-        ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+except ModuleNotFoundError:
+    from helpers import (
+        REPO_ROOT,
+        generate_gpg_keypair,
+        kill_gpg,
+        run_bash,
     )
-    return priv, fpr, pub_path
 
 
 def _extract_primary_fpr(key_file: Path, work_dir: Path) -> str:
@@ -113,12 +52,7 @@ def _extract_primary_fpr(key_file: Path, work_dir: Path) -> str:
                 return line.split(":")[9]
         raise AssertionError(f"No fingerprint found in {key_file}")
     finally:
-        subprocess.run(
-            ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        kill_gpg(gnupg_dir)
         shutil.rmtree(gnupg_dir, ignore_errors=True)
 
 
@@ -126,12 +60,24 @@ class TestPortageGnupgIsolation(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._cls_tmp = Path(tempfile.mkdtemp(prefix="portage-gpg-cls-"))
-        cls.signing_key, cls.signing_fpr, cls.signing_pub = _generate_test_key(
-            cls._cls_tmp, "signing"
+        signing = generate_gpg_keypair(
+            cls._cls_tmp / "gen-signing",
+            "Fluffy signing <signing@example.invalid>",
+            export_secret=True,
+            pub_path=cls._cls_tmp / "signing.asc",
+            kill_agent=True,
         )
-        _, cls.seed_fpr, cls.seed_pub = _generate_test_key(
-            cls._cls_tmp, "getuto-seed"
+        assert signing.secret_key is not None
+        cls.signing_key = signing.secret_key
+        cls.signing_fpr = signing.fpr
+        cls.signing_pub = signing.pub_file
+        seed = generate_gpg_keypair(
+            cls._cls_tmp / "gen-getuto-seed",
+            "Fluffy getuto-seed <getuto-seed@example.invalid>",
+            pub_path=cls._cls_tmp / "getuto-seed.asc",
+            kill_agent=True,
         )
+        cls.seed_fpr, cls.seed_pub = seed.fpr, seed.pub_file
         cls.repo_signing_fpr = _extract_primary_fpr(
             REPO_ROOT / "keys" / "signing.asc", cls._cls_tmp
         )
@@ -163,18 +109,13 @@ class TestPortageGnupgIsolation(unittest.TestCase):
         script: str,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env["HOME"] = str(self.fake_home)
-        env["TMPDIR"] = str(self.tmp)
-        env.pop("GNUPGHOME", None)
-        if extra_env:
-            env.update(extra_env)
-        return subprocess.run(
-            ["bash", "-c", script],
-            capture_output=True,
-            check=False,
-            env=env,
-            text=True,
+        return run_bash(
+            script,
+            strict=False,
+            fake_home=self.fake_home,
+            tmpdir=self.tmp,
+            strip_gnupghome=True,
+            extra_env=extra_env,
         )
 
     def test_configure_portage_ignores_chroot_common_and_gpg_conf(self) -> None:
@@ -244,12 +185,7 @@ configure_portage "{self.chroot_dir}" \
             self.assertIn(self.repo_signing_fpr, listed)
             self.assertIn(self.seed_fpr, listed)
         finally:
-            subprocess.run(
-                ["gpgconf", "--homedir", str(check_home), "--kill", "all"],
-                check=False,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+            kill_gpg(check_home)
 
         self.assertEqual(list(self.tmp.glob("fluffy-portage-gnupg.*")), [])
 
@@ -401,12 +337,7 @@ install_portage_gpg_key "{self.chroot_dir}"
                 text=True,
             )
         finally:
-            subprocess.run(
-                ["gpgconf", "--homedir", str(sign_dir), "--kill", "all"],
-                check=False,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+            kill_gpg(sign_dir)
         self.assertTrue(sig.is_file())
 
     def test_unmount_signing_keys_uses_chroot_kill_not_gpgconf(self) -> None:

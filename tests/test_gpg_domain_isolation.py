@@ -10,112 +10,24 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import (
+        REPO_ROOT,
+        generate_gpg_keypair,
+        kill_gpg,
+        run_bash,
+    )
+except ModuleNotFoundError:
+    from helpers import (
+        REPO_ROOT,
+        generate_gpg_keypair,
+        kill_gpg,
+        run_bash,
+    )
+
 ACTION_YML = (
     REPO_ROOT / ".github" / "actions" / "run-resumable-attempt" / "action.yml"
 )
-
-
-def _generate_keypair(
-    gnupg_dir: Path,
-    uid: str,
-    with_signing_subkey: bool = False,
-) -> tuple[str, Path]:
-    """Generate a test GPG keypair in gnupg_dir and export its public key."""
-    gnupg_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env["GNUPGHOME"] = str(gnupg_dir)
-    if with_signing_subkey:
-        subprocess.run(
-            [
-                "gpg",
-                "--batch",
-                "--passphrase",
-                "",
-                "--quick-generate-key",
-                uid,
-                "ed25519",
-                "cert",
-                "never",
-            ],
-            check=True,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-    else:
-        subprocess.run(
-            [
-                "gpg",
-                "--batch",
-                "--passphrase",
-                "",
-                "--quick-generate-key",
-                uid,
-                "default",
-                "default",
-                "never",
-            ],
-            check=True,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-    colons = subprocess.run(
-        ["gpg", "--batch", "--list-keys", "--with-colons"],
-        check=True,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ).stdout
-    fpr = ""
-    for line in colons.splitlines():
-        if line.startswith("fpr:"):
-            fpr = line.split(":")[9]
-            break
-    if not fpr:
-        raise AssertionError("Failed to extract primary fingerprint")
-
-    if with_signing_subkey:
-        subprocess.run(
-            [
-                "gpg",
-                "--batch",
-                "--passphrase",
-                "",
-                "--quick-add-key",
-                fpr,
-                "ed25519",
-                "sign",
-                "never",
-            ],
-            check=True,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-
-    pub_file = gnupg_dir.parent / f"{gnupg_dir.name}.asc"
-    pub_armored = subprocess.run(
-        ["gpg", "--armor", "--batch", "--export", fpr],
-        check=True,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ).stdout
-    pub_file.write_text(pub_armored, encoding="utf-8")
-    return fpr, pub_file
-
-
-def _kill_gpg(gnupg_dir: Path) -> None:
-    subprocess.run(
-        ["gpgconf", "--homedir", str(gnupg_dir), "--kill", "all"],
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
 
 
 class TestGpgDomainIsolation(unittest.TestCase):
@@ -126,17 +38,17 @@ class TestGpgDomainIsolation(unittest.TestCase):
         cls.domain_b_home = cls._cls_tmp / "domain-b"
         cls.ambient_home = cls._cls_tmp / "ambient"
 
-        cls.fpr_a, cls.pub_a = _generate_keypair(
+        cls.fpr_a, cls.pub_a, _ = generate_gpg_keypair(
             cls.domain_a_home,
             "Domain A Signer <a@example.test>",
             with_signing_subkey=True,
         )
-        cls.fpr_b, cls.pub_b = _generate_keypair(
+        cls.fpr_b, cls.pub_b, _ = generate_gpg_keypair(
             cls.domain_b_home,
             "Domain B Signer <b@example.test>",
             with_signing_subkey=False,
         )
-        cls.fpr_ambient, cls.pub_ambient = _generate_keypair(
+        cls.fpr_ambient, cls.pub_ambient, _ = generate_gpg_keypair(
             cls.ambient_home,
             "Ambient Non-Signing Key <ambient@example.test>",
             with_signing_subkey=False,
@@ -145,7 +57,7 @@ class TestGpgDomainIsolation(unittest.TestCase):
     @classmethod
     def tearDownClass(cls) -> None:
         for d in (cls.domain_a_home, cls.domain_b_home, cls.ambient_home):
-            _kill_gpg(d)
+            kill_gpg(d)
         shutil.rmtree(cls._cls_tmp, ignore_errors=True)
 
     def setUp(self) -> None:
@@ -161,18 +73,13 @@ class TestGpgDomainIsolation(unittest.TestCase):
         script: str,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env["HOME"] = str(self.fake_home)
-        env["TMPDIR"] = str(self.tmp)
-        env.pop("GNUPGHOME", None)
-        if extra_env:
-            env.update(extra_env)
-        return subprocess.run(
-            ["bash", "-c", script],
-            capture_output=True,
-            check=False,
-            env=env,
-            text=True,
+        return run_bash(
+            script,
+            strict=False,
+            fake_home=self.fake_home,
+            tmpdir=self.tmp,
+            strip_gnupghome=True,
+            extra_env=extra_env,
         )
 
     def test_ambient_key_cannot_bypass_verify_file(self) -> None:
@@ -560,7 +467,7 @@ verify_git_commit "{repo_a}" "HEAD" "{self.pub_b}"
                 "5DE3E0509C47EA3CF04A42D34AEE18F83AFDEB23", github_keys
             )
         finally:
-            _kill_gpg(gnupg_dir)
+            kill_gpg(gnupg_dir)
 
         env_text = (REPO_ROOT / "config" / "env").read_text(encoding="utf-8")
         self.assertIn(

@@ -11,7 +11,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import REPO_ROOT, write_mock_executable
+except ModuleNotFoundError:
+    from helpers import REPO_ROOT, write_mock_executable
 
 CANARY_SECRETS = {
     "SIGNING_KEY": "CANARY_SIGNING_KEY_001",
@@ -48,13 +51,7 @@ class TestChrootEnvSanitization(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write_mock(self, name: str, body: str) -> Path:
-        path = self.mock_bin / name
-        path.write_text(
-            f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n",
-            encoding="utf-8",
-        )
-        path.chmod(0o755)
-        return path
+        return write_mock_executable(self.mock_bin, name, body)
 
     def _base_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -372,10 +369,17 @@ source "{REPO_ROOT}/lib/build.sh"
                 encoding="utf-8"
             )
             self.assertNotIn("export IMAGE_USER IMAGE_SSH_PUBLIC_KEY", content)
-            self.assertIn(
-                '--env "IMAGE_SSH_PUBLIC_KEY=${IMAGE_SSH_PUBLIC_KEY}"', content
-            )
-            self.assertIn('--env "IMAGE_USER=${IMAGE_USER}"', content)
+            self.assertIn("build_cloud_disk_image", content)
+
+        images_sh = (
+            REPO_ROOT / "lib" / "build" / "images.sh"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("export IMAGE_USER IMAGE_SSH_PUBLIC_KEY", images_sh)
+        self.assertIn(
+            '--env "IMAGE_SSH_PUBLIC_KEY=${IMAGE_SSH_PUBLIC_KEY}"', images_sh
+        )
+        self.assertIn('--env "IMAGE_USER=${IMAGE_USER}"', images_sh)
+        self.assertIn("unset IMAGE_SSH_PUBLIC_KEY", images_sh)
 
     def test_chroot_run_ignores_untrusted_dot_criu_when_timeout_unset(
         self,

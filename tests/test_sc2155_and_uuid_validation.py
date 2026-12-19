@@ -12,8 +12,20 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-COMMON_SH = REPO_ROOT / "lib" / "common.sh"
+try:
+    from tests.helpers import (
+        COMMON_SH,
+        REPO_ROOT,
+        prepare_isolated_workdir,
+        write_mock_executable,
+    )
+except ModuleNotFoundError:
+    from helpers import (
+        COMMON_SH,
+        REPO_ROOT,
+        prepare_isolated_workdir,
+        write_mock_executable,
+    )
 
 DECL_RE = re.compile(
     r"(?:^|[;&|]\s*)(?:readonly|local|export|declare)\b[^#]*="
@@ -272,9 +284,9 @@ class TestFstabAndScriptValidation(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _create_isolated_work_dir(self) -> Path:
-        work = self.tmp / "work"
+        build_dir, _, _ = prepare_isolated_workdir(self.tmp)
+        work = build_dir.parent
         (work / "bin").mkdir(parents=True)
-        shutil.copytree(REPO_ROOT / "lib", work / "lib")
         for name in (
             "build-gce.sh",
             "build-oci.sh",
@@ -284,18 +296,10 @@ class TestFstabAndScriptValidation(unittest.TestCase):
             dst = work / "bin" / name
             shutil.copy2(REPO_ROOT / "bin" / name, dst)
             dst.chmod(0o755)
-        for name in ("config", "keys", "portage"):
-            (work / name).symlink_to(REPO_ROOT / name)
         return work
 
     def _write_mock(self, name: str, body: str) -> Path:
-        path = self.mock_bin / name
-        path.write_text(
-            f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n",
-            encoding="utf-8",
-        )
-        path.chmod(0o755)
-        return path
+        return write_mock_executable(self.mock_bin, name, body)
 
     def _install_base_mocks(self) -> None:
         for tool in COMMON_MOCK_TOOLS:

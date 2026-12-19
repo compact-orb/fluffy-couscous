@@ -382,73 +382,38 @@ publish_stage_archive() {
     archive_dir="$(mktemp --directory)"
     local sig_file="${archive_dir}/${sig_filename}"
     local pointer_file="${archive_dir}/${pointer_filename}"
-    local sign_fifo="${archive_dir}/sign.fifo"
 
     log_info "Streaming stage archive ${archive_key} to S3"
-    if ! mkfifo --mode=0600 "${sign_fifo}"; then
-        force_remove "${archive_dir}"
-        return 1
-    fi
-
-    sign_file - "${sig_file}" < "${sign_fifo}" &
-    local sign_pid="${!}"
-
-    local -a pipe_status=()
     # Strip signing keys, Secure Boot keys, kernel/boot artifacts, and runtime
     # caches so the published stage archive is clean and redistributable.
-    if tar_create - "${target_root}" \
-        --exclude=".${PORTAGE_GPG_DIR}" \
-        --exclude=".${PORTAGE_SECUREBOOT_DIR}" \
-        --exclude="./.criu" \
-        --exclude="./.oldroot" \
-        --exclude="./boot/*" \
-        --exclude="./etc/kernel" \
-        --exclude="./etc/machine-id" \
-        --exclude="./etc/resolv.conf" \
-        --exclude="./root/*" \
-        --exclude="./tmp/*" \
-        --exclude="./var/cache/*" \
-        --exclude="./var/db/repos/*" \
-        --exclude="./var/lib/systemd/catalog/database" \
-        --exclude="./var/log/*" \
-        --exclude="./var/tmp/*" \
-        "." \
-        | tee "${sign_fifo}" \
-        | s3_rclone rcat ":s3:${S3_BUCKET_NAME}/${archive_key}"; then
-        pipe_status=("${PIPESTATUS[@]}")
-    else
-        pipe_status=("${PIPESTATUS[@]}")
-    fi
-
-    local pipeline_failed=0
-    local rc
-    for rc in "${pipe_status[@]}"; do
-        if (( rc != 0 )); then
-            pipeline_failed=1
-            break
-        fi
-    done
-
-    # Unblock background sign_file if tee failed before opening the FIFO.
-    if (( pipeline_failed != 0 )); then
-        kill "${sign_pid}" 2> /dev/null || true
-    fi
-
-    local sign_rc=0
-    wait "${sign_pid}" || sign_rc="${?}"
-
-    if (( pipeline_failed != 0 || sign_rc != 0 )); then
+    if ! run_fifo_signing_pipeline "${sig_file}" \
+        --sink s3_rclone rcat ":s3:${S3_BUCKET_NAME}/${archive_key}" -- \
+        tar_create - "${target_root}" \
+            --exclude=".${PORTAGE_GPG_DIR}" \
+            --exclude=".${PORTAGE_SECUREBOOT_DIR}" \
+            --exclude="./.criu" \
+            --exclude="./.oldroot" \
+            --exclude="./boot/*" \
+            --exclude="./etc/kernel" \
+            --exclude="./etc/machine-id" \
+            --exclude="./etc/resolv.conf" \
+            --exclude="./root/*" \
+            --exclude="./tmp/*" \
+            --exclude="./var/cache/*" \
+            --exclude="./var/db/repos/*" \
+            --exclude="./var/lib/systemd/catalog/database" \
+            --exclude="./var/log/*" \
+            --exclude="./var/tmp/*" \
+            "."; then
         if ! s3_rclone_delete_files "${remote_version_dir}/" \
             "${stage_filename}"; then
             log_warn "Failed to remove partial stage archive" \
                 "${archive_key} from S3"
         fi
-        force_remove "${sign_fifo}"
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
         return 1
     fi
-    force_remove "${sign_fifo}"
 
     log_info "Uploading stage signature ${version_prefix}/${sig_filename}"
     if ! s3_rclone_copy_files "${archive_dir}" "${remote_version_dir}" \
@@ -528,56 +493,21 @@ publish_resume_stage() {
     local archive_dir
     archive_dir="$(mktemp --directory)"
     local sig_file="${archive_dir}/${sig_filename}"
-    local sign_fifo="${archive_dir}/sign.fifo"
 
     log_info "Streaming resume filesystem image to ${remote_object}"
-    if ! mkfifo --mode=0600 "${sign_fifo}"; then
-        force_remove "${archive_dir}"
-        return 1
-    fi
-
-    sign_file - "${sig_file}" < "${sign_fifo}" &
-    local sign_pid="${!}"
-
-    local -a pipe_status=()
-    if package_sparse_image /btrfs.img - \
-        | encrypt_resume_file - - \
-        | tee "${sign_fifo}" \
-        | s3_rclone rcat "${remote_object}"; then
-        pipe_status=("${PIPESTATUS[@]}")
-    else
-        pipe_status=("${PIPESTATUS[@]}")
-    fi
-
-    local pipeline_failed=0
-    local rc
-    for rc in "${pipe_status[@]}"; do
-        if (( rc != 0 )); then
-            pipeline_failed=1
-            break
-        fi
-    done
-
-    # Unblock background sign_file if tee failed before opening the FIFO.
-    if (( pipeline_failed != 0 )); then
-        kill "${sign_pid}" 2> /dev/null || true
-    fi
-
-    local sign_rc=0
-    wait "${sign_pid}" || sign_rc="${?}"
-
-    if (( pipeline_failed != 0 || sign_rc != 0 )); then
+    if ! run_fifo_signing_pipeline "${sig_file}" \
+        --filter encrypt_resume_file - - -- \
+        --sink s3_rclone rcat "${remote_object}" -- \
+        package_sparse_image /btrfs.img -; then
         if ! s3_rclone_delete_files "${remote_resumes}/" \
             "${encrypted_filename}"; then
             log_warn "Failed to remove partial resume object" \
                 "${encrypted_filename} from ${remote_resumes}"
         fi
-        force_remove "${sign_fifo}"
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
         return 1
     fi
-    force_remove "${sign_fifo}"
 
     log_info "Uploading resume signature ${sig_file}"
     if ! s3_rclone_copy_files "${archive_dir}" \

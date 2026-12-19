@@ -4,13 +4,18 @@ _active_ansible_mounts=()
 _active_ansible_tmp_dirs=()
 
 cleanup_ansible_temp_dirs() {
+    local rc=0
     local d
     for d in "${_active_ansible_tmp_dirs[@]}"; do
         if [[ -n "${d}" ]]; then
-            force_remove "${d}"
+            if ! force_remove "${d}"; then
+                log_warn "Failed to remove Ansible temp directory ${d}"
+                rc=1
+            fi
         fi
     done
     _active_ansible_tmp_dirs=()
+    return "${rc}"
 }
 
 run_verified_ansible() {

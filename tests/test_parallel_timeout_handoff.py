@@ -3,70 +3,25 @@
 
 from __future__ import annotations
 
-import os
-import shutil
-import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-COMMON_SH = REPO_ROOT / "lib" / "common.sh"
-BUILD_SH = REPO_ROOT / "lib" / "build.sh"
-
-
-def _run_bash(
-    script: str, env: dict[str, str] | None = None
-) -> subprocess.CompletedProcess[str]:
-    """Execute a bash snippet with strict mode enabled."""
-    run_env = os.environ.copy()
-    if env:
-        run_env.update(env)
-    return subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", script],
-        capture_output=True,
-        env=run_env,
-        text=True,
+try:
+    from tests.helpers import (
+        assert_pid_exited,
+        base_s3_prelude,
+        prepare_isolated_workdir,
+        run_bash,
     )
-
-
-def _prepare_isolated_workdir(root: Path) -> tuple[Path, Path, Path]:
-    """Create an isolated WORK_DIR so BUILD_DIR stays inside root."""
-    work_dir = root / "work"
-    lib_dir = work_dir / "lib"
-    shutil.copytree(REPO_ROOT / "lib", lib_dir)
-    common_copy = lib_dir / "common.sh"
-    build_copy = lib_dir / "build.sh"
-    for subdir in ("config", "keys", "portage"):
-        os.symlink(REPO_ROOT / subdir, work_dir / subdir)
-    return work_dir / "build", common_copy, build_copy
-
-
-def _base_s3_prelude(common_sh: Path, build_sh: Path) -> str:
-    """Return common strict-mode bash prelude sourcing isolated libraries."""
-    return f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-source "{common_sh}"
-source "{build_sh}"
-"""
-
-
-def _assert_pid_exited(test_case: unittest.TestCase, pid: int) -> None:
-    """Verify a process has terminated within a short grace period."""
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.05)
-    test_case.fail(f"Process {pid} remained alive after cancellation")
+except ModuleNotFoundError:
+    from helpers import (
+        assert_pid_exited,
+        base_s3_prelude,
+        prepare_isolated_workdir,
+        run_bash,
+    )
 
 
 class TestParallelTimeoutHandoff(unittest.TestCase):
@@ -75,13 +30,13 @@ class TestParallelTimeoutHandoff(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             events_log = root / "events.log"
             pids_log = root / "pids.log"
             phase_sleep = 0.35
 
-            script = _base_s3_prelude(common_sh, build_sh) + f"""
+            script = base_s3_prelude(common_sh, build_sh) + f"""
 printf "parent=%s\\n" "${{BASHPID}}" > "{pids_log}"
 
 unmount_binary_packages_chroot() {{
@@ -110,7 +65,7 @@ handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
     "330m" "99999"
 """
             start = time.monotonic()
-            res = _run_bash(script)
+            res = run_bash(script)
             elapsed = time.monotonic() - start
 
             self.assertEqual(res.returncode, 0, msg=res.stderr)
@@ -146,12 +101,12 @@ handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
     def test_publish_resume_failure_cancels_upload_and_unmounts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             events_log = root / "events.log"
             pids_log = root / "pids.log"
 
-            script = _base_s3_prelude(common_sh, build_sh) + f"""
+            script = base_s3_prelude(common_sh, build_sh) + f"""
 unmount_binary_packages_chroot() {{
     printf "unmount_binary_packages_chroot\\n" >> "{events_log}"
 }}
@@ -175,7 +130,7 @@ handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
     "330m" "12345"
 """
             start = time.monotonic()
-            res = _run_bash(script)
+            res = run_bash(script)
             elapsed = time.monotonic() - start
 
             self.assertEqual(res.returncode, 42, msg=res.stderr)
@@ -189,8 +144,8 @@ handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
                 line.split("=", 1)
                 for line in pids_log.read_text(encoding="utf-8").splitlines()
             )
-            _assert_pid_exited(self, int(pids["worker"]))
-            _assert_pid_exited(self, int(pids["child"]))
+            assert_pid_exited(self, int(pids["worker"]))
+            assert_pid_exited(self, int(pids["child"]))
 
     def test_upload_failure_during_timeout_unmounts_and_exits_nonzero(
         self,
@@ -199,13 +154,13 @@ handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
             with self.subTest(resume_id=resume_id):
                 with tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
-                    build_dir, common_sh, build_sh = _prepare_isolated_workdir(
+                    build_dir, common_sh, build_sh = prepare_isolated_workdir(
                         root
                     )
                     stage_dir = build_dir / "stage"
                     events_log = root / "events.log"
 
-                    script = _base_s3_prelude(common_sh, build_sh) + f"""
+                    script = base_s3_prelude(common_sh, build_sh) + f"""
 unmount_binary_packages_chroot() {{
     printf "unmount_binary_packages_chroot\\n" >> "{events_log}"
 }}
@@ -225,7 +180,7 @@ upload_portage_failure_logs() {{ :; }}
 handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
     "330m" "{resume_id}"
 """
-                    res = _run_bash(script)
+                    res = run_bash(script)
                     self.assertEqual(
                         res.returncode, expected_rc, msg=res.stderr
                     )
@@ -238,12 +193,12 @@ handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             events_log = root / "events.log"
             pids_log = root / "pids.log"
 
-            script = _base_s3_prelude(common_sh, build_sh) + f"""
+            script = base_s3_prelude(common_sh, build_sh) + f"""
 printf "parent=%s\\n" "${{BASHPID}}" > "{pids_log}"
 
 unmount_binary_packages_chroot() {{
@@ -264,7 +219,7 @@ unmount_binary_packages() {{
 handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
     "330m" ""
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 124, msg=res.stderr)
 
             events = events_log.read_text(encoding="utf-8").splitlines()
@@ -290,7 +245,7 @@ class TestRelocatedBinpkgOverlayLayout(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             stage_dir.mkdir(parents=True)
             proc_mounts = root / "proc_mounts"
@@ -298,7 +253,7 @@ class TestRelocatedBinpkgOverlayLayout(unittest.TestCase):
             state_log = root / "state.log"
             mount_log = root / "mount.log"
 
-            script = _base_s3_prelude(common_sh, build_sh) + f"""
+            script = base_s3_prelude(common_sh, build_sh) + f"""
 _PROC_MOUNTS_FILE="{proc_mounts}"
 rclone() {{
     if [[ "${{1:-}}" == "rc" ]]; then
@@ -341,7 +296,7 @@ if [[ "$(<"{proc_mounts}")" != *" ${{host_dir}}/lower "* ]]; then
 fi
 unmount_binary_packages
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
 
             state = dict(

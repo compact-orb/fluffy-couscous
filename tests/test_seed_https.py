@@ -10,7 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import REPO_ROOT, run_bash, write_mock_executable
+except ModuleNotFoundError:
+    from helpers import REPO_ROOT, run_bash, write_mock_executable
 
 
 class TestSeedMirrorHttps(unittest.TestCase):
@@ -26,21 +29,14 @@ class TestSeedMirrorHttps(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write_mock_executable(self, name: str, body: str) -> Path:
-        path = self.mock_bin / name
-        path.write_text(f"#!/usr/bin/env bash\nset -euo pipefail\n{body}\n")
-        path.chmod(0o755)
-        return path
+        return write_mock_executable(self.mock_bin, name, body)
 
     def _run_bash(self, script: str) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env["TMPDIR"] = str(self.tmp)
-        env["PATH"] = f"{self.mock_bin}:{env.get('PATH', '')}"
-        return subprocess.run(
-            ["bash", "-c", script],
-            capture_output=True,
-            check=False,
-            env=env,
-            text=True,
+        return run_bash(
+            script,
+            strict=False,
+            mock_bin=self.mock_bin,
+            tmpdir=self.tmp,
         )
 
     def test_default_gentoo_mirror_url_is_https_and_readonly(self) -> None:

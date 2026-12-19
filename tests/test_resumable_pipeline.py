@@ -13,7 +13,11 @@ import time
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import REPO_ROOT, generate_gpg_keypair, kill_gpg
+except ModuleNotFoundError:
+    from helpers import REPO_ROOT, generate_gpg_keypair, kill_gpg
+
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 PIPELINE_YML = WORKFLOWS_DIR / "_resumable-pipeline.yml"
@@ -1589,42 +1593,13 @@ class TestStreamingResumeRestore(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
+        kill_gpg(self.gnupg)
+        kill_gpg(self.other_gnupg)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     @staticmethod
     def _init_key(homedir: Path, uid: str, pub_out: Path) -> None:
-        subprocess.run(
-            [
-                "gpg",
-                "--batch",
-                "--homedir",
-                str(homedir),
-                "--passphrase",
-                "",
-                "--quick-generate-key",
-                uid,
-                "default",
-                "default",
-                "never",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        exported = subprocess.run(
-            [
-                "gpg",
-                "--batch",
-                "--homedir",
-                str(homedir),
-                "--armor",
-                "--export",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        pub_out.write_text(exported.stdout, encoding="utf-8")
+        generate_gpg_keypair(homedir, uid, pub_path=pub_out)
 
     @staticmethod
     def _extract_download_step_script() -> str:

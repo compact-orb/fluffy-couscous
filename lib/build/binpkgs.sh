@@ -78,6 +78,7 @@ _terminate_binpkg_mount_process() {
 }
 
 cleanup_binary_packages_dir() {
+    local rc=0
     if (( ${#_active_binpkg_mounts[@]} > 0 )) \
         && [[ -n "${_binpkg_mount_pid}" ]]; then
         _terminate_binpkg_mount_process
@@ -88,10 +89,15 @@ cleanup_binary_packages_dir() {
         _binpkg_mount_profile=""
         _binpkg_mount_pid=""
         if [[ -n "${_host_binpkgs_dir}" ]]; then
-            force_remove "${_host_binpkgs_dir}"
+            if ! force_remove "${_host_binpkgs_dir}"; then
+                log_warn "Failed to remove binary packages directory" \
+                    "${_host_binpkgs_dir}"
+                rc=1
+            fi
             _host_binpkgs_dir=""
         fi
     fi
+    return "${rc}"
 }
 
 _adopt_prewarmed_binpkg_mount() {
@@ -437,7 +443,7 @@ unmount_binary_packages() {
             _binpkg_mount_profile=""
         fi
     fi
-    cleanup_binary_packages_dir
+    cleanup_binary_packages_dir || rc="${?}"
     return "${rc}"
 }
 

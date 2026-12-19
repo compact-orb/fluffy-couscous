@@ -4,16 +4,26 @@
 from __future__ import annotations
 
 import os
-import shutil
-import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-COMMON_SH = REPO_ROOT / "lib" / "common.sh"
-BUILD_SH = REPO_ROOT / "lib" / "build.sh"
+try:
+    from tests.helpers import (
+        COMMON_SH,
+        REPO_ROOT,
+        prepare_isolated_workdir,
+        run_bash,
+    )
+except ModuleNotFoundError:
+    from helpers import (
+        COMMON_SH,
+        REPO_ROOT,
+        prepare_isolated_workdir,
+        run_bash,
+    )
+
 BIN_BUILD_SH = REPO_ROOT / "bin" / "build.sh"
 BIN_UPDATE_SH = REPO_ROOT / "bin" / "update.sh"
 BIN_BOOTSTRAP_SH = REPO_ROOT / "bin" / "bootstrap.sh"
@@ -26,38 +36,11 @@ IMAGE_BUILDERS = (
 )
 
 
-def _run_bash(
-    script: str, env: dict[str, str] | None = None
-) -> subprocess.CompletedProcess[str]:
-    """Execute a bash snippet with strict mode enabled."""
-    run_env = os.environ.copy()
-    if env:
-        run_env.update(env)
-    return subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", script],
-        capture_output=True,
-        env=run_env,
-        text=True,
-    )
-
-
-def _prepare_isolated_workdir(root: Path) -> tuple[Path, Path, Path]:
-    """Create an isolated WORK_DIR so BUILD_DIR stays inside root."""
-    work_dir = root / "work"
-    lib_dir = work_dir / "lib"
-    shutil.copytree(REPO_ROOT / "lib", lib_dir)
-    common_copy = lib_dir / "common.sh"
-    build_copy = lib_dir / "build.sh"
-    for subdir in ("config", "keys", "portage"):
-        os.symlink(REPO_ROOT / subdir, work_dir / subdir)
-    return work_dir / "build", common_copy, build_copy
-
-
 class TestParallelChrootSetupBehavior(unittest.TestCase):
     def test_concurrent_phases_overlap_and_preserve_parent_state(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             target_root = build_dir / "stage"
             host_binpkgs = root / "host-binpkgs"
             proc_mounts = root / "proc_mounts"
@@ -156,7 +139,7 @@ printf "binpkg_chroot_mounts=%s\\n" "${{_active_binpkg_chroot_mounts[*]}}" \\
 printf "registered=%s\\n" "${{_registered_mount_arrays[*]}}" >> "{state_log}"
 """
             start = time.monotonic()
-            res = _run_bash(script)
+            res = run_bash(script)
             elapsed = time.monotonic() - start
 
             self.assertEqual(res.returncode, 0, msg=res.stderr)
@@ -219,7 +202,7 @@ printf "registered=%s\\n" "${{_registered_mount_arrays[*]}}" >> "{state_log}"
     def test_stage_failure_cancels_workers_and_unmounts_lowerdir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             target_root = build_dir / "stage"
             host_binpkgs = root / "host-binpkgs"
             proc_mounts = root / "proc_mounts"
@@ -275,7 +258,7 @@ prepare_chroot_environment \\
     "{target_root}" "automatic-journey:amd64/x86-64-v3/gnome"
 """
             start = time.monotonic()
-            res = _run_bash(script)
+            res = run_bash(script)
             elapsed = time.monotonic() - start
 
             self.assertNotEqual(res.returncode, 0)
@@ -332,7 +315,7 @@ if [[ ! -d "{parent_gpg}" ]]; then
     exit 98
 fi
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             worker_gpg = Path(
                 worker_gpg_record.read_text(encoding="utf-8").strip()
@@ -344,7 +327,7 @@ fi
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             seed_dir = build_dir / "seed"
             stage_dir = build_dir / "stage"
             stage_dir.mkdir(parents=True)
@@ -414,7 +397,7 @@ prepare_chroot_environment \\
 
 mount_binary_packages "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             events = events_log.read_text(encoding="utf-8").splitlines()
             self.assertIn("fetch_seed amd64 stage3-amd64-systemd", events)
@@ -429,7 +412,7 @@ mount_binary_packages "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome"
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             stage_dir.mkdir(parents=True)
             host_binpkgs = root / "host-binpkgs"
@@ -507,7 +490,7 @@ prepare_stage_environment \\
     "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "run-123"
 """
             start = time.monotonic()
-            res = _run_bash(script)
+            res = run_bash(script)
             elapsed = time.monotonic() - start
 
             self.assertEqual(res.returncode, 0, msg=res.stderr)
@@ -543,7 +526,7 @@ prepare_stage_environment \\
     def test_prepare_stage_env_resume_cancels_refresh_on_failure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             stage_dir.mkdir(parents=True)
             criu_dir = build_dir / ".stage.criu"
@@ -595,7 +578,7 @@ printf "rc=%s\\n" "${{rc}}" > "{state_log}"
 printf "refresh_pid=%s\\n" "${{_binpkg_refresh_pid}}" >> "{state_log}"
 """
             start = time.monotonic()
-            res = _run_bash(script)
+            res = run_bash(script)
             elapsed = time.monotonic() - start
 
             self.assertEqual(res.returncode, 0, msg=res.stderr)
@@ -616,7 +599,7 @@ printf "refresh_pid=%s\\n" "${{_binpkg_refresh_pid}}" >> "{state_log}"
     def test_prepare_stage_env_resume_rejects_invalid_resume_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             stage_dir.mkdir(parents=True)
             criu_dir = build_dir / ".stage.criu"
@@ -630,14 +613,14 @@ start_binary_packages_mount() {{ exit 99; }}
 prepare_stage_environment \\
     "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "../escape"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertNotEqual(res.returncode, 0)
             self.assertNotEqual(res.returncode, 99)
 
     def test_start_binpkg_mount_reports_early_exit_and_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
             host_binpkgs = root / "host-binpkgs"
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
@@ -661,7 +644,7 @@ rclone() {{
 
 start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn(
                 "rclone mount exited prematurely (exit code 17)", res.stderr
@@ -675,7 +658,7 @@ start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
     def test_start_binpkg_mount_reports_timeout_and_kills_rclone(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
             host_binpkgs = root / "host-binpkgs"
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
@@ -703,7 +686,7 @@ rclone() {{
 start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
 """
             start = time.monotonic()
-            res = _run_bash(script)
+            res = run_bash(script)
             elapsed = time.monotonic() - start
 
             self.assertNotEqual(res.returncode, 0)
@@ -721,7 +704,7 @@ start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
             host_binpkgs = root / "host-binpkgs"
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
@@ -760,7 +743,7 @@ start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
 wait "${{_binpkg_refresh_pid}}"
 cp "{host_binpkgs}/rclone-mount.log" "{log_snapshot}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             self.assertNotIn("verbose mount startup line", res.stdout)
             self.assertNotIn("verbose mount startup line", res.stderr)
@@ -772,7 +755,7 @@ cp "{host_binpkgs}/rclone-mount.log" "{log_snapshot}"
     def test_start_binpkg_mount_defaults_to_tmp_for_apparmor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
             host_dir_file = root / "host_dir.txt"
@@ -811,7 +794,7 @@ start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
 wait "${{_binpkg_refresh_pid}}"
 get_host_binpkgs_dir > "{host_dir_file}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             host_dir = Path(host_dir_file.read_text(encoding="utf-8").strip())
             mount_target = Path(
@@ -830,7 +813,7 @@ get_host_binpkgs_dir > "{host_dir_file}"
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             stage_dir.mkdir(parents=True)
             host_binpkgs = root / "host-binpkgs"
@@ -901,7 +884,7 @@ start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
 finish_binary_packages_mount "{stage_dir}"
 unmount_binary_packages
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             events = events_log.read_text(encoding="utf-8").splitlines()
             self.assertFalse(
@@ -930,7 +913,7 @@ unmount_binary_packages
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             stage_dir.mkdir(parents=True)
             host_binpkgs = root / "host-binpkgs"
@@ -969,7 +952,7 @@ umount() {{
 start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
 finish_binary_packages_mount "{stage_dir}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("s3 timeout", res.stderr)
             self.assertIn(
@@ -980,7 +963,7 @@ finish_binary_packages_mount "{stage_dir}"
     def test_cancel_binary_packages_mount_stops_adopted_async_job(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             stage_dir.mkdir(parents=True)
             criu_dir = build_dir / ".stage.criu"
@@ -1028,7 +1011,7 @@ mount_repos() {{ return 1; }}
 prepare_stage_environment \\
     "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "run-123"
 """
-                res = _run_bash(script)
+                res = run_bash(script)
             finally:
                 sock.close()
 
@@ -1043,7 +1026,7 @@ prepare_stage_environment \\
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             stage_dir.mkdir(parents=True)
             criu_dir = build_dir / ".stage.criu"
@@ -1103,7 +1086,7 @@ prepare_stage_environment \\
 wait "${{bg_refresh_pid}}"
 """
             start = time.monotonic()
-            res = _run_bash(script)
+            res = run_bash(script)
             elapsed = time.monotonic() - start
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             # Sequential restore (0.35s) + refresh (0.35s) would take >= 0.70s.
@@ -1119,7 +1102,7 @@ wait "${{bg_refresh_pid}}"
     def test_start_binpkg_mount_idempotent_mismatch_and_remount(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
             host_binpkgs = root / "host-binpkgs"
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
@@ -1178,7 +1161,7 @@ wait "${{_binpkg_refresh_pid}}"
 printf "profile_after_remount=%s\\n" "${{_binpkg_mount_profile}}" \\
     >> "{state_log}"
 """
-            res = _run_bash(script)
+            res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             state = state_log.read_text(encoding="utf-8").splitlines()
             events = events_log.read_text(encoding="utf-8").splitlines()
@@ -1218,7 +1201,7 @@ printf "profile_after_remount=%s\\n" "${{_binpkg_mount_profile}}" \\
         ) -> tuple[float, list[str], Path, Path]:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+                build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
                 target_root = build_dir / "target"
                 host_binpkgs = root / "host-binpkgs"
                 proc_mounts = root / "proc_mounts"
@@ -1302,7 +1285,7 @@ prepare_chroot_environment \\
     "{target_root}" "automatic-journey:amd64/x86-64-v3/gnome"
 """
                 start = time.monotonic()
-                res = _run_bash(script)
+                res = run_bash(script)
                 elapsed = time.monotonic() - start
                 self.assertEqual(res.returncode, 0, msg=res.stderr)
                 events = events_log.read_text(encoding="utf-8").splitlines()
@@ -1356,7 +1339,7 @@ prepare_chroot_environment \\
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             target_root = build_dir / "target"
             host_binpkgs = root / "host-binpkgs"
             proc_mounts = root / "proc_mounts"
@@ -1410,7 +1393,7 @@ managed_mount "_active_gce_mounts" "/dev/loop99p2" "{target_root}"
 false
 """
             start = time.monotonic()
-            res = _run_bash(script)
+            res = run_bash(script)
             elapsed = time.monotonic() - start
 
             self.assertNotEqual(res.returncode, 0)
@@ -1454,11 +1437,24 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
             text = script_path.read_text(encoding="utf-8")
             self.assertIn("init_stage_build", text)
 
-        # All four image builders use prepare_chroot_environment.
+        # Image builders use prepare_chroot_environment directly or via
+        # build_cloud_disk_image.
+        images_sh_text = (
+            REPO_ROOT / "lib" / "build" / "images.sh"
+        ).read_text(encoding="utf-8")
+        cloud_start = images_sh_text.index("build_cloud_disk_image() {")
+        cloud_end = images_sh_text.index("\n}\n", cloud_start)
+        cloud_helper = images_sh_text[cloud_start:cloud_end]
+        self.assertIn("prepare_chroot_environment", cloud_helper)
+        self.assertNotIn("fetch_project_stage", cloud_helper)
+
         for script_path in IMAGE_BUILDERS:
             text = script_path.read_text(encoding="utf-8")
-            self.assertIn("prepare_chroot_environment", text)
             self.assertNotIn("fetch_project_stage", text)
+            if script_path.name in ("build-gce.sh", "build-oci.sh"):
+                self.assertIn("build_cloud_disk_image", text)
+            else:
+                self.assertIn("prepare_chroot_environment", text)
 
         # bin/bootstrap.sh uses prepare_chroot_environment in Phase 1 and
         # split-phase binpkg mount in both Phase 3 branches.
@@ -1488,6 +1484,22 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
         )
 
     def test_disk_image_builders_start_binpkg_mount_after_unshare(self) -> None:
+        images_sh_text = (
+            REPO_ROOT / "lib" / "build" / "images.sh"
+        ).read_text(encoding="utf-8")
+        reexec_start = images_sh_text.index(
+            "reexec_private_mount_namespace() {"
+        )
+        reexec_end = images_sh_text.index("\n}\n", reexec_start)
+        self.assertIn(
+            "unshare --mount --propagation private",
+            images_sh_text[reexec_start:reexec_end],
+        )
+
+        self.assertIn("truncate ", images_sh_text)
+        self.assertIn("managed_losetup ", images_sh_text)
+        self.assertIn("prepare_chroot_environment", images_sh_text)
+
         disk_builders = (
             REPO_ROOT / "bin" / "build-gce.sh",
             REPO_ROOT / "bin" / "build-oci.sh",
@@ -1497,16 +1509,19 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
         for script_path in disk_builders:
             text = script_path.read_text(encoding="utf-8")
             self.assertIn(early_call, text, msg=str(script_path))
-            unshare_idx = text.index("unshare --mount --propagation private")
-            unshare_end = text.index("\nfi\n", unshare_idx)
+            reexec_idx = text.index("reexec_private_mount_namespace ")
             mount_idx = text.index(early_call)
-            truncate_idx = text.index("truncate ")
-            losetup_idx = text.index("managed_losetup ")
-            prepare_idx = text.index("prepare_chroot_environment")
-            self.assertLess(unshare_end, mount_idx, msg=str(script_path))
-            self.assertLess(mount_idx, truncate_idx, msg=str(script_path))
-            self.assertLess(mount_idx, losetup_idx, msg=str(script_path))
-            self.assertLess(mount_idx, prepare_idx, msg=str(script_path))
+            self.assertLess(reexec_idx, mount_idx, msg=str(script_path))
+            if script_path.name in ("build-gce.sh", "build-oci.sh"):
+                cloud_idx = text.index("build_cloud_disk_image")
+                self.assertLess(mount_idx, cloud_idx, msg=str(script_path))
+            else:
+                truncate_idx = text.index("truncate ")
+                losetup_idx = text.index("managed_losetup ")
+                prepare_idx = text.index("prepare_chroot_environment")
+                self.assertLess(mount_idx, truncate_idx, msg=str(script_path))
+                self.assertLess(mount_idx, losetup_idx, msg=str(script_path))
+                self.assertLess(mount_idx, prepare_idx, msg=str(script_path))
 
         build_install_text = (
             REPO_ROOT / "bin" / "build-install.sh"
