@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-gce-${{ inputs.profile }}
+  cancel-in-progress: false
+
 env:
   SUDO_PRESERVE_ENV: "\
     SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,STORAGETO_KEY,\
@@ -32,6 +36,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-tools
+
+      - uses: ./.github/actions/configure-apt-retries
 
       - name: Install Host Dependencies
         # eclipse-score/apt-install v2.0.0

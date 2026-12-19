@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""Offline unit tests for hardened cleanup handlers and resource helpers."""
+
+import os
+from pathlib import Path
+import shutil
+import signal
+import stat
+import subprocess
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _prepare_isolated_workdir(root: Path) -> tuple[Path, Path, Path]:
+    work = root / "work"
+    lib_dir = work / "lib"
+    lib_dir.mkdir(parents=True)
+    for name in ("common.sh", "build.sh"):
+        shutil.copy2(REPO_ROOT / "lib" / name, lib_dir / name)
+    for name in ("config", "keys", "portage"):
+        (work / name).symlink_to(REPO_ROOT / name)
+    return work / "build", lib_dir / "common.sh", lib_dir / "build.sh"
+
+
+def _run_bash(
+    script: str, timeout: float = 15.0
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def _find_block_devices(count: int) -> list[str]:
+    devices: list[str] = []
+    dev_dir = Path("/dev")
+    for candidate in sorted(dev_dir.glob("loop[0-9]*")):
+        try:
+            if stat.S_ISBLK(candidate.stat().st_mode):
+                devices.append(str(candidate))
+                if len(devices) == count:
+                    return devices
+        except OSError:
+            continue
+    return devices
+
+
+class CleanupAndResourceHardeningTests(unittest.TestCase):
+    def test_managed_cleanup_all_preserves_exit_code_and_cleans_secrets(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, _ = _prepare_isolated_workdir(root)
+            secret_file = root / "secret.key"
+            secret_file.write_text("top-secret\n", encoding="utf-8")
+            events_log = root / "events.log"
+
+            script = f"""
+required_commands=()
+source "{common_sh}"
+
+register_secret_temp_file "{secret_file}"
+failing_hook() {{
+    printf "hook %s\\n" "$1" >> "{events_log}"
+    return 9
+}}
+register_failure_hook failing_hook
+
+cancel_ebuild_repositories_download() {{
+    printf "cancel_repos\\n" >> "{events_log}"
+    return 1
+}}
+managed_cryptsetup_close_all() {{
+    printf "crypt_close\\n" >> "{events_log}"
+    return 1
+}}
+managed_losetup_detach_all() {{
+    printf "loop_detach\\n" >> "{events_log}"
+    return 1
+}}
+cleanup_ephemeral_gnupghome() {{
+    printf "gpg_cleanup\\n" >> "{events_log}"
+    return 1
+}}
+cleanup_ansible_temp_dirs() {{
+    printf "ansible_cleanup\\n" >> "{events_log}"
+    return 1
+}}
+
+exit 42
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 42, msg=res.stderr)
+            self.assertFalse(secret_file.exists())
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                events,
+                [
+                    "hook 42",
+                    "cancel_repos",
+                    "crypt_close",
+                    "loop_detach",
+                    "gpg_cleanup",
+                    "ansible_cleanup",
+                ],
+            )
+            self.assertIn(
+                "Cleanup failure hook failing_hook failed", res.stderr
+            )
+            self.assertIn("Failed to detach loop devices", res.stderr)
+
+    def test_handle_build_failure_guards_steps_and_preserves_exit_code(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            stage_dir.mkdir(parents=True)
+            criu_dir = build_dir / ".stage.criu"
+            criu_dir.mkdir(mode=0o700)
+            events_log = root / "events.log"
+
+            script = f"""
+required_commands=()
+source "{common_sh}"
+source "{build_sh}"
+
+clear_resume_stage() {{
+    printf "clear_resume_stage\\n" >> "{events_log}"
+    return 1
+}}
+upload_mounted_binary_packages() {{
+    printf "upload_binpkgs\\n" >> "{events_log}"
+    return 1
+}}
+unmount_binary_packages() {{
+    printf "unmount_binpkgs\\n" >> "{events_log}"
+    return 1
+}}
+unmount_repos() {{
+    printf "unmount_repos\\n" >> "{events_log}"
+    return 1
+}}
+unmount_signing_keys() {{
+    printf "unmount_keys\\n" >> "{events_log}"
+    return 1
+}}
+remove_portage_configuration() {{
+    printf "remove_portage\\n" >> "{events_log}"
+    return 1
+}}
+upload_portage_failure_logs() {{
+    printf "upload_logs %s\\n" "$1" >> "{events_log}"
+    return 1
+}}
+
+handle_build_failure "{stage_dir}" \\
+    "automatic-journey:amd64/x86-64-v3/gnome" "resume-1" 37
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 37, msg=res.stderr)
+            self.assertFalse(stage_dir.exists())
+            self.assertFalse(criu_dir.exists())
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                events[:7],
+                [
+                    "clear_resume_stage",
+                    "upload_binpkgs",
+                    "unmount_binpkgs",
+                    "unmount_repos",
+                    "unmount_keys",
+                    "remove_portage",
+                    "upload_logs 37",
+                ],
+            )
+            self.assertIn("Failed to upload built binary packages", res.stderr)
+            self.assertIn("Failed to unmount binary packages", res.stderr)
+
+    def test_wait_for_binpkg_refresh_job_times_out_and_stops_job(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            rc_log = root / "rc.log"
+
+            script = f"""
+required_commands=()
+source "{common_sh}"
+source "{build_sh}"
+BINPKG_REFRESH_TIMEOUT_SECONDS=1
+_BINPKG_REFRESH_POLL_INTERVAL="0.05"
+
+rclone() {{
+    local IFS=" "
+    printf "%s\\n" "$*" >> "{rc_log}"
+    if [[ "$*" == *"job/status"* ]]; then
+        printf '{{"finished": false, "success": false}}\\n'
+    fi
+    return 0
+}}
+
+_wait_for_binpkg_refresh_job "{root}/rc.sock" "77"
+"""
+            res = _run_bash(script)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn(
+                "Timed out waiting for binary packages refresh", res.stderr
+            )
+            rc_calls = rc_log.read_text(encoding="utf-8")
+            self.assertIn("job/stop jobid=77", rc_calls)
+
+    def test_finish_binary_packages_mount_times_out_and_kills_worker(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            stage_dir.mkdir(parents=True)
+            pid_file = root / "worker.pid"
+
+            script = f"""
+required_commands=()
+source "{common_sh}"
+source "{build_sh}"
+BINPKG_REFRESH_TIMEOUT_SECONDS=1
+_BINPKG_REFRESH_POLL_INTERVAL="0.05"
+
+sleep 30 &
+_binpkg_refresh_pid="${{!}}"
+printf "%s\\n" "${{_binpkg_refresh_pid}}" > "{pid_file}"
+
+finish_binary_packages_mount "{stage_dir}"
+"""
+            res = _run_bash(script)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn(
+                "Timed out waiting for binary packages refresh", res.stderr
+            )
+            worker_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(worker_pid, 0)
+
+    def test_unmount_binary_packages_terminates_wedged_rclone_mount(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            host_binpkgs = root / "host-binpkgs"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            pid_file = root / "mount.pid"
+            mock_bin = root / "mock_bin"
+            mock_bin.mkdir()
+            rclone_mock = mock_bin / "rclone"
+            rclone_mock.write_text(
+                f"""#!/usr/bin/env bash
+if [[ " $* " == *" mount "* ]]; then
+    target="${{*: -1}}"
+    printf "%s\\n" "$$" > "{pid_file}"
+    printf "rclone %s fuse.rclone ro 0 0\\n" "${{target}}" >> "{proc_mounts}"
+    exec sleep 30
+fi
+exit 0
+""",
+                encoding="utf-8",
+            )
+            rclone_mock.chmod(0o755)
+
+            script = f"""
+export PATH="{mock_bin}:${{PATH}}"
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+BINPKGS_HOST_DIR="{host_binpkgs}"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+_BINPKG_MOUNT_TIMEOUT_TICKS=50
+
+umount() {{
+    return 1
+}}
+
+start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+rc=0
+unmount_binary_packages || rc="${{?}}"
+printf "unmount_rc=%s\\n" "${{rc}}"
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("unmount_rc=1", res.stdout)
+            self.assertIn("Terminating wedged rclone mount process", res.stderr)
+            mount_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            try:
+                os.kill(mount_pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                os.kill(mount_pid, signal.SIGKILL)
+                self.fail(f"rclone mount PID {mount_pid} was not terminated")
+
+    def test_prepare_target_subvolumes_unmounts_on_btrfs_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, _ = _prepare_isolated_workdir(root)
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            events_log = root / "events.log"
+
+            script = f"""
+required_commands=()
+source "{common_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+
+mount() {{
+    local target="${{*: -1}}"
+    printf "mount %s\\n" "${{target}}" >> "{events_log}"
+    printf "/dev/fake %s btrfs rw 0 0\\n" "${{target}}" >> "{proc_mounts}"
+}}
+umount() {{
+    local target="${{*: -1}}"
+    printf "umount %s\\n" "${{target}}" >> "{events_log}"
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \\
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+}}
+btrfs() {{
+    printf "btrfs %s\\n" "$*" >> "{events_log}"
+    return 1
+}}
+
+prepare_target_subvolumes "/dev/fake"
+"""
+            res = _run_bash(script)
+            self.assertNotEqual(res.returncode, 0)
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            mount_lines = [e for e in events if e.startswith("mount ")]
+            umount_lines = [e for e in events if e.startswith("umount ")]
+            self.assertEqual(len(mount_lines), 1, msg=events)
+            self.assertEqual(len(umount_lines), 1, msg=events)
+            self.assertEqual(
+                mount_lines[0].split(" ", 1)[1],
+                umount_lines[0].split(" ", 1)[1],
+            )
+            self.assertEqual(proc_mounts.read_text(encoding="utf-8"), "")
+
+    def test_managed_losetup_detach_retries_and_fails_closed(self) -> None:
+        devs = _find_block_devices(1)
+        if not devs:
+            self.skipTest("No block device available in /dev")
+        loop_dev = devs[0]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, build_sh = _prepare_isolated_workdir(root)
+            attempts_file = root / "attempts.log"
+
+            script = f"""
+required_commands=()
+source "{common_sh}"
+source "{build_sh}"
+_LOSETUP_DETACH_RETRIES=3
+_LOSETUP_DETACH_RETRY_DELAY="0.02"
+_active_loop_devices=("{loop_dev}")
+_test_mounts=()
+
+fstrim() {{ return 0; }}
+btrfs() {{ return 0; }}
+sync() {{ return 0; }}
+udevadm() {{ return 0; }}
+losetup() {{
+    printf "detach %s\\n" "$*" >> "{attempts_file}"
+    return 1
+}}
+
+rc=0
+finalize_target_image "{root}" "_test_mounts" "{loop_dev}" || rc="${{?}}"
+printf "finalize_rc=%s\\n" "${{rc}}"
+printf "tracked=%s\\n" "${{_active_loop_devices[*]}}"
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("finalize_rc=1", res.stdout)
+            self.assertIn(f"tracked={loop_dev}", res.stdout)
+            attempts = attempts_file.read_text(encoding="utf-8").splitlines()
+            # 3 retries in finalize_target_image + 1 attempt in EXIT trap
+            self.assertGreaterEqual(len(attempts), 3, msg=attempts)
+            self.assertIn(
+                f"Failed to detach loop device {loop_dev}", res.stderr
+            )
+
+    def test_wait_for_partition_devices_and_cloud_builders(self) -> None:
+        devs = _find_block_devices(2)
+        if len(devs) < 2:
+            self.skipTest("Need two block devices in /dev")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, _ = _prepare_isolated_workdir(root)
+            missing_p1 = root / "missing-p1"
+            missing_p2 = root / "missing-p2"
+
+            ok_script = f"""
+required_commands=()
+source "{common_sh}"
+PARTITION_READY_TIMEOUT_SECONDS=1
+_PARTITION_READY_POLL_INTERVAL="0.05"
+partx() {{ return 1; }}
+udevadm() {{ return 0; }}
+
+wait_for_partition_devices "{devs[0]}" "{devs[0]}" "{devs[1]}"
+"""
+            ok_res = _run_bash(ok_script)
+            self.assertEqual(ok_res.returncode, 0, msg=ok_res.stderr)
+            self.assertIn("partx --update failed", ok_res.stderr)
+
+            fail_script = f"""
+required_commands=()
+source "{common_sh}"
+PARTITION_READY_TIMEOUT_SECONDS=1
+_PARTITION_READY_POLL_INTERVAL="0.05"
+partx() {{ return 0; }}
+udevadm() {{ return 0; }}
+
+wait_for_partition_devices "{devs[0]}" "{missing_p1}" "{missing_p2}"
+"""
+            fail_res = _run_bash(fail_script)
+            self.assertNotEqual(fail_res.returncode, 0)
+            self.assertIn(
+                "Timed out waiting for partition block devices", fail_res.stderr
+            )
+            self.assertIn(str(missing_p1), fail_res.stderr)
+            self.assertIn(str(missing_p2), fail_res.stderr)
+
+        for script_name in ("build-gce.sh", "build-oci.sh"):
+            text = (REPO_ROOT / "bin" / script_name).read_text(encoding="utf-8")
+            self.assertIn("wait_for_partition_devices", text)
+            self.assertLess(
+                text.index("wait_for_partition_devices"),
+                text.index("mkfs.fat -F 32"),
+            )
+            self.assertNotIn("partx --update", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

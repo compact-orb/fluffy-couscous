@@ -26,6 +26,30 @@ EXPECTED_WORKFLOWS = (
     "update.yml",
 )
 
+PIPELINE_WORKFLOWS = (
+    "bootstrap.yml",
+    "build.yml",
+    "update.yml",
+)
+
+IMAGE_WORKFLOWS = (
+    "build-gce.yml",
+    "build-install.yml",
+    "build-oci.yml",
+    "build-ps4.yml",
+)
+
+DISPATCH_WORKFLOWS = (
+    *PIPELINE_WORKFLOWS,
+    *IMAGE_WORKFLOWS,
+    "sync.yml",
+)
+
+REUSABLE_WORKFLOWS = (
+    "_resumable-pipeline.yml",
+    "_resumable-profile.yml",
+)
+
 TRUSTED_TAG_PREFIXES = ("compact-orb/", "actions/")
 HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 VERSION_TAG_RE = re.compile(r"^v\d+$")
@@ -50,6 +74,23 @@ def _collect_block(
             break
         block.append(line)
     return block
+
+
+def _extract_concurrency(text: str) -> dict[str, str] | None:
+    lines = text.splitlines()
+    for idx, line in enumerate(lines):
+        if re.match(r"^concurrency:\s*$", line):
+            block = _collect_block(lines, idx + 1, 0)
+            result: dict[str, str] = {}
+            for entry in block:
+                stripped = entry.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if ":" in stripped:
+                    key, value = stripped.split(":", 1)
+                    result[key.strip()] = value.strip().strip("\"'")
+            return result
+    return None
 
 
 class TestWorkflowSecurity(unittest.TestCase):
@@ -197,6 +238,79 @@ class TestWorkflowSecurity(unittest.TestCase):
             "inputs.resume_encryption_key",
         ):
             self.assertIn(secret_input, run_part)
+
+    def test_dispatch_workflows_declare_queued_concurrency(self) -> None:
+        pipeline_groups: set[str] = set()
+        for name in DISPATCH_WORKFLOWS:
+            wf = WORKFLOWS_DIR / name
+            with self.subTest(workflow=name):
+                text = wf.read_text(encoding="utf-8")
+                concurrency = _extract_concurrency(text)
+                self.assertIsNotNone(
+                    concurrency,
+                    msg=f"{name} must declare top-level concurrency",
+                )
+                assert concurrency is not None
+                self.assertEqual(
+                    concurrency.get("cancel-in-progress"),
+                    "false",
+                    msg=f"{name} must set cancel-in-progress: false",
+                )
+                group = concurrency.get("group", "")
+                self.assertTrue(
+                    group,
+                    msg=f"{name} must declare a non-empty concurrency group",
+                )
+                if name in PIPELINE_WORKFLOWS:
+                    pipeline_groups.add(group)
+                elif name in IMAGE_WORKFLOWS:
+                    target = name.removesuffix(".yml")
+                    self.assertEqual(
+                        group,
+                        f"{target}-${{{{ inputs.profile }}}}",
+                        msg=(
+                            f"{name} must scope concurrency group by target "
+                            "and inputs.profile"
+                        ),
+                    )
+                elif name == "sync.yml":
+                    self.assertEqual(group, "sync-overlays")
+
+        self.assertEqual(
+            pipeline_groups,
+            {"s3-binhost-pipeline"},
+            msg=(
+                "bootstrap.yml, build.yml, and update.yml must share the "
+                "s3-binhost-pipeline concurrency group"
+            ),
+        )
+
+    def test_reusable_workflows_omit_concurrency(self) -> None:
+        for name in REUSABLE_WORKFLOWS:
+            wf = WORKFLOWS_DIR / name
+            with self.subTest(workflow=name):
+                text = wf.read_text(encoding="utf-8")
+                self.assertNotRegex(
+                    text,
+                    r"(?m)^\s*concurrency:",
+                    msg=(
+                        f"Reusable workflow {name} must not declare "
+                        "workflow-level or job-level concurrency"
+                    ),
+                )
+
+    def test_configure_apt_retries_action_has_no_secrets_and_sets_shell(
+        self,
+    ) -> None:
+        apt_action = ACTIONS_DIR / "configure-apt-retries" / "action.yml"
+        self.assertTrue(apt_action.is_file())
+        text = apt_action.read_text(encoding="utf-8")
+        self.assertNotIn("secrets.", text)
+        self.assertIn("shell: bash", text)
+        self.assertIn('Acquire::Retries "5";', text)
+        self.assertIn('Acquire::http::Timeout "30";', text)
+        self.assertIn('Acquire::https::Timeout "30";', text)
+        self.assertIn('DPkg::Lock::Timeout "60";', text)
 
 
 if __name__ == "__main__":

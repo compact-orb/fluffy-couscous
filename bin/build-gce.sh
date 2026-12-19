@@ -74,11 +74,11 @@ size=1GiB, type=U
 size=+, type="$(get_root_partition_type "${TARGET_ARCH}")"
 EOF
 
-partx --update "${loop_dev}" 2> /dev/null || true
-udevadm settle
-
 readonly BOOT_PARTITION="${loop_dev}p1"
 readonly ROOT_PARTITION="${loop_dev}p2"
+
+wait_for_partition_devices "${loop_dev}" \
+    "${BOOT_PARTITION}" "${ROOT_PARTITION}"
 
 mkfs.fat -F 32 "${BOOT_PARTITION}"
 mkfs.btrfs --force "${ROOT_PARTITION}"

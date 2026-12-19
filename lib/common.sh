@@ -1462,8 +1462,10 @@ managed_unmount_all() {
         # requiring util-linux mountpoint(1).
         if [[ "$(<"${proc_mounts}")" == *" ${m} "* ]]; then
             log_debug "Unmounting ${m}"
-            if ! umount --recursive "${m}"; then
-                exit_code="${?}"
+            local umount_rc=0
+            umount --recursive "${m}" || umount_rc="${?}"
+            if (( umount_rc != 0 )); then
+                exit_code="${umount_rc}"
                 remaining_mounts+=("${m}")
             fi
         fi
@@ -1514,16 +1516,22 @@ managed_cryptsetup() {
 }
 
 managed_cryptsetup_close_all() {
+    local rc=0
     local i
     for (( i=${#_active_crypt_devices[@]}-1; i>=0; i-- )); do
         local dev="${_active_crypt_devices[$i]}"
         if [[ -b "/dev/mapper/${dev}" ]]; then
             log_debug "Closing encrypted device ${dev}"
-            udevadm settle
-            cryptsetup close "${dev}" || true
+            udevadm settle || log_warn \
+                "udevadm settle failed before closing ${dev}"
+            if ! cryptsetup close "${dev}"; then
+                log_warn "Failed to close encrypted device ${dev}"
+                rc=1
+            fi
         fi
     done
     _active_crypt_devices=()
+    return "${rc}"
 }
 
 # === Loop Device Management ===
@@ -1541,10 +1549,35 @@ managed_losetup() {
             ;;
         detach)
             local loop_dev="${2}"
+            local max_attempts="${_LOSETUP_DETACH_RETRIES:-5}"
+            local retry_delay="${_LOSETUP_DETACH_RETRY_DELAY:-0.5}"
+            validate_non_negative_integer "${max_attempts}" \
+                "losetup detach retries" || return 1
+            if (( max_attempts < 1 )); then
+                max_attempts=1
+            fi
             if [[ -b "${loop_dev}" ]]; then
                 log_debug "Detaching loop device ${loop_dev}"
-                udevadm settle
-                losetup --detach "${loop_dev}" 2> /dev/null || true
+                local attempt=1
+                local detached=0
+                while (( attempt <= max_attempts )); do
+                    udevadm settle || log_warn \
+                        "udevadm settle failed before detaching ${loop_dev}"
+                    if losetup --detach "${loop_dev}"; then
+                        detached=1
+                        break
+                    fi
+                    if (( attempt < max_attempts )); then
+                        log_warn "Retrying losetup --detach ${loop_dev}" \
+                            "(attempt ${attempt}/${max_attempts})"
+                        sleep "${retry_delay}"
+                    fi
+                    ((attempt++))
+                done
+                if (( detached == 0 )); then
+                    log_error "Failed to detach loop device ${loop_dev}"
+                    return 1
+                fi
             fi
             local -a remaining_devices=()
             local dev
@@ -1562,16 +1595,22 @@ managed_losetup() {
 }
 
 managed_losetup_detach_all() {
+    local rc=0
     local i
     for (( i=${#_active_loop_devices[@]}-1; i>=0; i-- )); do
         local dev="${_active_loop_devices[$i]}"
         if [[ -b "${dev}" ]]; then
             log_debug "Detaching loop device ${dev}"
-            udevadm settle
-            losetup --detach "${dev}" 2> /dev/null || true
+            udevadm settle || log_warn \
+                "udevadm settle failed before detaching ${dev}"
+            if ! losetup --detach "${dev}"; then
+                log_warn "Failed to detach loop device ${dev}"
+                rc=1
+            fi
         fi
     done
     _active_loop_devices=()
+    return "${rc}"
 }
 
 
@@ -1621,33 +1660,56 @@ cleanup_secret_temp_paths() {
 
 managed_cleanup_all() {
     local exit_code="${?}"
+    set +e
     # Run failure hooks before unmounting so chroot build logs are still
     # accessible on disk when a build fails.
     if (( exit_code != 0 )); then
         local hook
         for hook in "${_failure_hooks[@]}"; do
-            "${hook}" "${exit_code}" || true
+            if ! "${hook}" "${exit_code}"; then
+                log_warn "Cleanup failure hook ${hook} failed"
+            fi
         done
     fi
-    cancel_ebuild_repositories_download
+    if ! cancel_ebuild_repositories_download; then
+        log_warn "Failed to cancel ebuild repositories download"
+    fi
     if declare -F cancel_binary_packages_mount > /dev/null 2>&1; then
-        cancel_binary_packages_mount
+        if ! cancel_binary_packages_mount; then
+            log_warn "Failed to cancel binary packages mount"
+        fi
     fi
     if declare -F cancel_binary_packages_upload > /dev/null 2>&1; then
-        cancel_binary_packages_upload
+        if ! cancel_binary_packages_upload; then
+            log_warn "Failed to cancel binary packages upload"
+        fi
     fi
     local i
     for (( i=${#_registered_mount_arrays[@]}-1; i>=0; i-- )); do
-        managed_unmount_all "${_registered_mount_arrays[$i]}" || true
+        if ! managed_unmount_all "${_registered_mount_arrays[$i]}"; then
+            log_warn "Failed to unmount ${_registered_mount_arrays[$i]}"
+        fi
     done
-    managed_cryptsetup_close_all
-    managed_losetup_detach_all
-    cleanup_ephemeral_gnupghome
-    cleanup_ansible_temp_dirs
-    if declare -F cleanup_binary_packages_dir > /dev/null 2>&1; then
-        cleanup_binary_packages_dir
+    if ! managed_cryptsetup_close_all; then
+        log_warn "Failed to close encrypted devices"
     fi
-    cleanup_secret_temp_paths
+    if ! managed_losetup_detach_all; then
+        log_warn "Failed to detach loop devices"
+    fi
+    if ! cleanup_ephemeral_gnupghome; then
+        log_warn "Failed to clean up ephemeral GnuPG directories"
+    fi
+    if ! cleanup_ansible_temp_dirs; then
+        log_warn "Failed to clean up Ansible temp directories"
+    fi
+    if declare -F cleanup_binary_packages_dir > /dev/null 2>&1; then
+        if ! cleanup_binary_packages_dir; then
+            log_warn "Failed to clean up binary packages directory"
+        fi
+    fi
+    if ! cleanup_secret_temp_paths; then
+        log_warn "Failed to clean up secret temp paths"
+    fi
     exit "${exit_code}"
 }
 trap managed_cleanup_all "EXIT"
@@ -2187,7 +2249,43 @@ cleanup_ephemeral_gnupghome() {
     _active_isolated_gnupghomes=()
 }
 
-# === S3 & Stage Archives ===
+# === Retry & S3 Stage Archives ===
+
+retry_command() {
+    if (( $# < 3 )); then
+        log_error "retry_command requires: <max_attempts> <base_delay> <cmd...>"
+        return 1
+    fi
+
+    local max_attempts="${1}"
+    local delay="${2}"
+    shift 2
+
+    validate_non_negative_integer "${max_attempts}" "max_attempts" || return 1
+    validate_non_negative_integer "${delay}" "base_delay" || return 1
+    if (( max_attempts < 1 )); then
+        log_error "retry_command max_attempts must be >= 1"
+        return 1
+    fi
+
+    local attempt=1
+    local rc=0
+    while (( attempt <= max_attempts )); do
+        rc=0
+        "${@}" && return 0 || rc="${?}"
+        if (( attempt < max_attempts )); then
+            log_warn "Command failed (attempt ${attempt}/${max_attempts}," \
+                "exit ${rc}); retrying in ${delay}s: ${1}"
+            if (( delay > 0 )); then
+                sleep "${delay}"
+            fi
+            delay=$(( delay * 2 ))
+        fi
+        attempt=$(( attempt + 1 ))
+    done
+
+    return "${rc}"
+}
 
 s3_rclone() {
     local secret_key="${S3_SECRET_ACCESS_KEY:-${S3_RO_SECRET_ACCESS_KEY}}"
@@ -2200,9 +2298,14 @@ s3_rclone() {
         RCLONE_S3_SECRET_ACCESS_KEY="${secret_key}" \
         rclone \
         --checkers "16" \
+        --contimeout "30s" \
+        --low-level-retries "10" \
         --multi-thread-streams "16" \
+        --retries "5" \
+        --retries-sleep "5s" \
         --s3-chunk-size "32M" \
         --s3-upload-concurrency "8" \
+        --timeout "5m" \
         --transfers "16" \
         --verbose \
         "${@}"
@@ -2960,13 +3063,59 @@ readonly VAR_CACHE_BINHOST_MOUNT_OPTIONS=\
 "${BTRFS_BASE_OPTS},nodev,nosuid,noexec"
 readonly SWAP_MOUNT_OPTIONS="defaults,noatime,nodev,nosuid,noexec"
 
+wait_for_partition_devices() {
+    if (( $# < 2 )); then
+        log_error \
+            "wait_for_partition_devices requires disk and partition paths"
+        return 1
+    fi
+    local disk_dev="${1}"
+    shift
+    local -a partitions=("${@}")
+    local timeout_seconds="${PARTITION_READY_TIMEOUT_SECONDS:-30}"
+    local poll_interval="${_PARTITION_READY_POLL_INTERVAL:-0.2}"
+    validate_non_negative_integer "${timeout_seconds}" \
+        "partition readiness timeout" || return 1
+
+    if ! partx --update "${disk_dev}"; then
+        log_warn "partx --update failed for ${disk_dev}"
+    fi
+    udevadm settle || log_warn "udevadm settle failed for ${disk_dev}"
+
+    local deadline=$(( SECONDS + timeout_seconds ))
+    local -a missing=()
+    local part
+    while true; do
+        missing=()
+        for part in "${partitions[@]}"; do
+            if [[ ! -b "${part}" ]]; then
+                missing+=("${part}")
+            fi
+        done
+        if (( ${#missing[@]} == 0 )); then
+            return 0
+        fi
+        if (( SECONDS >= deadline )); then
+            local IFS=" "
+            log_error "Timed out waiting for partition block devices on" \
+                "${disk_dev} after ${timeout_seconds}s: ${missing[*]}"
+            return 1
+        fi
+        sleep "${poll_interval}"
+        udevadm settle || true
+    done
+}
+
+_active_btrfs_setup_mounts=()
+
 prepare_target_subvolumes() {
     local root_target_dev="${1}"
     log_info "Creating Btrfs subvolumes on ${root_target_dev}"
 
     local btrfs_tmp_dir
     btrfs_tmp_dir="$(mktemp --directory)"
-    mount --types "btrfs" "${root_target_dev}" "${btrfs_tmp_dir}"
+    managed_mount "_active_btrfs_setup_mounts" \
+        --types "btrfs" "${root_target_dev}" "${btrfs_tmp_dir}"
     # Create subvolumes for system isolation. Mark binpkgs and binhost with +C
     # (nodatacow) to avoid compression overhead on pre-compressed packages and
     # isolate high-churn package caches from root snapshots.
@@ -2986,7 +3135,7 @@ prepare_target_subvolumes() {
         '$NF == "@" {print $2}')"
     btrfs subvolume set-default "${root_subvol_id}" "${btrfs_tmp_dir}"
 
-    umount "${btrfs_tmp_dir}"
+    managed_unmount_all "_active_btrfs_setup_mounts"
     remove_directory "${btrfs_tmp_dir}"
 }
 
