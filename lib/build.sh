@@ -287,7 +287,7 @@ import_signing_key() {
         return 1
     fi
 
-    gpg --import --quiet <<< "${SIGNING_KEY}"
+    gpg --batch --import --quiet <<< "${SIGNING_KEY}"
 
     printf "%s\n" "${_signing_key_fingerprint}:6:" | \
         gpg --batch --import-ownertrust --quiet

@@ -1709,17 +1709,20 @@ _sync_ebuild_repository() {
         log_info "Updating ${repo_name} in ${repo_dir}"
         if _can_sync_repo_as_portage "${parent_dir}" \
             && _is_portage_owned_repo "${repo_dir}"; then
-            GIT_CONFIG_GLOBAL=/dev/null \
-                HOME=/nonexistent \
-                XDG_CONFIG_HOME=/nonexistent \
-                setpriv --clear-groups --regid=250 --reuid=250 \
-                git -C "${repo_dir}" fetch --depth 1 --no-tags origin \
-                && GIT_CONFIG_GLOBAL=/dev/null \
-                    HOME=/nonexistent \
-                    XDG_CONFIG_HOME=/nonexistent \
-                    setpriv --clear-groups --regid=250 --reuid=250 \
-                    git -C "${repo_dir}" -c checkout.workers=0 \
-                        reset --hard FETCH_HEAD
+            (
+                cd "${parent_dir}" \
+                    && GIT_CONFIG_GLOBAL=/dev/null \
+                        HOME=/nonexistent \
+                        XDG_CONFIG_HOME=/nonexistent \
+                        setpriv --clear-groups --regid=250 --reuid=250 \
+                        git -C "${repo_dir}" fetch --depth 1 --no-tags origin \
+                    && GIT_CONFIG_GLOBAL=/dev/null \
+                        HOME=/nonexistent \
+                        XDG_CONFIG_HOME=/nonexistent \
+                        setpriv --clear-groups --regid=250 --reuid=250 \
+                        git -C "${repo_dir}" -c checkout.workers=0 \
+                            reset --hard FETCH_HEAD
+            )
         else
             git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
                 fetch --depth 1 --no-tags origin \
@@ -1732,12 +1735,15 @@ _sync_ebuild_repository() {
     else
         log_info "Cloning ${repo_url} into ${repo_dir}"
         if _can_sync_repo_as_portage "${parent_dir}"; then
-            GIT_CONFIG_GLOBAL=/dev/null \
-                HOME=/nonexistent \
-                XDG_CONFIG_HOME=/nonexistent \
-                setpriv --clear-groups --regid=250 --reuid=250 \
-                git -c checkout.workers=0 clone --depth 1 --no-tags --quiet \
-                "${repo_url}" "${repo_dir}"
+            (
+                cd "${parent_dir}" \
+                    && GIT_CONFIG_GLOBAL=/dev/null \
+                        HOME=/nonexistent \
+                        XDG_CONFIG_HOME=/nonexistent \
+                        setpriv --clear-groups --regid=250 --reuid=250 \
+                        git -c checkout.workers=0 clone --depth 1 --no-tags --quiet \
+                        "${repo_url}" "${repo_dir}"
+            )
         else
             git -c checkout.workers=0 clone --depth 1 --no-tags --quiet \
                 "${repo_url}" "${repo_dir}" || return 1
