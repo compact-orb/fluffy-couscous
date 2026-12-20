@@ -226,6 +226,31 @@ prepare_chroot_environment() {
         "${mount_binpkgs}"
 }
 
+prepare_stage3_mounts_and_keys() {
+    local stage_dir="${1}"
+    local profile="${2}"
+    local configure_stage3_portage="${3:-0}"
+
+    start_binary_packages_mount "${profile}" || return 1
+
+    if (( configure_stage3_portage == 1 )); then
+        if ! create_directory "${stage_dir}/etc/portage" \
+            || ! configure_portage "${stage_dir}" "${profile}" "stage3"; then
+            cancel_binary_packages_mount
+            return 1
+        fi
+    fi
+
+    if ! mount_repos "${stage_dir}" \
+        || ! install_portage_gpg_key "${stage_dir}" \
+        || ! install_secureboot_keys "${stage_dir}"; then
+        cancel_binary_packages_mount
+        return 1
+    fi
+
+    finish_binary_packages_mount "${stage_dir}"
+}
+
 prepare_stage_environment() {
     local stage_dir="${1}"
     local profile="${2}"
@@ -247,21 +272,7 @@ prepare_stage_environment() {
         fi
         log_info "Resuming on mounted filesystem for ${profile}"
 
-        start_binary_packages_mount "${profile}" || return 1
-
-        if ! mount_repos "${stage_dir}"; then
-            cancel_binary_packages_mount
-            return 1
-        fi
-        if ! install_portage_gpg_key "${stage_dir}"; then
-            cancel_binary_packages_mount
-            return 1
-        fi
-        if ! install_secureboot_keys "${stage_dir}"; then
-            cancel_binary_packages_mount
-            return 1
-        fi
-        finish_binary_packages_mount "${stage_dir}"
+        prepare_stage3_mounts_and_keys "${stage_dir}" "${profile}"
     else
         force_remove "${criu_dir}"
         prepare_chroot_environment \
@@ -311,6 +322,91 @@ _upload_binpkgs_with_publish() {
     fi
 
     unmount_binary_packages
+}
+
+handle_bootstrap_timeout() {
+    local target_dir="${1}"
+    local profile="${2}"
+    local timeout="${3}"
+    local resume_id="${4}"
+    local no_resume_save="${5:-0}"
+    local phase_label="${6}"
+    local resume_stage="${7}"
+    shift 7
+    local -a prior_stages=("${@}")
+
+    log_warn "${phase_label} timed out (${timeout} budget)"
+    if [[ -n "${resume_id}" ]] && (( no_resume_save == 0 )); then
+        unmount_repos || exit 1
+        publish_resume_stage "${target_dir}" "${profile}" \
+            "${resume_id}" "${resume_stage}" || exit 1
+        if (( ${#prior_stages[@]} > 0 )); then
+            if ! clear_resume_stage "${profile}" "${resume_id}" \
+                "${prior_stages[@]}"; then
+                log_warn "Failed to clear prior ${resume_stage} resume" \
+                    "snapshots; continuing ${resume_stage} handoff"
+            fi
+        fi
+        exit 0
+    fi
+
+    if ! unmount_repos; then
+        log_warn "Failed to unmount ebuild repositories after" \
+            "${phase_label} timeout"
+    fi
+    if (( no_resume_save == 1 )); then
+        log_error "Final attempt timed out during ${phase_label};" \
+            "skipping resume snapshot upload"
+        if [[ -n "${resume_id}" ]]; then
+            if ! clear_resume_stage "${profile}" "${resume_id}" \
+                "${resume_stage}" "${prior_stages[@]}"; then
+                log_warn "Failed to clear ${resume_stage} resume" \
+                    "snapshots; continuing timeout cleanup"
+            fi
+        fi
+    fi
+    exit 124
+}
+
+_finalize_failed_build_cleanup() {
+    local target_dir="${1}" exit_code="${2}" label="${3}"
+    upload_portage_failure_logs "${exit_code}" \
+        || log_warn "Failed to upload Portage failure logs"
+    force_remove "${target_dir}" \
+        || log_warn "Failed to remove ${label} directory ${target_dir}"
+    local criu_dir=""
+    if criu_dir="$(get_criu_dir "${target_dir}")"; then
+        force_remove "${criu_dir}" \
+            || log_warn "Failed to remove CRIU directory ${criu_dir}"
+    else
+        log_warn "Failed to resolve CRIU directory for ${target_dir}"
+    fi
+}
+
+handle_bootstrap_failure() {
+    local target_dir="${1}"
+    local profile="${2}"
+    local resume_id="${3}"
+    local exit_code="${4}"
+    shift 4
+    local -a resume_stages=("${@}")
+
+    if [[ -n "${resume_id}" ]] && (( ${#resume_stages[@]} > 0 )); then
+        if ! clear_resume_stage "${profile}" "${resume_id}" \
+            "${resume_stages[@]}"; then
+            log_warn "Failed to clear resume snapshots for" \
+                "${profile} (${resume_id}); continuing failure cleanup"
+        fi
+    fi
+    if ! unmount_repos; then
+        log_warn "Failed to unmount ebuild repositories after" \
+            "bootstrap failure"
+    fi
+    if ! unmount_signing_keys; then
+        log_warn "Failed to unmount signing keys after bootstrap failure"
+    fi
+    _finalize_failed_build_cleanup "${target_dir}" "${exit_code}" "bootstrap"
+    exit "${exit_code}"
 }
 
 handle_build_timeout() {
@@ -387,20 +483,7 @@ handle_build_failure() {
     if ! remove_portage_configuration "${stage_dir}"; then
         log_warn "Failed to remove Portage configuration after build failure"
     fi
-    if ! upload_portage_failure_logs "${exit_code}"; then
-        log_warn "Failed to upload Portage failure logs"
-    fi
-    if ! force_remove "${stage_dir}"; then
-        log_warn "Failed to remove stage directory ${stage_dir}"
-    fi
-    local criu_dir=""
-    if criu_dir="$(get_criu_dir "${stage_dir}")"; then
-        if ! force_remove "${criu_dir}"; then
-            log_warn "Failed to remove CRIU directory ${criu_dir}"
-        fi
-    else
-        log_warn "Failed to resolve CRIU directory for ${stage_dir}"
-    fi
+    _finalize_failed_build_cleanup "${stage_dir}" "${exit_code}" "stage"
     exit "${exit_code}"
 }
 

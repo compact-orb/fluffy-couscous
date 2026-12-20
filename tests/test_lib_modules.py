@@ -64,6 +64,30 @@ class TestLibModules(unittest.TestCase):
             ),
         )
 
+    def test_domain_modules_stay_bounded(self) -> None:
+        strict_build_caps = {
+            "binpkgs-mount.sh": 450,
+            "binpkgs-upload.sh": 450,
+            "criu-timeout.sh": 450,
+            "criu.sh": 450,
+        }
+        for directory, default_cap in (("common", 550), ("build", 550)):
+            modules = sorted((REPO_ROOT / "lib" / directory).glob("*.sh"))
+            self.assertTrue(modules, f"Expected modules under lib/{directory}/")
+            for module in modules:
+                cap = (
+                    strict_build_caps.get(module.name, default_cap)
+                    if directory == "build"
+                    else default_cap
+                )
+                lines = module.read_text(encoding="utf-8").splitlines()
+                rel = module.relative_to(REPO_ROOT)
+                self.assertLess(
+                    len(lines),
+                    cap,
+                    msg=f"{rel} has {len(lines)} lines (expected < {cap})",
+                )
+
     def test_domain_modules_have_no_load_time_traps_or_readonly(self) -> None:
         modules = sorted((REPO_ROOT / "lib" / "common").glob("*.sh")) + sorted(
             (REPO_ROOT / "lib" / "build").glob("*.sh")

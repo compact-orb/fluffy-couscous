@@ -38,7 +38,7 @@ ATTEMPT_ACTION_YML = ATTEMPT_ACTION_DIR / "action.yml"
 INIT_BTRFS_SH = ATTEMPT_ACTION_DIR / "init-btrfs.sh"
 RESTORE_RESUME_SH = ATTEMPT_ACTION_DIR / "restore-resume.sh"
 RUN_ATTEMPT_SH = ATTEMPT_ACTION_DIR / "run-attempt.sh"
-BINPKGS_LIB_SH = REPO_ROOT / "lib" / "build" / "binpkgs.sh"
+BINPKGS_LIB_SH = REPO_ROOT / "lib" / "build" / "binpkgs-mount.sh"
 
 
 class TestPublishResumeStage(unittest.TestCase):
