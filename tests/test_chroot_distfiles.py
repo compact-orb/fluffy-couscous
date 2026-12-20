@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import stat
@@ -330,7 +329,9 @@ wait "${{_binpkg_refresh_pid}}" || true
         )
 
     def test_publish_stage_archive_keeps_var_cache_excluded(self) -> None:
-        text = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
+        text = (REPO_ROOT / "lib" / "build" / "stages.sh").read_text(
+            encoding="utf-8"
+        )
         match = re.search(
             r"^publish_stage_archive\(\) \{.*?^\}",
             text,

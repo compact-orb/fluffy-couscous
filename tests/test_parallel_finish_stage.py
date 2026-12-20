@@ -14,7 +14,6 @@ from pathlib import Path
 try:
     from tests.helpers import (
         BUILD_SH,
-        COMMON_SH,
         REPO_ROOT,
         assert_pid_exited,
         base_s3_prelude,
@@ -24,7 +23,6 @@ try:
 except ModuleNotFoundError:
     from helpers import (
         BUILD_SH,
-        COMMON_SH,
         REPO_ROOT,
         assert_pid_exited,
         base_s3_prelude,
@@ -349,14 +347,13 @@ class TestBootstrapSingleBatchedResumeDelete(unittest.TestCase):
             root = Path(tmp)
             repo_dir = root / "repo"
             (repo_dir / "bin").mkdir(parents=True)
-            (repo_dir / "lib").mkdir()
+            shutil.copytree(REPO_ROOT / "lib", repo_dir / "lib")
             (repo_dir / "config").mkdir()
 
             shutil.copy2(
                 REPO_ROOT / "bin" / "bootstrap.sh",
                 repo_dir / "bin" / "bootstrap.sh",
             )
-            shutil.copy2(COMMON_SH, repo_dir / "lib" / "common.sh")
             shutil.copy2(
                 REPO_ROOT / "config" / "env", repo_dir / "config" / "env"
             )

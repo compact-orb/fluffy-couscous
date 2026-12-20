@@ -86,11 +86,9 @@ def prepare_isolated_workdir(root: Path) -> tuple[Path, Path, Path]:
     """Create an isolated WORK_DIR so BUILD_DIR stays inside root."""
     work_dir = root / "work"
     lib_dir = work_dir / "lib"
-    lib_dir.mkdir(parents=True)
+    shutil.copytree(REPO_ROOT / "lib", lib_dir)
     common_copy = lib_dir / "common.sh"
     build_copy = lib_dir / "build.sh"
-    shutil.copy2(COMMON_SH, common_copy)
-    shutil.copy2(BUILD_SH, build_copy)
     for subdir in ("config", "keys", "portage"):
         os.symlink(REPO_ROOT / subdir, work_dir / subdir)
     return work_dir / "build", common_copy, build_copy

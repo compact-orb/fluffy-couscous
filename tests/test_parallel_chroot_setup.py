@@ -11,7 +11,6 @@ from pathlib import Path
 
 try:
     from tests.helpers import (
-        BUILD_SH,
         COMMON_SH,
         REPO_ROOT,
         prepare_isolated_workdir,
@@ -19,7 +18,6 @@ try:
     )
 except ModuleNotFoundError:
     from helpers import (
-        BUILD_SH,
         COMMON_SH,
         REPO_ROOT,
         prepare_isolated_workdir,
@@ -1420,10 +1418,15 @@ false
 
 class TestParallelChrootSetupStatic(unittest.TestCase):
     def test_all_workflows_use_concurrent_prefetch_helpers(self) -> None:
-        build_lib_text = BUILD_SH.read_text(encoding="utf-8")
-        self.assertIn("prepare_chroot_environment \\", build_lib_text)
-        self.assertIn("start_binary_packages_mount()", build_lib_text)
-        self.assertIn("finish_binary_packages_mount()", build_lib_text)
+        lifecycle_text = (
+            REPO_ROOT / "lib" / "build" / "lifecycle.sh"
+        ).read_text(encoding="utf-8")
+        binpkgs_text = (
+            REPO_ROOT / "lib" / "build" / "binpkgs.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("prepare_chroot_environment \\", lifecycle_text)
+        self.assertIn("start_binary_packages_mount()", binpkgs_text)
+        self.assertIn("finish_binary_packages_mount()", binpkgs_text)
 
         # bin/build.sh and bin/update.sh both use init_stage_build ->
         # prepare_stage_environment -> prepare_chroot_environment.
@@ -1433,10 +1436,12 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
 
         # Image builders use prepare_chroot_environment directly or via
         # build_cloud_disk_image.
-        build_sh_text = BUILD_SH.read_text(encoding="utf-8")
-        cloud_start = build_sh_text.index("build_cloud_disk_image() {")
-        cloud_end = build_sh_text.index("\n}\n", cloud_start)
-        cloud_helper = build_sh_text[cloud_start:cloud_end]
+        images_sh_text = (
+            REPO_ROOT / "lib" / "build" / "images.sh"
+        ).read_text(encoding="utf-8")
+        cloud_start = images_sh_text.index("build_cloud_disk_image() {")
+        cloud_end = images_sh_text.index("\n}\n", cloud_start)
+        cloud_helper = images_sh_text[cloud_start:cloud_end]
         self.assertIn("prepare_chroot_environment", cloud_helper)
         self.assertNotIn("fetch_project_stage", cloud_helper)
 
@@ -1476,22 +1481,21 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
         )
 
     def test_disk_image_builders_start_binpkg_mount_after_unshare(self) -> None:
-        build_sh_text = BUILD_SH.read_text(encoding="utf-8")
-        reexec_start = build_sh_text.index(
+        images_sh_text = (
+            REPO_ROOT / "lib" / "build" / "images.sh"
+        ).read_text(encoding="utf-8")
+        reexec_start = images_sh_text.index(
             "reexec_private_mount_namespace() {"
         )
-        reexec_end = build_sh_text.index("\n}\n", reexec_start)
+        reexec_end = images_sh_text.index("\n}\n", reexec_start)
         self.assertIn(
             "unshare --mount --propagation private",
-            build_sh_text[reexec_start:reexec_end],
+            images_sh_text[reexec_start:reexec_end],
         )
 
-        cloud_start = build_sh_text.index("build_cloud_disk_image() {")
-        cloud_end = build_sh_text.index("\n}\n", cloud_start)
-        cloud_helper = build_sh_text[cloud_start:cloud_end]
-        self.assertIn("truncate ", cloud_helper)
-        self.assertIn("managed_losetup ", cloud_helper)
-        self.assertIn("prepare_chroot_environment", cloud_helper)
+        self.assertIn("truncate ", images_sh_text)
+        self.assertIn("managed_losetup ", images_sh_text)
+        self.assertIn("prepare_chroot_environment", images_sh_text)
 
         disk_builders = (
             REPO_ROOT / "bin" / "build-gce.sh",

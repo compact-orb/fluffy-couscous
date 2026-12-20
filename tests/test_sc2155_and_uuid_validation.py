@@ -224,7 +224,7 @@ class TestSC2155StaticCheck(unittest.TestCase):
     def test_no_sc2155_in_bin_or_lib(self) -> None:
         shell_files = sorted(
             list((REPO_ROOT / "bin").glob("*.sh"))
-            + list((REPO_ROOT / "lib").glob("*.sh"))
+            + list((REPO_ROOT / "lib").rglob("*.sh"))
         )
         self.assertTrue(shell_files, "Expected bin/*.sh and lib/*.sh files")
         all_violations: list[str] = []

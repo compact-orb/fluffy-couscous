@@ -142,10 +142,12 @@ class TestPersistReposStatic(unittest.TestCase):
         self.assertLess(finalize_pos, unmount_pos)
 
     def test_callers_preserve_call_order(self) -> None:
-        common_text = COMMON_SH.read_text(encoding="utf-8")
+        target_text = (REPO_ROOT / "lib" / "common" / "target.sh").read_text(
+            encoding="utf-8"
+        )
         func_match = re.search(
             r"finalize_target_portage\(\) \{(.*?)\n\}",
-            common_text,
+            target_text,
             flags=re.DOTALL,
         )
         self.assertIsNotNone(func_match)
@@ -169,10 +171,11 @@ class TestPersistReposStatic(unittest.TestCase):
                 text = script_path.read_text(encoding="utf-8")
                 self.assertIn("build_cloud_disk_image", text)
 
-        build_sh = (REPO_ROOT / "lib" / "build.sh").read_text(encoding="utf-8")
-        cloud_start = build_sh.index("build_cloud_disk_image() {")
-        cloud_end = build_sh.index("\n}\n", cloud_start)
-        cloud_body = build_sh[cloud_start:cloud_end]
+        images_sh = (
+            REPO_ROOT / "lib" / "build" / "images.sh"
+        ).read_text(encoding="utf-8")
+        disk_start = images_sh.index("_cloud_image_prepare_disk() {")
+        cloud_body = images_sh[disk_start:]
         self.assertIn(
             'local repo_staging_dir="${target_root}/var/db/.repos-tmp"',
             cloud_body,
