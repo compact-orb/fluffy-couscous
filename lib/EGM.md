@@ -324,7 +324,12 @@ individually with no load-time traps or `readonly` mutations.
     `finalize_target_image`.
 - **OverlayFS binpkgs (`lib/build/binpkgs.sh`)**:
   - `get_host_binpkgs_dir`, `_terminate_binpkg_mount_process`,
-    `cleanup_binary_packages_dir`, `_adopt_prewarmed_binpkg_mount`.
+    `cleanup_binary_packages_dir`, `_adopt_prewarmed_binpkg_mount`,
+    `_binpkg_rclone_mount_args`, `_binpkg_rclone_mount`,
+    `_binpkg_start_vfs_refresh`, `prewarm_binary_packages_mount` (shared
+    read-only `s3_rclone mount` flag list and `vfs/refresh` helpers reused by
+    both `start_binary_packages_mount` and
+    `.github/actions/run-resumable-attempt/restore-resume.sh`).
   - `start_binary_packages_mount(profile)`: idempotent for the active
     `_binpkg_mount_profile` and fails on mismatched profiles while mounted;
     creates `lower`, `upper` `+C`, `work` `+C`, `merged`, `rc.sock`, and

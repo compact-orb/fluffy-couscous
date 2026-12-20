@@ -17,51 +17,14 @@ import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SETUP_TOOLS_YML = (
-    REPO_ROOT / ".github" / "actions" / "setup-tools" / "action.yml"
-)
+SETUP_TOOLS_DIR = REPO_ROOT / ".github" / "actions" / "setup-tools"
+SETUP_TOOLS_YML = SETUP_TOOLS_DIR / "action.yml"
+DIGESTS_SH = SETUP_TOOLS_DIR / "digests.sh"
+RESOLVE_DIGESTS_SH = SETUP_TOOLS_DIR / "resolve-digests.sh"
+INSTALL_TOOLS_SH = SETUP_TOOLS_DIR / "install-tools.sh"
 RESUMABLE_ATTEMPT_YML = (
     REPO_ROOT / ".github" / "actions" / "run-resumable-attempt" / "action.yml"
 )
-
-
-def extract_step_run_script(action_path: Path, step_name: str) -> str:
-    """Extract the `run: |` block for a named step from a composite action."""
-    lines = action_path.read_text(encoding="utf-8").splitlines()
-    in_step = False
-    in_run = False
-    run_indent = 0
-    script_lines: list[str] = []
-
-    for line in lines:
-        if not in_step:
-            if re.match(rf"^\s*-\s+name:\s*{re.escape(step_name)}\s*$", line):
-                in_step = True
-            continue
-
-        if not in_run:
-            if re.match(r"^\s*-\s+(?:name|uses|if):", line):
-                break
-            match = re.match(r"^(\s*)run:\s*\|\s*$", line)
-            if match:
-                in_run = True
-                run_indent = len(match.group(1)) + 2
-            continue
-
-        if line.strip() == "":
-            script_lines.append("")
-            continue
-
-        leading = len(line) - len(line.lstrip(" "))
-        if leading < run_indent:
-            break
-        script_lines.append(line[run_indent:])
-
-    if not script_lines:
-        raise AssertionError(
-            f"Could not extract run script for step {step_name!r}"
-        )
-    return "\n".join(script_lines) + "\n"
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -79,16 +42,8 @@ class TestSetupToolsVerification(unittest.TestCase):
         self.dl_fixtures.mkdir()
         self.aria2c_log = self.tmp / "aria2c.log"
 
-        self.install_script = self.tmp / "install_dependencies.sh"
-        self.install_script.write_text(
-            extract_step_run_script(SETUP_TOOLS_YML, "Install Verified Tools"),
-            encoding="utf-8",
-        )
-        self.resolve_script = self.tmp / "resolve_digests.sh"
-        self.resolve_script.write_text(
-            extract_step_run_script(SETUP_TOOLS_YML, "Resolve Tool Digests"),
-            encoding="utf-8",
-        )
+        self.install_script = INSTALL_TOOLS_SH
+        self.resolve_script = RESOLVE_DIGESTS_SH
 
         self._install_sudo_shim()
         self._install_aria2c_shim()
@@ -162,7 +117,7 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
         if env_overrides:
             env.update(env_overrides)
         return subprocess.run(
-            ["bash", str(self.install_script)],
+            [str(self.install_script)],
             capture_output=True,
             check=False,
             env=env,
@@ -352,7 +307,7 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
                 }
             )
             res = subprocess.run(
-                ["bash", str(self.resolve_script)],
+                [str(self.resolve_script)],
                 capture_output=True,
                 check=False,
                 env=env,
@@ -375,7 +330,7 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
             }
         )
         res = subprocess.run(
-            ["bash", str(self.resolve_script)],
+            [str(self.resolve_script)],
             capture_output=True,
             check=False,
             env=env,
@@ -390,7 +345,34 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
         setup_text = SETUP_TOOLS_YML.read_text(encoding="utf-8")
         self.assertIn("steps.digests.outputs.rclone-prefix", setup_text)
         self.assertIn("steps.digests.outputs.storageto-prefix", setup_text)
-        self.assertIn("sha256sum --check", setup_text)
+        self.assertIn(
+            '"${{ github.action_path }}/resolve-digests.sh"', setup_text
+        )
+        self.assertIn(
+            '"${{ github.action_path }}/install-tools.sh"', setup_text
+        )
+        for env_key in (
+            "TOOL_RCLONE_VERSION",
+            "TOOL_RCLONE_ARCHIVE_SHA256",
+            "TOOL_RCLONE_SHA256",
+            "TOOL_STORAGETO_VERSION",
+            "TOOL_STORAGETO_ARCHIVE_SHA256",
+            "TOOL_STORAGETO_SHA256",
+            "INSTALL_STORAGETO",
+            "RUNNER_ARCH",
+        ):
+            self.assertIn(f"{env_key}:", setup_text)
+
+        install_text = INSTALL_TOOLS_SH.read_text(encoding="utf-8")
+        resolve_text = RESOLVE_DIGESTS_SH.read_text(encoding="utf-8")
+        digests_text = DIGESTS_SH.read_text(encoding="utf-8")
+        self.assertIn("sha256sum --check", install_text)
+        self.assertIn("resolve_tool_digests", resolve_text)
+        self.assertIn("resolve_tool_digests", install_text)
+        self.assertIn("rclone:v1.75.2:amd64)", digests_text)
+        self.assertNotIn("ed7ab1f17876", setup_text)
+        self.assertNotIn("ed7ab1f17876", resolve_text)
+        self.assertNotIn("ed7ab1f17876", install_text)
 
         attempt_text = RESUMABLE_ATTEMPT_YML.read_text(encoding="utf-8")
         self.assertNotIn('sudo cp "${HOME}/.cache/tools/', attempt_text)

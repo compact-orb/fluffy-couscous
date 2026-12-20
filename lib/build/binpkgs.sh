@@ -144,6 +144,105 @@ _adopt_prewarmed_binpkg_mount() {
     fi
 }
 
+# Shared rclone mount flags for read-only S3 binary package mounts.
+_binpkg_rclone_mount_args() {
+    local rc_sock="${1}"
+    # shellcheck disable=SC2178 # Nameref targets caller array variable.
+    local -n out_args="${2}"
+    out_args=(
+        --attr-timeout "24h"
+        --buffer-size "64M"
+        --dir-cache-time "24h"
+        --poll-interval "0"
+        --rc
+        --rc-addr "unix://${rc_sock}"
+        --rc-no-auth
+        --read-only
+        --vfs-cache-max-age "24h"
+        --vfs-cache-mode "full"
+        --vfs-read-ahead "128M"
+    )
+}
+
+_binpkg_rclone_mount() {
+    local repo_profile="${1}"
+    local rc_sock="${2}"
+    local lowerdir="${3}"
+    shift 3
+
+    local -a mount_args=()
+    _binpkg_rclone_mount_args "${rc_sock}" mount_args
+    s3_rclone mount "${mount_args[@]}" "${@}" \
+        ":s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}" "${lowerdir}"
+}
+
+_binpkg_start_vfs_refresh() {
+    local rc_sock="${1}"
+    local async_mode="${2:-0}"
+
+    if (( async_mode == 1 )); then
+        sudo rclone rc --unix-socket "${rc_sock}" \
+            "vfs/refresh" "recursive=true" "_async=true"
+    else
+        rclone rc --no-output --unix-socket "${rc_sock}" \
+            "vfs/refresh" "recursive=true"
+    fi
+}
+
+# Pre-warms a root-owned daemon rclone mount and async vfs/refresh under a
+# caller-created host directory so resume restoration overlaps with S3 listing.
+prewarm_binary_packages_mount() {
+    local repo_profile="${1}"
+    local binpkgs_dir="${2}"
+
+    local lowerdir="${binpkgs_dir}/lower"
+    local rc_sock="${binpkgs_dir}/rc.sock"
+    local mount_log="${binpkgs_dir}/rclone-mount.log"
+    local pid_file="${binpkgs_dir}/rclone-mount.pid"
+    local job_file="${binpkgs_dir}/vfs-refresh.jobid"
+    sudo mkdir --parents "${lowerdir}"
+
+    log_info "Pre-warming binary packages mount at ${lowerdir}"
+    if ! sudo --preserve-env=S3_SECRET_ACCESS_KEY \
+        bash -euo pipefail -c '
+            source "${1}/lib/common.sh"
+            source "${1}/lib/build/binpkgs.sh"
+            _binpkg_rclone_mount "${2}" "${3}" "${5}" \
+                --daemon --daemon-timeout "30s" --log-file "${4}" \
+                --rc-job-expire-duration "1h"
+        ' _ "${WORK_DIR}" "${repo_profile}" "${rc_sock}" "${mount_log}" \
+        "${lowerdir}"; then
+        if sudo test -s "${mount_log}"; then
+            log_warn "rclone mount output:"
+            sudo tail --lines=50 "${mount_log}" >&2 || true
+        fi
+        return 1
+    fi
+
+    local mount_pid_json mount_pid
+    mount_pid_json="$(sudo rclone rc --unix-socket "${rc_sock}" "core/pid")"
+    mount_pid="$(python3 -c \
+        'import json, sys; print(json.load(sys.stdin)["pid"])' \
+        <<< "${mount_pid_json}")"
+    validate_non_negative_integer "${mount_pid}" "rclone mount PID" || return 1
+    if (( 10#${mount_pid} <= 0 )); then
+        log_error "Invalid rclone mount PID: ${mount_pid}"
+        return 1
+    fi
+    printf '%s\n' "$(( 10#${mount_pid} ))" \
+        | sudo tee "${pid_file}" > /dev/null
+
+    local refresh_json refresh_job_id
+    refresh_json="$(_binpkg_start_vfs_refresh "${rc_sock}" 1)"
+    refresh_job_id="$(python3 -c \
+        'import json, sys; print(json.load(sys.stdin)["jobid"])' \
+        <<< "${refresh_json}")"
+    validate_non_negative_integer "${refresh_job_id}" \
+        "rclone rc job ID" || return 1
+    printf '%s\n' "${refresh_job_id}" \
+        | sudo tee "${job_file}" > /dev/null
+}
+
 # Mounts the remote S3 binary package directory read-only via rclone and starts
 # an asynchronous vfs/refresh warmup so metadata pre-loading overlaps with
 # stage extraction and ebuild repository cloning.
@@ -207,13 +306,7 @@ start_binary_packages_mount() {
     force_remove "${mount_log}"
     force_remove "${pid_file}"
     log_info "Mounting ${lowerdir}"
-    s3_rclone mount --attr-timeout "24h" --buffer-size "64M" \
-        --dir-cache-time "24h" --poll-interval "0" --rc \
-        --rc-addr "unix://${rc_sock}" --rc-no-auth --read-only \
-        --vfs-cache-max-age "24h" \
-        --vfs-cache-mode "full" \
-        --vfs-read-ahead "128M" \
-        ":s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}" "${lowerdir}" \
+    _binpkg_rclone_mount "${repo_profile}" "${rc_sock}" "${lowerdir}" \
         > "${mount_log}" 2>&1 &
     local mount_pid="${!}"
 
@@ -260,8 +353,7 @@ start_binary_packages_mount() {
     # Pre-load the FUSE directory cache asynchronously so Portage does not
     # stall listing S3 directories one by one.
     log_info "Pre-loading metadata for ${lowerdir}"
-    rclone rc --no-output --unix-socket "${rc_sock}" "vfs/refresh" \
-        "recursive=true" &
+    _binpkg_start_vfs_refresh "${rc_sock}" 0 &
     _binpkg_refresh_pid="${!}"
 }
 

@@ -23,7 +23,12 @@ ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 PIPELINE_YML = WORKFLOWS_DIR / "_resumable-pipeline.yml"
 PROFILE_YML = WORKFLOWS_DIR / "_resumable-profile.yml"
 LEGACY_ATTEMPT_YML = WORKFLOWS_DIR / "_resumable-attempt.yml"
-ATTEMPT_ACTION_YML = ACTIONS_DIR / "run-resumable-attempt" / "action.yml"
+ATTEMPT_ACTION_DIR = ACTIONS_DIR / "run-resumable-attempt"
+ATTEMPT_ACTION_YML = ATTEMPT_ACTION_DIR / "action.yml"
+INIT_BTRFS_SH = ATTEMPT_ACTION_DIR / "init-btrfs.sh"
+RESTORE_RESUME_SH = ATTEMPT_ACTION_DIR / "restore-resume.sh"
+RUN_ATTEMPT_SH = ATTEMPT_ACTION_DIR / "run-attempt.sh"
+BINPKGS_LIB_SH = REPO_ROOT / "lib" / "build" / "binpkgs.sh"
 
 
 class TestPublishResumeStage(unittest.TestCase):
@@ -825,28 +830,45 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         self.assertNotIn("Reinstall Verified Tools", text)
         self.assertNotIn("/mnt/btrfs/usr/local", text)
         self.assertIn(
-            'sudo mount --bind /mnt/btrfs/workspace "${GITHUB_WORKSPACE}"',
-            text,
+            '"${{ github.action_path }}/init-btrfs.sh"', text
         )
+        self.assertIn(
+            '"${{ github.action_path }}/restore-resume.sh"', text
+        )
+        self.assertIn(
+            '"${{ github.action_path }}/run-attempt.sh"', text
+        )
+        for script_path in (INIT_BTRFS_SH, RESTORE_RESUME_SH):
+            script_text = script_path.read_text(encoding="utf-8")
+            self.assertIn(
+                'sudo mount --bind /mnt/btrfs/workspace "${GITHUB_WORKSPACE}"',
+                script_text,
+            )
 
     def test_composite_action_preserves_resume_stage_file_and_outputs(
         self,
     ) -> None:
         text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        run_text = RUN_ATTEMPT_SH.read_text(encoding="utf-8")
         self.assertIn("using: composite", text)
         self.assertIn(
             "RESUME_STAGE_FILE: ${{ runner.temp }}/resume-stage", text
         )
+        self.assertIn("GITHUB_RUN_ID: ${{ github.run_id }}", text)
         self.assertIn("CRIU_CPU_CLAMP,RESUME_STAGE_FILE", text)
-        self.assertIn("sudo --preserve-env=${SUDO_PRESERVE_ENV}", text)
-        self.assertIn('echo "has_resume=true" >> "${GITHUB_OUTPUT}"', text)
-        self.assertIn('echo "has_resume=false" >> "${GITHUB_OUTPUT}"', text)
+        self.assertIn('sudo --preserve-env="${SUDO_PRESERVE_ENV}"', run_text)
+        self.assertIn('echo "has_resume=true" >> "${GITHUB_OUTPUT}"', run_text)
         self.assertIn(
-            'echo "resume_stage=${resume_stage}" >> "${GITHUB_OUTPUT}"', text
+            'echo "has_resume=false" >> "${GITHUB_OUTPUT}"', run_text
+        )
+        self.assertIn(
+            'echo "resume_stage=${resume_stage}" >> "${GITHUB_OUTPUT}"',
+            run_text,
         )
         self.assertIn("value: ${{ steps.run.outputs.has_resume }}", text)
         self.assertIn("value: ${{ steps.run.outputs.resume_stage }}", text)
         self.assertNotIn("has_resume_stage", text)
+        self.assertNotIn("has_resume_stage", run_text)
         # Ensure every run: step in the composite action sets shell: bash.
         run_steps = len(re.findall(r"^\s+run:", text, flags=re.MULTILINE))
         shell_steps = len(
@@ -855,10 +877,13 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         self.assertEqual(run_steps, shell_steps)
 
     def test_composite_action_restores_sparse_tar_resume_image(self) -> None:
-        text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        action_text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        text = RESTORE_RESUME_SH.read_text(encoding="utf-8")
+        binpkgs_text = BINPKGS_LIB_SH.read_text(encoding="utf-8")
+        self.assertIn("RESUME_ENCRYPTION_KEY", action_text)
+        self.assertIn("GITHUB_RUN_ID: ${{ github.run_id }}", action_text)
         self.assertIn(".img.tar.zst.gpg", text)
         self.assertNotIn(".img.zst", text)
-        self.assertIn("RESUME_ENCRYPTION_KEY", text)
         self.assertIn("decrypt_resume_file -", text)
         self.assertIn("s3_rclone cat", text)
         self.assertIn("mkfifo --mode=0600", text)
@@ -868,10 +893,12 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         self.assertIn("--sparse", text)
         self.assertIn('--use-compress-program="zstd --threads=0"', text)
         self.assertIn("BINPKGS_HOST_DIR", text)
-        self.assertIn("--daemon", text)
-        self.assertIn('"_async=true"', text)
+        self.assertIn("prewarm_binary_packages_mount", text)
         self.assertIn("trap cleanup_resume_restore EXIT", text)
         self.assertNotIn("zstd --decompress", text)
+        self.assertNotIn("s3_rclone mount", text)
+        self.assertIn("--daemon", binpkgs_text)
+        self.assertIn('"_async=true"', binpkgs_text)
 
         profile_text = PROFILE_YML.read_text(encoding="utf-8")
         self.assertIn(
@@ -966,27 +993,15 @@ class TestResumableWorkflowStructure(unittest.TestCase):
                 self.assertLess(text.index(apt_cfg), text.index(apt_inst))
 
     def test_composite_action_uses_heuristic_btrfs_compression(self) -> None:
-        text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
-        self.assertNotIn("compress-force=zstd:3", text)
-        self.assertNotIn("compress-force", text)
-        self.assertEqual(
-            text.count("--options=loop,noatime,compress=zstd:3"), 2
-        )
-
-        for step_name in (
-            "Initialize Runner Filesystem",
-            "Download & Mount Resume Filesystem",
-        ):
-            step_match = re.search(
-                rf"^    - name: {re.escape(step_name)}\n"
-                r"(.*?)(?=^    - (?:name|uses): |\Z)",
-                text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(step_match, f"Missing step: {step_name}")
-            step_body = step_match.group(1)
-            self.assertIn("--options=loop,noatime,compress=zstd:3", step_body)
-            self.assertNotIn("compress-force=zstd:3", step_body)
+        action_text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        self.assertNotIn("compress-force", action_text)
+        for script_path in (INIT_BTRFS_SH, RESTORE_RESUME_SH):
+            with self.subTest(script=script_path.name):
+                script_text = script_path.read_text(encoding="utf-8")
+                self.assertIn(
+                    "--options=loop,noatime,compress=zstd:3", script_text
+                )
+                self.assertNotIn("compress-force", script_text)
 
 
 class TestSparseImagePackaging(unittest.TestCase):
@@ -1598,19 +1613,6 @@ class TestStreamingResumeRestore(unittest.TestCase):
     def _init_key(homedir: Path, uid: str, pub_out: Path) -> None:
         generate_gpg_keypair(homedir, uid, pub_path=pub_out)
 
-    @staticmethod
-    def _extract_download_step_script() -> str:
-        text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
-        marker = "    - name: Download & Mount Resume Filesystem\n"
-        run_marker = "    - name: Run ${{ fromJson(inputs.config).mode }}.sh\n"
-        step = text.split(marker, 1)[1].split(run_marker, 1)[0]
-        run_body = step.split("      run: |\n", 1)[1]
-        lines = [
-            line[8:] if line.startswith("        ") else line
-            for line in run_body.splitlines()
-        ]
-        return "\n".join(lines) + "\n"
-
     def _create_signed_encrypted_archive(
         self,
         *,
@@ -1981,13 +1983,14 @@ exit 0
             shim.write_text(body, encoding="utf-8")
             shim.chmod(0o755)
 
-        raw_script = self._extract_download_step_script()
+        raw_script = RESTORE_RESUME_SH.read_text(encoding="utf-8")
         # Rewrite host paths (/tmp/resume, /tmp/resume-extract, /btrfs.img,
         # /mnt/btrfs, --tmpdir="/tmp") into the isolated case root_dir.
         host_tmp = f"{os.sep}tmp"
         rewritten = (
-            raw_script.replace("${{ github.run_id }}", run_id)
-            .replace(f"{host_tmp}/resume-extract", str(resume_extract_dir))
+            raw_script.replace(
+                f"{host_tmp}/resume-extract", str(resume_extract_dir)
+            )
             .replace(f"{host_tmp}/resume", str(resume_dir))
             .replace("/mnt/btrfs", str(root_dir / "mnt" / "btrfs"))
             .replace(f'--tmpdir="{host_tmp}"', f'--tmpdir="{tmp_dir}"')
@@ -2036,6 +2039,7 @@ decrypt_resume_file() {{
         env["SUDO_PRESERVE_ENV"] = "S3_SECRET_ACCESS_KEY,RESUME_ENCRYPTION_KEY"
         env["GITHUB_WORKSPACE"] = str(workspace)
         env["GITHUB_ENV"] = str(github_env)
+        env["GITHUB_RUN_ID"] = run_id
         env["RESUME_RETRY_DELAY"] = "0"
 
         proc = subprocess.run(
@@ -2476,10 +2480,8 @@ class TestFinalAttemptExhaustion(unittest.TestCase):
         self.assertIn(
             "ALLOW_RESUME_SAVE: ${{ inputs.allow_resume_save }}", text
         )
-        run_script = self._extract_run_script(
-            text, "Run ${{ fromJson(inputs.config).mode }}.sh"
-        )
-        run_script = run_script.replace("${{ github.run_id }}", "55555")
+        self.assertIn("GITHUB_RUN_ID: ${{ github.run_id }}", text)
+        self.assertIn('"${{ github.action_path }}/run-attempt.sh"', text)
 
         cases = [
             ("build", "true", "true", "1", True, False, False),
@@ -2516,20 +2518,19 @@ class TestFinalAttemptExhaustion(unittest.TestCase):
                 gh_out.write_text("", encoding="utf-8")
                 resume_file = self.tmp / "resume-stage"
                 resume_file.unlink(missing_ok=True)
-                wrapper = (
-                    "set -euo pipefail\n"
-                    "sudo() {\n"
-                    '    if [[ "${1:-}" == "mkdir" ]]; then\n'
-                    "        return 0\n"
-                    "    fi\n"
-                    '    if [[ "${1:-}" == --preserve-env=* ]]; then\n'
-                    "        shift\n"
-                    "    fi\n"
-                    f'    printf "%s\\n" "$@" > "{args_log}"\n'
-                    "    return 0\n"
-                    "}\n"
-                    + run_script
+                bin_dir = self.tmp / (
+                    f"bin-{mode}-{github_hosted}-{allow_save}-{attempt_num}"
                 )
+                bin_dir.mkdir(exist_ok=True)
+                sudo_shim = bin_dir / "sudo"
+                sudo_shim.write_text(
+                    "#!/usr/bin/env bash\n"
+                    'if [[ "${1:-}" == "mkdir" ]]; then exit 0; fi\n'
+                    'if [[ "${1:-}" == --preserve-env=* ]]; then shift; fi\n'
+                    f'printf "%s\\n" "$@" > "{args_log}"\n',
+                    encoding="utf-8",
+                )
+                sudo_shim.chmod(0o755)
                 env = os.environ.copy()
                 env.update(
                     {
@@ -2543,11 +2544,13 @@ class TestFinalAttemptExhaustion(unittest.TestCase):
                         "FIX_BINHOST": "true",
                         "GITHUB_HOSTED": github_hosted,
                         "GITHUB_OUTPUT": str(gh_out),
+                        "GITHUB_RUN_ID": "55555",
                         "INPUT_PACKAGES": "",
                         "INPUT_PRE_PACKAGES": "",
                         "JOB_START_TIME": "1700000000",
                         "MODE": mode,
                         "NO_JOBS": "false",
+                        "PATH": f"{bin_dir}:{env.get('PATH', '')}",
                         "RESUME_ENCRYPTION_KEY": "k",
                         "RESUME_STAGE_FILE": str(resume_file),
                         "S3_SECRET_ACCESS_KEY": "k",
@@ -2569,7 +2572,8 @@ class TestFinalAttemptExhaustion(unittest.TestCase):
                     }
                 )
                 res = subprocess.run(
-                    ["bash", "-c", wrapper],
+                    [str(RUN_ATTEMPT_SH)],
+                    cwd=str(REPO_ROOT),
                     capture_output=True,
                     check=False,
                     env=env,
