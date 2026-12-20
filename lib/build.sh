@@ -11,12 +11,12 @@ required_commands+=(
     "awk"
     "basename"
     "btrfs"
+    "cat"
     "chmod"
     "curl"
     "date"
     "dirname"
     "dmesg"
-    "du"
     "env"
     "find"
     "fstrim"
@@ -24,14 +24,14 @@ required_commands+=(
     "gpg"
     "gpgconf"
     "grep"
+    "mkdir"
     "mkfifo"
-    "mknod"
     "mktemp"
     "mount"
     "nproc"
     "pivot_root"
+    "python3"
     "rclone"
-    "readlink"
     "realpath"
     "rm"
     "rmdir"
@@ -45,6 +45,7 @@ required_commands+=(
     "tee"
     "tr"
     "umount"
+    "uname"
     "unshare"
     "xz" # Required by tar for .tar.xz archives
     "zstd"
@@ -769,43 +770,6 @@ fetch_seed_stage() {
     force_remove "${download_dir}"
 }
 
-has_resume_stage() {
-    local profile="${1}"
-    local resume_id="${2}"
-    local stage_type="${3}"
-
-    validate_path_segment "${resume_id}" "resume ID" || return 1
-
-    local repo="" repo_profile=""
-    parse_profile_vars "${profile}" repo repo_profile || return 1
-
-    local stage_prefix="${stage_type}-${repo_profile//\//-}"
-    local image_filename="${stage_prefix}-resume-${resume_id}.img.tar.zst.gpg"
-
-    local stderr_file
-    stderr_file="$(mktemp)"
-    local output=""
-    local lsf_rc=0
-    output="$(s3_rclone lsf \
-        ":s3:${S3_BUCKET_NAME}/resumes/${image_filename}" \
-        2> "${stderr_file}")" || lsf_rc="${?}"
-    if (( lsf_rc != 0 )); then
-        if _s3_rclone_is_not_found "${lsf_rc}"; then
-            force_remove "${stderr_file}"
-            return 1
-        fi
-        if [[ -s "${stderr_file}" ]]; then
-            cat "${stderr_file}" >&2
-        fi
-        force_remove "${stderr_file}"
-        log_error "Failed to check resume stage ${image_filename} in S3" \
-            "(exit code ${lsf_rc})"
-        return 2
-    fi
-    force_remove "${stderr_file}"
-    [[ "${output//$'\r'/}" == "${image_filename}" ]]
-}
-
 package_sparse_image() {
     local source_image="${1}"
     local output_archive="${2}"
@@ -891,40 +855,6 @@ resolve_resume_stage() {
     done
 
     return 1
-}
-
-list_resumable_profiles() {
-    local resume_id="${1}"
-    local stage_type="${2:-stage3}"
-    shift 2 2> /dev/null || shift 1
-
-    validate_path_segment "${resume_id}" "resume ID" || return 1
-
-    local objects=""
-    local list_rc=0
-    objects="$(list_resume_objects "${resume_id}")" || list_rc="${?}"
-    if (( list_rc != 0 )); then
-        return "${list_rc}"
-    fi
-
-    local -A existing=()
-    local filename
-    while IFS= read -r filename; do
-        if [[ -n "${filename}" ]]; then
-            existing["${filename}"]=1
-        fi
-    done <<< "${objects}"
-
-    local profile repo="" repo_profile="" profile_slug expected
-    for profile in "${@}"; do
-        parse_profile_vars "${profile}" repo repo_profile || return 1
-        profile_slug="${repo_profile//\//-}"
-        expected="${stage_type}-${profile_slug}-resume-${resume_id}"
-        expected+=".img.tar.zst.gpg"
-        if [[ -v existing["${expected}"] ]]; then
-            printf '%s\n' "${profile}"
-        fi
-    done
 }
 
 # === Stage Uploading ===
@@ -1872,17 +1802,6 @@ cancel_binary_packages_mount() {
                 "job/stop" "jobid=${job_id}" > /dev/null 2>&1 || true
         fi
     fi
-}
-
-# Mounts the remote S3 binary package directory read-only via rclone and layers
-# a writable local OverlayFS on /var/cache/binpkgs so Portage can read existing
-# binpkgs on demand and write new/updated packages locally before syncing back.
-mount_binary_packages() {
-    local target_root="${1}"
-    local profile="${2}"
-
-    start_binary_packages_mount "${profile}" || return 1
-    finish_binary_packages_mount "${target_root}"
 }
 
 cancel_binary_packages_upload() {

@@ -6,7 +6,6 @@ IFS=$'\n\t'
 
 required_commands=(
     "dirname"
-    "nproc"
     "realpath"
 )
 

@@ -247,57 +247,6 @@ class TestS3FailClosedChecks(unittest.TestCase):
             extra_env={"S3_SECRET_ACCESS_KEY": "test-secret"},
         )
 
-    def test_has_resume_stage_distinguishes_not_found_from_s3_error(
-        self,
-    ) -> None:
-        profile = "automatic-journey:amd64/x86-64-v3/gnome"
-        expected = "stage3-amd64-x86-64-v3-gnome-resume-101.img.tar.zst.gpg"
-        cases = [
-            ("found", f'printf "%s\\n" "{expected}"', 0, 0, False),
-            ("empty_lsf", "", 0, 1, False),
-            (
-                "rclone_dir_not_found",
-                "printf 'dir not found\\n' >&2",
-                3,
-                1,
-                False,
-            ),
-            (
-                "rclone_file_not_found",
-                "printf 'not found\\n' >&2",
-                4,
-                1,
-                False,
-            ),
-            ("s3_auth_error", "printf 'AccessDenied\\n' >&2", 1, 2, True),
-            (
-                "s3_transport_error",
-                "printf 'connection reset\\n' >&2",
-                7,
-                2,
-                True,
-            ),
-        ]
-        for label, body, rclone_rc, expected_rc, expect_err in cases:
-            with self.subTest(case=label):
-                self._write_mock_rclone(f"{body}\nexit {rclone_rc}")
-                script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
-rc=0
-has_resume_stage "{profile}" "101" "stage3" || rc="$?"
-exit "${{rc}}"
-"""
-                res = self._run_bash(script)
-                self.assertEqual(res.returncode, expected_rc, msg=res.stderr)
-                if expect_err:
-                    self.assertIn("Failed to check resume stage", res.stderr)
-                else:
-                    self.assertNotIn("Failed to check resume stage", res.stderr)
-
     def test_list_and_resolve_propagate_s3_lsf_errors(self) -> None:
         profile = "automatic-journey:amd64/x86-64-v3/gnome"
         # Not-found exit codes (3, 4) yield empty list and resolve rc=1.
@@ -314,8 +263,6 @@ source "{REPO_ROOT}/lib/build.sh"
 
 out="$(list_resume_objects "202")"
 [[ -z "${{out}}" ]]
-profiles="$(list_resumable_profiles "202" "stage3" "{profile}")"
-[[ -z "${{profiles}}" ]]
 rc=0
 resolve_resume_stage "{profile}" "202" "stage3" || rc="$?"
 exit "${{rc}}"
@@ -333,7 +280,6 @@ exit "${{rc}}"
                 for fn_call in (
                     'list_resume_objects "202"',
                     f'resolve_resume_stage "{profile}" "202" "stage3"',
-                    f'list_resumable_profiles "202" "stage3" "{profile}"',
                 ):
                     script = f"""
 set -euo pipefail
