@@ -6,26 +6,19 @@ IFS=$'\n\t'
 
 required_commands=(
     "awk"
-    "blkid"
     "date"
     "dirname"
     "du"
-    "env"
-    "mkfs.btrfs"
-    "mkfs.fat"
     "realpath"
-    "sfdisk"
-    "storageto" # Required by upload_to_storageto
     "tar"
-    "truncate"
-    "udevadm"
-    "unshare"
 )
 
 source "$(realpath \
     "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/common.sh")"
-source "$(realpath \
-    "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/build.sh")"
+source "${WORK_DIR}/lib/build.sh"
+source "${WORK_DIR}/lib/image.sh"
+source "${WORK_DIR}/lib/cloud-image.sh"
+source "${WORK_DIR}/lib/storageto.sh"
 
 cli_define_option "PROFILE" "-p|--profile" \
     "Profile in repository:profile format" 1

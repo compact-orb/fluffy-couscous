@@ -372,7 +372,7 @@ run_verified_ansible "{self.target_root}" "file://{repo_dir}" \
                 self.assertNotIn("ansible-pull --url=", content)
 
         images_sh = (
-            REPO_ROOT / "lib" / "build" / "images.sh"
+            REPO_ROOT / "lib" / "build" / "cloud-image.sh"
         ).read_text(encoding="utf-8")
         helper_start = images_sh.index("build_cloud_disk_image() {")
         helper_end = images_sh.index("\n}\n", helper_start)

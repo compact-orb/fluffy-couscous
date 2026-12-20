@@ -151,14 +151,17 @@ Request (PR)-gated upstream overlay syncing
 
 All four (`bin/build-install.sh`, `bin/build-gce.sh`, `bin/build-oci.sh`,
 `bin/build-ps4.sh`) accept only required `-p|--profile` (`PROFILE`), source
-`lib/common.sh` + `lib/build.sh`, sign outputs via `sign_file` (or single-pass
-`write_and_sign_stream` for streaming tar archives in `build-gce.sh` and
-`build-ps4.sh`), upload output + `.sig` to `storage.to` (`upload_to_storageto`,
-7-day temporary image hosting), and remove build artifacts on completion.
+`lib/common.sh`, `lib/build.sh`, and `lib/storageto.sh` (plus `lib/image.sh`
+for disk image builders and `lib/cloud-image.sh` for GCE/OCI), sign outputs via
+`sign_file` (or single-pass `write_and_sign_stream` for streaming tar archives
+in `build-gce.sh` and `build-ps4.sh`), upload output + `.sig` to `storage.to`
+(`upload_to_storageto`, 7-day temporary image hosting), and remove build
+artifacts on completion.
 
 - **`bin/build-install.sh`**:
   - `required_commands` adds `awk`, `date`, `dirname`, `du`, `mkfs.fat`,
-    `mksquashfs`, `realpath`, `sed`, `storageto`, `truncate`, `xorriso`.
+    `mksquashfs`, `realpath`, `sed`, `truncate`, `xorriso` (sources
+    `lib/common.sh`, `lib/build.sh`, `lib/storageto.sh`).
   - Builds `install-<profile>-<YYYYMMDD>.iso` without `unshare`.
   - **Packages & config**: Emerges live packages (`--buildpkg=n --usepkgonly`),
     deletes `root` password, enables `NetworkManager*` +
@@ -173,9 +176,9 @@ All four (`bin/build-install.sh`, `bin/build-gce.sh`, `bin/build-oci.sh`,
     compresses zstd SquashFS (`LiveOS/squashfs.img`), and packs a hybrid UEFI
     ISO with `xorriso`.
 - **`bin/build-gce.sh`**:
-  - `required_commands` adds `awk`, `blkid`, `date`, `dirname`, `du`, `env`,
-    `mkfs.btrfs`, `mkfs.fat`, `realpath`, `sfdisk`, `storageto`, `tar`,
-    `truncate`, `udevadm`, `unshare`.
+  - `required_commands` adds `awk`, `date`, `dirname`, `du`, `realpath`, `tar`
+    (sources `lib/common.sh`, `lib/build.sh`, `lib/image.sh`,
+    `lib/cloud-image.sh`, `lib/storageto.sh`).
   - Thin entrypoint that requires `IMAGE_USER` and `IMAGE_SSH_PUBLIC_KEY`,
     calls `reexec_private_mount_namespace "_GCE_UNSHARED"` and
     `start_binary_packages_mount "${PROFILE}"`, delegates 10 GiB GPT/Btrfs disk
@@ -187,10 +190,10 @@ All four (`bin/build-install.sh`, `bin/build-gce.sh`, `bin/build-oci.sh`,
     `write_and_sign_stream` with `tar --format=oldgnu --sparse` (`pigz` or
     `gzip`).
 - **`bin/build-oci.sh`**:
-  - `required_commands` adds `awk`, `blkid`, `date`, `dirname`, `du`, `env`,
-    `mkfs.btrfs`, `mkfs.fat`, `qemu-img`, `realpath`, `sfdisk`, `storageto`,
-    `truncate`, `udevadm`, `unshare` (swaps `tar` for `qemu-img` vs.
-    `build-gce.sh`).
+  - `required_commands` adds `awk`, `date`, `dirname`, `du`, `qemu-img`,
+    `realpath` (swaps `tar` for `qemu-img` vs. `build-gce.sh`; sources
+    `lib/common.sh`, `lib/build.sh`, `lib/image.sh`, `lib/cloud-image.sh`,
+    `lib/storageto.sh`).
   - Thin entrypoint that selects arch-specific serial console
     (`ttyAMA0,115200` for `arm64`/`aarch64`, `ttyS0,115200` for
     `amd64`/`x86_64`), calls `reexec_private_mount_namespace "_OCI_UNSHARED"`,
@@ -199,8 +202,10 @@ All four (`bin/build-install.sh`, `bin/build-gce.sh`, `bin/build-oci.sh`,
     `qemu-img convert -c -m 16 -W -f raw -O qcow2` to
     `oci-<profile>-<YYYYMMDD>.qcow2` + `sign_file`.
 - **`bin/build-ps4.sh`**:
-  - `required_commands` adds `awk`, `blkid`, `date`, `dirname`, `du`, `env`,
-    `mkfs.btrfs`, `realpath`, `storageto`, `truncate`, `udevadm`, `unshare`.
+  - `required_commands` adds `awk`, `blkid`, `date`, `dirname`, `du`,
+    `mkfs.btrfs`, `realpath`, `truncate`, `udevadm` (sources `lib/common.sh`,
+    `lib/build.sh`, `lib/image.sh`, `lib/storageto.sh`; omits
+    `lib/cloud-image.sh` so `dosfstools`/`sfdisk` are not required).
   - Calls `reexec_private_mount_namespace "_PS4_UNSHARED"` and
     `start_binary_packages_mount "${PROFILE}"`.
   - **Disk & config**: Formats 10 GiB unpartitioned `linux.img` (`PS4LINUX`
@@ -292,16 +297,17 @@ All four (`bin/build-install.sh`, `bin/build-gce.sh`, `bin/build-oci.sh`,
   `update.sh`) take effect only after restore completes, whereas initial
   `configure_portage`/seed options only run before the first checkpoint.
 - **Adding a target image builder**: Create `bin/build-<target>.sh`, declare
-  `required_commands=()` before sourcing `lib/common.sh` and `lib/build.sh`,
-  re-exec under `unshare --mount --propagation private` after
-  `check_required_commands` via `reexec_private_mount_namespace`, reuse
-  `build_cloud_disk_image` for GPT/Btrfs cloud targets (or
-  `IMAGE_BASE_PACKAGES`, `prepare_chroot_environment`, `chroot_run`,
-  `run_verified_ansible`, `configure_portage_overlay_masks` /
-  `finalize_target_portage`, `scrub_target_machine_id`, and
-  `finalize_target_image` for custom layouts like `build-ps4.sh`), then
-  package, sign (`sign_file` or `write_and_sign_stream`), and upload via
-  `upload_to_storageto`.
+  only the script's direct host tools in `required_commands=()` before sourcing
+  `lib/common.sh`, `lib/build.sh`, and the needed opt-in facades
+  (`lib/image.sh`, `lib/cloud-image.sh`, `lib/storageto.sh`), re-exec under
+  `unshare --mount --propagation private` after `check_required_commands` via
+  `reexec_private_mount_namespace`, reuse `build_cloud_disk_image` for
+  GPT/Btrfs cloud targets (or `IMAGE_BASE_PACKAGES`,
+  `prepare_chroot_environment`, `chroot_run`, `run_verified_ansible`,
+  `configure_portage_overlay_masks` / `finalize_target_portage`,
+  `scrub_target_machine_id`, and `finalize_target_image` for custom layouts
+  like `build-ps4.sh`), then package, sign (`sign_file` or
+  `write_and_sign_stream`), and upload via `upload_to_storageto`.
 - **Extending `sync-overlay.sh`**: CLI options are parsed independently in its
   `while`/`case` loop and `usage()` function.
 

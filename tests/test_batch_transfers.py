@@ -1170,7 +1170,7 @@ printf 'https://storage.to/fake\\n'
 set -euo pipefail
 IFS=$'\\n\\t'
 source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+source "{REPO_ROOT}/lib/storageto.sh"
 
 upload_to_storageto "{img}" "{sig}"
 """
@@ -1227,7 +1227,7 @@ done
 set -euo pipefail
 IFS=$'\\n\\t'
 source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+source "{REPO_ROOT}/lib/storageto.sh"
 
 upload_to_storageto "{img}"
 """
@@ -1283,7 +1283,7 @@ done
 set -euo pipefail
 IFS=$'\\n\\t'
 source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+source "{REPO_ROOT}/lib/storageto.sh"
 
 upload_to_storageto "{img}"
 """

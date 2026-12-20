@@ -75,11 +75,7 @@ else
 fi
 
 check_root
-if [[ -n "${TIMEOUT}" || "${RESUME}" == "1" || \
-    ( -v CHROOT_TIMEOUT && -n "${CHROOT_TIMEOUT}" ) || \
-    ( -v CRIU_DIR && -n "${CRIU_DIR}" ) ]]; then
-    required_commands+=("criu")
-fi
+register_criu_required_command "${TIMEOUT}" "${RESUME}"
 check_required_commands
 
 readonly SEED_DIR="${BUILD_DIR}/seed"

@@ -406,39 +406,508 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
             r'\s*storageto:\s*"false"',
         )
 
-    def test_lib_build_and_image_scripts_scope_criu_and_storageto(
-        self,
-    ) -> None:
-        lib_build_text = (REPO_ROOT / "lib" / "build.sh").read_text(
+    def test_command_ownership_across_bin_and_lib_facades(self) -> None:
+        bash_builtins = {
+            ":", ".", "[", "[[", "]]", "!", "alias", "bg", "bind", "break",
+            "builtin", "caller", "case", "cd", "command", "compgen",
+            "complete", "compopt", "continue", "coproc", "declare", "dirs",
+            "disown", "echo", "enable", "eval", "exec", "exit", "export",
+            "false", "fc", "fg", "getopts", "hash", "help", "history", "jobs",
+            "kill", "let", "local", "logout", "mapfile", "popd", "printf",
+            "pushd", "pwd", "read", "readarray", "readonly", "return", "set",
+            "shift", "shopt", "source", "suspend", "test", "time", "times",
+            "trap", "true", "type", "typeset", "ulimit", "umask", "unalias",
+            "unset", "wait", "if", "then", "else", "elif", "fi", "for",
+            "while", "until", "do", "done", "in", "esac", "select",
+            "function", "{", "}", "((", "))",
+        }
+        func_names: set[str] = set()
+        for path in [
+            *(REPO_ROOT / "lib").rglob("*.sh"),
+            *(REPO_ROOT / "bin").glob("*.sh"),
+        ]:
+            text = path.read_text(encoding="utf-8")
+            for match in re.finditer(
+                r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{", text, re.M
+            ):
+                func_names.add(match.group(1))
+
+        def strip_heredocs_and_cases(src: str) -> str:
+            out: list[str] = []
+            heredoc_end: str | None = None
+            case_depth = 0
+            for line in src.splitlines():
+                if heredoc_end is not None:
+                    if line.strip() == heredoc_end:
+                        heredoc_end = None
+                    continue
+                stripped = line.lstrip()
+                if stripped.startswith("#"):
+                    out.append(line)
+                    continue
+                hmatch = re.search(
+                    r"(?<!<)<<(?!<)-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?",
+                    line,
+                )
+                if hmatch:
+                    heredoc_end = hmatch.group(1)
+                    out.append(line[: hmatch.start()])
+                    continue
+                if re.match(r"^case\b", stripped):
+                    case_depth += 1
+                    out.append(line)
+                    continue
+                if re.match(r"^esac\b", stripped):
+                    case_depth = max(0, case_depth - 1)
+                    out.append(line)
+                    continue
+                if case_depth > 0:
+                    cm = re.match(
+                        r'^(\s*)([A-Za-z0-9_.*?"\'|/:-]+)\)(.*)$', line
+                    )
+                    if cm and "(" not in cm.group(2):
+                        out.append(cm.group(1) + cm.group(3))
+                        continue
+                out.append(line)
+            return "\n".join(out)
+
+        def tokenize_cmds(src: str) -> list[list[str]]:
+            cleaned = re.sub(r"\\\n", " ", strip_heredocs_and_cases(src))
+            cmds: list[list[str]] = []
+            cur: list[str] = []
+            i, n = 0, len(cleaned)
+
+            def flush() -> None:
+                nonlocal cur
+                if cur:
+                    cmds.append(cur)
+                    cur = []
+
+            def scan_subst(pos: int) -> int:
+                depth, start, j = 1, pos + 1, pos + 1
+                in_sq = in_dq = False
+                while j < n and depth > 0:
+                    ch = cleaned[j]
+                    if in_sq:
+                        if ch == "'":
+                            in_sq = False
+                    elif in_dq:
+                        if ch == "\\" and j + 1 < n:
+                            j += 1
+                        elif ch == '"':
+                            in_dq = False
+                        elif ch == "$" and cleaned[j : j + 2] == "$(":
+                            if cleaned[j : j + 3] == "$((":
+                                j += 2
+                            else:
+                                j = scan_subst(j + 1)
+                                continue
+                    else:
+                        if ch == "\\" and j + 1 < n:
+                            j += 1
+                        elif ch == "'":
+                            in_sq = True
+                        elif ch == '"':
+                            in_dq = True
+                        elif ch == "(":
+                            depth += 1
+                        elif ch == ")":
+                            depth -= 1
+                    j += 1
+                cmds.extend(tokenize_cmds(cleaned[start : j - 1]))
+                return j
+
+            def skip_parens(pos: int) -> int:
+                depth, j = 1, pos + 1
+                in_sq = in_dq = False
+                while j < n and depth > 0:
+                    ch = cleaned[j]
+                    if in_sq:
+                        if ch == "'":
+                            in_sq = False
+                    elif in_dq:
+                        if ch == "\\" and j + 1 < n:
+                            j += 1
+                        elif ch == '"':
+                            in_dq = False
+                        elif ch == "$" and cleaned[j : j + 2] == "$(":
+                            if cleaned[j : j + 3] == "$((":
+                                j += 2
+                            else:
+                                j = scan_subst(j + 1)
+                                continue
+                    else:
+                        if ch == "\\" and j + 1 < n:
+                            j += 1
+                        elif ch == "'":
+                            in_sq = True
+                        elif ch == '"':
+                            in_dq = True
+                        elif ch == "$" and cleaned[j : j + 2] == "$(":
+                            if cleaned[j : j + 3] == "$((":
+                                j += 2
+                            else:
+                                j = scan_subst(j + 1)
+                                continue
+                        elif ch == "(":
+                            depth += 1
+                        elif ch == ")":
+                            depth -= 1
+                    j += 1
+                return j
+
+            while i < n:
+                ch = cleaned[i]
+                if ch in " \t":
+                    i += 1
+                    continue
+                if ch == "#":
+                    while i < n and cleaned[i] != "\n":
+                        i += 1
+                    continue
+                if ch in "\n;|":
+                    flush()
+                    i += 2 if cleaned[i : i + 2] == "||" else 1
+                    continue
+                if ch == "&":
+                    if cleaned[i : i + 2] == "&&":
+                        flush()
+                        i += 2
+                    elif cleaned[i : i + 2] == "&>":
+                        i += 2
+                    else:
+                        flush()
+                        i += 1
+                    continue
+                if ch in "{}":
+                    flush()
+                    i += 1
+                    continue
+                if cleaned[i : i + 2] == "((":
+                    flush()
+                    end = cleaned.find("))", i + 2)
+                    if end == -1:
+                        break
+                    for m in re.finditer(r"\$\(", cleaned[i + 2 : end]):
+                        scan_subst(i + 2 + m.start() + 1)
+                    i = end + 2
+                    continue
+                if cleaned[i : i + 2] == "[[":
+                    flush()
+                    j = i + 2
+                    while j < n - 1:
+                        if cleaned[j] == "\\" and j + 1 < n:
+                            j += 2
+                            continue
+                        if cleaned[j : j + 2] == "$(":
+                            j = scan_subst(j + 1)
+                            continue
+                        if cleaned[j : j + 2] == "]]":
+                            j += 2
+                            break
+                        j += 1
+                    i = j
+                    continue
+                if ch in "()":
+                    flush()
+                    i += 1
+                    continue
+                if ch in "<>":
+                    if i + 1 < n and cleaned[i + 1] == "(":
+                        i = scan_subst(i + 1)
+                        continue
+                    while i < n and cleaned[i] in "<>&0123456789-":
+                        i += 1
+                    while i < n and cleaned[i] in " \t":
+                        i += 1
+                    if i + 1 < n and cleaned[i] in "<>" and (
+                        cleaned[i + 1] == "("
+                    ):
+                        i = scan_subst(i + 1)
+                        continue
+                    while i < n and cleaned[i] not in " \t\n;|&()":
+                        if cleaned[i] == "'":
+                            end = cleaned.find("'", i + 1)
+                            i = n if end == -1 else end + 1
+                        elif cleaned[i] == '"':
+                            i += 1
+                            while i < n and cleaned[i] != '"':
+                                if cleaned[i] == "\\" and i + 1 < n:
+                                    i += 2
+                                elif cleaned[i : i + 2] == "$(":
+                                    i = scan_subst(i + 1)
+                                else:
+                                    i += 1
+                            i += 1
+                        else:
+                            i += 1
+                    continue
+                parts: list[str] = []
+                while i < n and cleaned[i] not in " \t\n;|&()<>":
+                    c = cleaned[i]
+                    if c == "\\" and i + 1 < n:
+                        parts.append(cleaned[i + 1])
+                        i += 2
+                    elif c == "'":
+                        end = cleaned.find("'", i + 1)
+                        if end == -1:
+                            i = n
+                            break
+                        parts.append(cleaned[i : end + 1])
+                        i = end + 1
+                    elif c == '"':
+                        i += 1
+                        dq: list[str] = []
+                        while i < n and cleaned[i] != '"':
+                            if cleaned[i] == "\\" and i + 1 < n:
+                                dq.append(cleaned[i + 1])
+                                i += 2
+                            elif cleaned[i : i + 2] == "$(":
+                                if cleaned[i : i + 3] == "$((":
+                                    i += 2
+                                else:
+                                    i = scan_subst(i + 1)
+                            else:
+                                dq.append(cleaned[i])
+                                i += 1
+                        parts.append('"' + "".join(dq) + '"')
+                        i += 1
+                    elif cleaned[i : i + 2] == "$(":
+                        if cleaned[i : i + 3] == "$((":
+                            end = cleaned.find("))", i + 3)
+                            i = n if end == -1 else end + 2
+                        else:
+                            i = scan_subst(i + 1)
+                        parts.append("$()")
+                    else:
+                        parts.append(c)
+                        i += 1
+                word = "".join(parts)
+                if i < n and cleaned[i] == "(" and (
+                    word.endswith("=") or word.endswith("+=")
+                ):
+                    arr_start = i + 1
+                    i = skip_parens(i)
+                    if cleaned[arr_start : i - 1].strip().startswith("env "):
+                        cmds.append(["env"])
+                    continue
+                if cleaned[i : i + 2] == "()":
+                    flush()
+                    i += 2
+                    continue
+                if word in {
+                    "then", "do", "else", "elif", "fi", "done", "esac",
+                    "if", "while", "until", "!",
+                }:
+                    flush()
+                    continue
+                if word:
+                    cur.append(word)
+            flush()
+            return cmds
+
+        def invoked_host_cmds(src: str) -> set[str]:
+            found: set[str] = set()
+            cmd_re = re.compile(r"^[a-z][a-z0-9_.-]*$")
+            for tokens in tokenize_cmds(src):
+                idx = 0
+                while idx < len(tokens) and re.match(
+                    r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]
+                ):
+                    idx += 1
+                while idx < len(tokens):
+                    tok = tokens[idx].strip('"')
+                    if tok == "exec":
+                        idx += 1
+                        continue
+                    if tok == "setsid":
+                        found.add("setsid")
+                        idx += 1
+                        continue
+                    if tok == "command":
+                        break
+                    if tok in {"unshare", "${unshare_bin}"}:
+                        found.add("unshare")
+                        idx += 1
+                        while idx < len(tokens):
+                            t = tokens[idx].strip('"')
+                            if t == "--propagation":
+                                idx += 2
+                            elif t.startswith("-"):
+                                idx += 1
+                            else:
+                                break
+                        continue
+                    if tok == "env":
+                        found.add("env")
+                        idx += 1
+                        while idx < len(tokens):
+                            t = tokens[idx].strip('"')
+                            if t == "${unshare_bin}":
+                                break
+                            if t.startswith("-") or "=" in t or (
+                                t.startswith("${")
+                            ):
+                                idx += 1
+                            else:
+                                break
+                        continue
+                    if tok == "write_and_sign_stream":
+                        if idx + 3 < len(tokens):
+                            prod = tokens[idx + 3].strip('"')
+                            if cmd_re.match(prod) and prod not in (
+                                bash_builtins | func_names
+                            ):
+                                found.add(prod)
+                        break
+                    if tok == "run_fifo_signing_pipeline":
+                        if "--" in tokens[idx + 1 :]:
+                            last_dd = (
+                                len(tokens) - 1 - tokens[::-1].index("--")
+                            )
+                            if last_dd + 1 < len(tokens):
+                                prod = tokens[last_dd + 1].strip('"')
+                                if cmd_re.match(prod) and prod not in (
+                                    bash_builtins | func_names
+                                ):
+                                    found.add(prod)
+                        break
+                    if tok == "find":
+                        found.add("find")
+                        for j in range(idx + 1, len(tokens) - 1):
+                            if tokens[j] == "-exec":
+                                ec = tokens[j + 1].strip('"')
+                                if cmd_re.match(ec) and ec not in (
+                                    bash_builtins | func_names
+                                ):
+                                    found.add(ec)
+                        break
+                    if tok == "tar":
+                        found.add("tar")
+                        for t in tokens[idx + 1 :]:
+                            cm = re.match(
+                                r"^--use-compress-program="
+                                r'"?([a-z][a-z0-9_.-]*)',
+                                t,
+                            )
+                            if cm:
+                                found.add(cm.group(1))
+                        break
+                    if tok == "${env_cmd[@]}" and idx + 1 < len(tokens):
+                        idx += 1
+                        continue
+                    if cmd_re.match(tok) and tok not in (
+                        bash_builtins | func_names
+                    ):
+                        found.add(tok)
+                    break
+            for m in re.finditer(
+                r"unshare\b[^\n]*?/bin/bash -c '([^']*)'", src, re.S
+            ):
+                found.update(invoked_host_cmds(m.group(1)))
+            return found
+
+        def parse_declared_blocks(
+            src: str,
+        ) -> tuple[list[list[str]], set[str]]:
+            blocks: list[list[str]] = []
+            annotated: set[str] = set()
+            for m in re.finditer(r"required_commands\+?=\((.*?)\)", src, re.S):
+                block: list[str] = []
+                for line in m.group(1).splitlines():
+                    cm = re.search(r'"([^"]+)"', line)
+                    if cm:
+                        cmd = cm.group(1)
+                        block.append(cmd)
+                        if "# Required by" in line:
+                            annotated.add(cmd)
+                blocks.append(block)
+            return blocks, annotated
+
+        # 1. Verify all bin/*.sh entrypoints that declare required_commands.
+        for script in sorted((REPO_ROOT / "bin").glob("*.sh")):
+            if script.name == "sync-overlay.sh":
+                continue
+            with self.subTest(script=script.name):
+                src = script.read_text(encoding="utf-8")
+                blocks, annotated = parse_declared_blocks(src)
+                self.assertTrue(
+                    blocks, f"{script.name} missing required_commands"
+                )
+                declared: set[str] = set()
+                for block in blocks:
+                    self.assertEqual(
+                        block, sorted(set(block)), msg=script.name
+                    )
+                    declared.update(block)
+                invoked = invoked_host_cmds(src)
+                stale = sorted(declared - invoked - annotated)
+                missing = sorted(invoked - declared)
+                self.assertEqual(
+                    stale, [], msg=f"{script.name} stale commands: {stale}"
+                )
+                self.assertEqual(
+                    missing,
+                    [],
+                    msg=f"{script.name} missing commands: {missing}",
+                )
+
+        # 2. Verify all build facades and their loaded domain modules.
+        facade_modules = {
+            "lib/build.sh": (
+                "logs.sh",
+                "keys.sh",
+                "stages.sh",
+                "binpkgs.sh",
+                "criu.sh",
+                "lifecycle.sh",
+            ),
+            "lib/storageto.sh": ("storageto.sh",),
+            "lib/image.sh": ("image.sh",),
+            "lib/cloud-image.sh": ("cloud-image.sh",),
+        }
+        for rel, modules in facade_modules.items():
+            with self.subTest(facade=rel):
+                src = (REPO_ROOT / rel).read_text(encoding="utf-8")
+                blocks, annotated = parse_declared_blocks(src)
+                self.assertEqual(len(blocks), 1, msg=rel)
+                self.assertEqual(
+                    blocks[0], sorted(set(blocks[0])), msg=rel
+                )
+                declared = set(blocks[0])
+                invoked = invoked_host_cmds(src)
+                for mod in modules:
+                    mod_src = (REPO_ROOT / "lib" / "build" / mod).read_text(
+                        encoding="utf-8"
+                    )
+                    invoked |= invoked_host_cmds(mod_src)
+                if rel == "lib/build.sh":
+                    self.assertNotIn("criu", declared)
+                    self.assertNotIn("storageto", declared)
+                    invoked.discard("criu")
+                stale = sorted(declared - invoked - annotated)
+                missing = sorted(invoked - declared)
+                self.assertEqual(
+                    stale, [], msg=f"{rel} stale commands: {stale}"
+                )
+                self.assertEqual(
+                    missing, [], msg=f"{rel} missing commands: {missing}"
+                )
+
+        # 3. Verify conditional criu helper consolidation and minimal runners.
+        for rel in ("bin/bootstrap.sh", "lib/build/lifecycle.sh"):
+            src = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("register_criu_required_command", src, msg=rel)
+            self.assertNotIn('required_commands+=("criu")', src, msg=rel)
+
+        ps4_src = (REPO_ROOT / "bin" / "build-ps4.sh").read_text(
             encoding="utf-8"
         )
-        match = re.search(
-            r"required_commands\+=\((.*?)\)",
-            lib_build_text,
-            flags=re.DOTALL,
-        )
-        self.assertIsNotNone(match, "lib/build.sh required_commands not found")
-        shared_cmds = re.findall(r'"([^"]+)"', match.group(1))
-        self.assertNotIn("criu", shared_cmds)
-        self.assertNotIn("storageto", shared_cmds)
-        self.assertEqual(shared_cmds, sorted(shared_cmds))
+        self.assertIn("lib/image.sh", ps4_src)
+        self.assertIn("lib/storageto.sh", ps4_src)
+        self.assertNotIn("lib/cloud-image.sh", ps4_src)
 
-        image_targets = ("gce", "install", "oci", "ps4")
-        for target in image_targets:
-            script = REPO_ROOT / "bin" / f"build-{target}.sh"
-            script_text = script.read_text(encoding="utf-8")
-            script_match = re.search(
-                r"required_commands=\((.*?)\)",
-                script_text,
-                flags=re.DOTALL,
-            )
-            self.assertIsNotNone(
-                script_match, f"{script.name} required_commands not found"
-            )
-            script_cmds = re.findall(r'"([^"]+)"', script_match.group(1))
-            self.assertIn("storageto", script_cmds, msg=script.name)
-            self.assertEqual(script_cmds, sorted(script_cmds), msg=script.name)
-
+        for target in ("gce", "install", "oci", "ps4"):
             workflow = (
                 REPO_ROOT / ".github" / "workflows" / f"build-{target}.yml"
             )
@@ -446,6 +915,14 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
             self.assertNotRegex(
                 wf_text, r"^\s*criu\s*$", msg=f"{workflow.name} installs criu"
             )
+        ps4_wf = (
+            REPO_ROOT / ".github" / "workflows" / "build-ps4.yml"
+        ).read_text(encoding="utf-8")
+        self.assertNotRegex(
+            ps4_wf,
+            r"^\s*dosfstools\s*$",
+            msg="build-ps4.yml installs dosfstools",
+        )
 
 
 if __name__ == "__main__":

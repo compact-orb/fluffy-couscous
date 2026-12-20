@@ -21,17 +21,17 @@ Catalyst:
   Boot live installer ISO containing the installer scripts and binary
   repository configs.
 - **Google Cloud Image (`bin/build-gce.sh`)**: Thin entrypoint over shared cloud
-  image provisioning in `lib/build.sh` that builds a Google Compute Engine (GCE)
-  custom raw disk image (`disk.raw`) packaged as `.tar.gz` with UEFI direct
-  `systemd-boot` and Secure Boot certificate installation.
+  image provisioning in `lib/cloud-image.sh` that builds a Google Compute Engine
+  (GCE) custom raw disk image (`disk.raw`) packaged as `.tar.gz` with UEFI
+  direct `systemd-boot` and Secure Boot certificate installation.
 - **Oracle Cloud Image (`bin/build-oci.sh`)**: Thin entrypoint over shared cloud
-  image provisioning in `lib/build.sh` that builds an Oracle Cloud
+  image provisioning in `lib/cloud-image.sh` that builds an Oracle Cloud
   Infrastructure (OCI) custom QCOW2 disk image (`.qcow2`) with arch-specific
   serial console settings and UEFI direct `systemd-boot`.
 - **PlayStation 4 Image (`bin/build-ps4.sh`)**: Builds a compressed Btrfs raw
   disk image (`linux.img.tar.zst`) for PlayStation 4 / PS4 Pro with
   `thebe-initramfs`, reusing shared namespace, base package, and machine-ID
-  scrubbing helpers from `lib/build.sh`.
+  scrubbing helpers from `lib/image.sh`.
 - **System Installer (`bin/install.sh`)**: Installs Gentoo onto target storage
   using binary packages, with automatic GPT partitioning (DPS), LUKS2
   encryption, TPM2 unlock, and Btrfs subvolumes.
@@ -322,8 +322,9 @@ remove it unless your display needs a forced 1080p60 mode.
 ## Architecture & Development
 
 Shared shell runtime libraries are split into pure domain modules under
-`lib/common/` and `lib/build/` behind thin facade loaders (`lib/common.sh` and
-`lib/build.sh`), alongside standalone Python 3 helpers (`lib/chroot_proc.py`
+`lib/common/` and `lib/build/` behind thin facade loaders (`lib/common.sh`,
+`lib/build.sh`, and opt-in `lib/image.sh`, `lib/cloud-image.sh`,
+`lib/storageto.sh`), alongside standalone Python 3 helpers (`lib/chroot_proc.py`
 and `lib/binpkg_upperdir.py`). For component contracts, invariants, side
 effects, and verification workflows, see [EGM.md](./EGM.md) and
 [lib/EGM.md](./lib/EGM.md).

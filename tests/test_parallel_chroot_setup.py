@@ -1437,7 +1437,7 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
         # Image builders use prepare_chroot_environment directly or via
         # build_cloud_disk_image.
         images_sh_text = (
-            REPO_ROOT / "lib" / "build" / "images.sh"
+            REPO_ROOT / "lib" / "build" / "cloud-image.sh"
         ).read_text(encoding="utf-8")
         cloud_start = images_sh_text.index("build_cloud_disk_image() {")
         cloud_end = images_sh_text.index("\n}\n", cloud_start)
@@ -1481,21 +1481,24 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
         )
 
     def test_disk_image_builders_start_binpkg_mount_after_unshare(self) -> None:
-        images_sh_text = (
-            REPO_ROOT / "lib" / "build" / "images.sh"
+        image_sh_text = (
+            REPO_ROOT / "lib" / "build" / "image.sh"
         ).read_text(encoding="utf-8")
-        reexec_start = images_sh_text.index(
+        cloud_image_sh_text = (
+            REPO_ROOT / "lib" / "build" / "cloud-image.sh"
+        ).read_text(encoding="utf-8")
+        reexec_start = image_sh_text.index(
             "reexec_private_mount_namespace() {"
         )
-        reexec_end = images_sh_text.index("\n}\n", reexec_start)
+        reexec_end = image_sh_text.index("\n}\n", reexec_start)
         self.assertIn(
             "unshare --mount --propagation private",
-            images_sh_text[reexec_start:reexec_end],
+            image_sh_text[reexec_start:reexec_end],
         )
 
-        self.assertIn("truncate ", images_sh_text)
-        self.assertIn("managed_losetup ", images_sh_text)
-        self.assertIn("prepare_chroot_environment", images_sh_text)
+        self.assertIn("truncate ", cloud_image_sh_text)
+        self.assertIn("managed_losetup ", cloud_image_sh_text)
+        self.assertIn("prepare_chroot_environment", cloud_image_sh_text)
 
         disk_builders = (
             REPO_ROOT / "bin" / "build-gce.sh",
