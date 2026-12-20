@@ -247,8 +247,8 @@ download_ebuild_repositories() {
         local repo_dir="${LOCAL_REPOS_DIR}/${repo_name}"
 
         # Enforce GPG commit signature verification on ebuild repositories
-        # using a per-repository isolated keyring unless explicitly exempted
-        # (e.g. for contributor overlays like guru).
+        # using a per-repository isolated keyring (verify_spec) unless an
+        # entry explicitly sets 'no-verify'.
         if [[ "${verify_spec:-}" == "no-verify" ]]; then
             log_warn "Commit signature verification skipped for ${repo_name}"
         elif [[ -z "${verify_spec:-}" ]]; then
