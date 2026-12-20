@@ -159,45 +159,82 @@ clearsign_text() {
 }
 
 _fifo_signing_run_stream() {
-    local -n _fifo_pipe_status="${1}"
+    local fifo_dir="${1}"
     local sign_fifo="${2}"
-    local output_file="${3}"
-    local -n _fifo_filter="${4}"
-    local -n _fifo_sink="${5}"
-    shift 5
+    local sign_pid="${3}"
+    local sig_file="${4}"
+    local output_file="${5}"
+    # Bash local -n array nameref false positive in ShellCheck.
+    # shellcheck disable=SC2178
+    local -n _fifo_filter="${6}"
+    # Bash local -n array nameref false positive in ShellCheck.
+    # shellcheck disable=SC2178
+    local -n _fifo_sink="${7}"
+    shift 7
 
+    local -a pipe_status=()
     if [[ -n "${output_file}" ]]; then
         if (( ${#_fifo_filter[@]} > 0 )); then
             if "${@}" | "${_fifo_filter[@]}" \
                 | tee "${sign_fifo}" > "${output_file}"; then
-                _fifo_pipe_status=("${PIPESTATUS[@]}")
+                pipe_status=("${PIPESTATUS[@]}")
             else
-                _fifo_pipe_status=("${PIPESTATUS[@]}")
+                pipe_status=("${PIPESTATUS[@]}")
             fi
         else
             if "${@}" | tee "${sign_fifo}" > "${output_file}"; then
-                _fifo_pipe_status=("${PIPESTATUS[@]}")
+                pipe_status=("${PIPESTATUS[@]}")
             else
-                _fifo_pipe_status=("${PIPESTATUS[@]}")
+                pipe_status=("${PIPESTATUS[@]}")
             fi
         fi
     elif (( ${#_fifo_filter[@]} > 0 )); then
         if "${@}" | "${_fifo_filter[@]}" \
             | tee "${sign_fifo}" | "${_fifo_sink[@]}"; then
-            _fifo_pipe_status=("${PIPESTATUS[@]}")
+            pipe_status=("${PIPESTATUS[@]}")
         else
-            _fifo_pipe_status=("${PIPESTATUS[@]}")
+            pipe_status=("${PIPESTATUS[@]}")
         fi
     else
         if "${@}" | tee "${sign_fifo}" | "${_fifo_sink[@]}"; then
-            _fifo_pipe_status=("${PIPESTATUS[@]}")
+            pipe_status=("${PIPESTATUS[@]}")
         else
-            _fifo_pipe_status=("${PIPESTATUS[@]}")
+            pipe_status=("${PIPESTATUS[@]}")
         fi
+    fi
+
+    local pipeline_failed=0
+    local rc
+    for rc in "${pipe_status[@]}"; do
+        if (( rc != 0 )); then
+            pipeline_failed=1
+            break
+        fi
+    done
+    # Unblock background sign_file if tee failed before opening the FIFO.
+    if (( pipeline_failed != 0 )); then
+        kill "${sign_pid}" 2> /dev/null || true
+    fi
+
+    local sign_rc=0
+    wait "${sign_pid}" || sign_rc="${?}"
+    force_remove "${fifo_dir}"
+    if (( pipeline_failed != 0 || sign_rc != 0 )); then
+        if [[ -n "${output_file}" ]]; then
+            force_remove "${output_file}"
+        fi
+        force_remove "${sig_file}"
+        return 1
     fi
 }
 
 run_fifo_signing_pipeline() {
+    local skip_import=0
+    if [[ "${1:-}" == "--no-import" ]]; then
+        skip_import=1
+        shift
+    fi
+
     local sig_file="${1:-}"
     if [[ -z "${sig_file}" ]]; then
         log_error "run_fifo_signing_pipeline requires <sig_file>"
@@ -273,7 +310,9 @@ run_fifo_signing_pipeline() {
         return 1
     fi
 
-    import_signing_key || return 1
+    if (( skip_import == 0 )); then
+        import_signing_key || return 1
+    fi
 
     local fifo_dir
     fifo_dir="$(mktemp --directory)" || return 1
@@ -286,32 +325,31 @@ run_fifo_signing_pipeline() {
     sign_file - "${sig_file}" < "${sign_fifo}" &
     local sign_pid="${!}"
 
-    local -a pipe_status=()
-    _fifo_signing_run_stream pipe_status "${sign_fifo}" "${output_file}" \
-        filter_cmd sink_cmd "${@}"
+    _fifo_signing_run_stream "${fifo_dir}" "${sign_fifo}" "${sign_pid}" \
+        "${sig_file}" "${output_file}" filter_cmd sink_cmd "${@}"
+}
 
-    local pipeline_failed=0
-    local rc
-    for rc in "${pipe_status[@]}"; do
-        if (( rc != 0 )); then
-            pipeline_failed=1
-            break
-        fi
-    done
-    # Unblock background sign_file if tee failed before opening the FIFO.
-    if (( pipeline_failed != 0 )); then
-        kill "${sign_pid}" 2> /dev/null || true
+_stream_and_sign_stdin() {
+    local sig_file="${1:-}"
+    local output_file="${2:-}"
+    if (( $# < 2 )) || [[ -z "${sig_file}" ]]; then
+        log_error \
+            "_stream_and_sign_stdin requires <sig_file> <output_file> [cmd...]"
+        return 1
+    fi
+    shift 2
+    if [[ -z "${output_file}" ]] && (( $# == 0 )); then
+        log_error \
+            "_stream_and_sign_stdin requires <output_file> or sink command"
+        return 1
     fi
 
-    local sign_rc=0
-    wait "${sign_pid}" || sign_rc="${?}"
-    force_remove "${fifo_dir}"
-    if (( pipeline_failed != 0 || sign_rc != 0 )); then
-        if [[ -n "${output_file}" ]]; then
-            force_remove "${output_file}"
-        fi
-        force_remove "${sig_file}"
-        return 1
+    if [[ -n "${output_file}" ]]; then
+        run_fifo_signing_pipeline --no-import "${sig_file}" \
+            --output "${output_file}" -- cat
+    else
+        run_fifo_signing_pipeline --no-import "${sig_file}" \
+            --sink "${@}" -- cat
     fi
 }
 

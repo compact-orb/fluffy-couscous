@@ -132,17 +132,25 @@ _validate_chroot_env_entry() {
     fi
 }
 
-chroot_run() {
-    local -a extra_env=()
+_parse_chroot_run_options() {
+    local caller_name="${1}"
+    local -n out_env="${2}"
+    # Bash local -n array nameref false positive in ShellCheck.
+    # shellcheck disable=SC2178
+    local -n out_args="${3}"
+    shift 3
+
+    out_env=()
     while (( $# > 0 )); do
         case "${1}" in
             --env)
                 if (( $# < 2 )); then
-                    log_error "chroot_run: --env requires a KEY=VALUE argument"
+                    log_error \
+                        "${caller_name}: --env requires a KEY=VALUE argument"
                     return 1
                 fi
                 _validate_chroot_env_entry "${2}" || return 1
-                extra_env+=("${2}")
+                out_env+=("${2}")
                 shift 2
                 ;;
             --)
@@ -150,7 +158,7 @@ chroot_run() {
                 break
                 ;;
             --*)
-                log_error "chroot_run: unknown option: ${1}"
+                log_error "${caller_name}: unknown option: ${1}"
                 return 1
                 ;;
             *)
@@ -160,9 +168,20 @@ chroot_run() {
     done
 
     if (( $# < 2 )); then
-        log_error "chroot_run: requires target_root and command arguments"
+        log_error \
+            "${caller_name}: requires target_root and command arguments"
         return 1
     fi
+
+    out_args=("${@}")
+}
+
+chroot_run() {
+    local -a extra_env=()
+    local -a positional_args=()
+    _parse_chroot_run_options "chroot_run" extra_env positional_args "${@}" \
+        || return 1
+    set -- "${positional_args[@]}"
 
     local target_root="${1}"
     log_info "Running command in chroot for ${target_root}"

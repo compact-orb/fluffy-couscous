@@ -189,47 +189,54 @@ get_criu_dir() {
     printf '%s/.%s.criu\n' "${parent_dir}" "${base_name}"
 }
 
-_criu_parse_args() {
-    local -n out_extra_env="${1}"
-    local -n out_shift="${2}"
-    shift 2
+_tail_safe_chroot_file() {
+    if [[ "${1:-}" == "--follow" ]]; then
+        local start_arg="${2}"
+        local root="${3}"
+        local path="${4}"
+        local -n out_pid="${5}"
+        out_pid=""
+        if _is_safe_chroot_file "${root}" "${path}"; then
+            tail --follow=descriptor "${start_arg}" "${path}" \
+                2> /dev/null &
+            out_pid="${!}"
+        elif [[ -e "${path}" || -L "${path}" ]]; then
+            log_warn "Skipping unsafe chroot file: ${path}"
+        fi
+        return 0
+    fi
 
-    out_shift=0
-    while (( $# > 0 )); do
-        case "${1}" in
-            --env)
-                if (( $# < 2 )); then
-                    log_error \
-                        "chroot_run_criu: --env requires a KEY=VALUE argument"
-                    return 1
-                fi
-                _validate_chroot_env_entry "${2}" || return 1
-                out_extra_env+=("${2}")
-                shift 2
-                out_shift=$(( out_shift + 2 ))
-                ;;
-            --)
-                shift
-                out_shift=$(( out_shift + 1 ))
-                break
-                ;;
-            --*)
-                log_error "chroot_run_criu: unknown option: ${1}"
-                return 1
-                ;;
-            *)
-                break
-                ;;
-        esac
-    done
+    local root="${1}"
+    local path="${2}"
+    local lines="${3}"
+    local header="${4:-}"
+
+    if _is_safe_chroot_file "${root}" "${path}"; then
+        if [[ -n "${header}" ]]; then
+            log_warn "${header}"
+        fi
+        tail --lines="${lines}" "${path}" >&2 || true
+    elif [[ -e "${path}" || -L "${path}" ]]; then
+        log_warn "Skipping unsafe chroot file: ${path}"
+    fi
 }
 
-_criu_restore_checkpoint() {
+_stop_chroot_log_tail() {
+    local pid="${1:-}"
+    if [[ -n "${pid}" ]]; then
+        kill "${pid}" 2> /dev/null || true
+        wait "${pid}" 2> /dev/null || true
+    fi
+}
+
+_criu_restore_chroot() {
     local real_target_root="${1}"
     local criu_dir="${2}"
     local exit_file="${3}"
     local criu_verbosity="${4}"
-    local -n in_ext_restore_args="${5}"
+    # Bash local -n array nameref false positive in ShellCheck.
+    # shellcheck disable=SC2178
+    local -n restore_args_ref="${5}"
     local -n out_ns_init_pid="${6}"
 
     if [[ ! -d "${criu_dir}" || -L "${criu_dir}" ]]; then
@@ -238,6 +245,7 @@ _criu_restore_checkpoint() {
     fi
     log_info "Restoring CRIU checkpoint for ${real_target_root}"
     chroot_remove "${real_target_root}" "${exit_file}" || return 1
+
     local sock_dir sock
     for sock_dir in \
         "${real_target_root}/root/.gnupg" \
@@ -267,14 +275,8 @@ _criu_restore_checkpoint() {
         --root "${real_target_root}" \
         --tcp-close \
         --verbosity="${criu_verbosity}" \
-        "${in_ext_restore_args[@]}"; then
-        if _is_safe_chroot_file "${criu_dir}" \
-            "${criu_dir}/restore.log"; then
-            tail --lines=50 "${criu_dir}/restore.log" >&2 || true
-        elif [[ -e "${criu_dir}/restore.log" || \
-            -L "${criu_dir}/restore.log" ]]; then
-            log_warn "Skipping unsafe chroot file: ${criu_dir}/restore.log"
-        fi
+        "${restore_args_ref[@]}"; then
+        _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/restore.log" 50
         log_error "CRIU restore failed for ${real_target_root}"
         return 1
     fi
@@ -291,8 +293,9 @@ _criu_stage_start_files() {
     local criu_py_rel="${6}"
     local criu_py_dir="${7}"
     local criu_tunables="${8}"
-    shift 8
+    local cmd_str="${9}"
 
+    local criu_sitecustomize="${criu_py_dir}/sitecustomize.py"
     local tunables_export=""
     if [[ -n "${criu_tunables}" ]]; then
         local quoted_tunables=""
@@ -307,7 +310,6 @@ export PYTHONPATH=\"${criu_py_rel}\""
     chroot_create_empty_file "${real_target_root}" "${log_file}" || return 1
 
     if [[ -n "${criu_tunables}" ]]; then
-        local criu_sitecustomize="${criu_py_dir}/sitecustomize.py"
         chroot_create_directory "${real_target_root}" "${criu_py_dir}" \
             || return 1
         chroot_create_file "${real_target_root}" "${criu_sitecustomize}" \
@@ -332,20 +334,30 @@ set +e
 (
     source /etc/profile 2> /dev/null || true
     set -e
-    ${*}
+    ${cmd_str}
 )
 rc=\$?
 printf \"%s\n\" \"\${rc}\" > /var/tmp/.fluffy-chroot.exit
 exit \"\${rc}\"" "0755" || return 1
 }
 
-_criu_start_namespace() {
+_criu_launch_chroot() {
     local real_target_root="${1}"
-    local exit_file="${2}"
-    local criu_tunables="${3}"
-    local -n in_extra_env="${4}"
-    local -n out_unshare_pid="${5}"
-    local -n out_ns_init_pid="${6}"
+    local criu_dir="${2}"
+    local log_file="${3}"
+    local exit_file="${4}"
+    local cmd_file="${5}"
+    local criu_py_rel="${6}"
+    local criu_py_dir="${7}"
+    local criu_tunables="${8}"
+    local -n extra_env_ref="${9}"
+    local -n out_unshare_pid="${10}"
+    local -n out_ns_init_pid="${11}"
+    local cmd_str="${12}"
+
+    _criu_stage_start_files "${real_target_root}" "${criu_dir}" \
+        "${log_file}" "${exit_file}" "${cmd_file}" "${criu_py_rel}" \
+        "${criu_py_dir}" "${criu_tunables}" "${cmd_str}" || return 1
 
     local -a criu_env=(
         "HOME=/root"
@@ -355,8 +367,8 @@ _criu_start_namespace() {
     if [[ -n "${criu_tunables}" ]]; then
         criu_env+=("GLIBC_TUNABLES=${criu_tunables}")
     fi
-    if (( ${#in_extra_env[@]} > 0 )); then
-        criu_env+=("${in_extra_env[@]}")
+    if (( ${#extra_env_ref[@]} > 0 )); then
+        criu_env+=("${extra_env_ref[@]}")
     fi
 
     local unshare_bin
@@ -385,13 +397,13 @@ _criu_start_namespace() {
         < /dev/null > /dev/null 2>&1 &
     out_unshare_pid="${!}"
 
-    local attempt
+    local attempt discovered_pid=""
     for (( attempt=0; attempt<100; attempt++ )); do
-        out_ns_init_pid="$(awk '{print $1; exit}' \
+        discovered_pid="$(awk '{print $1; exit}' \
             "/proc/${out_unshare_pid}/task/${out_unshare_pid}/children" \
             2> /dev/null || true)"
-        if [[ -n "${out_ns_init_pid}" ]] && \
-            is_chroot_process "/proc/${out_ns_init_pid}" \
+        if [[ -n "${discovered_pid}" ]] && \
+            is_chroot_process "/proc/${discovered_pid}" \
                 "${real_target_root}"; then
             break
         fi
@@ -400,6 +412,7 @@ _criu_start_namespace() {
         fi
         sleep 0.05
     done
+    out_ns_init_pid="${discovered_pid}"
 
     if [[ -z "${out_ns_init_pid}" ]] && \
         ! _is_safe_chroot_file "${real_target_root}" "${exit_file}"; then
@@ -409,21 +422,38 @@ _criu_start_namespace() {
     fi
 }
 
-_criu_dump_checkpoint() {
+_criu_wait_or_dump() {
     local real_target_root="${1}"
     local criu_dir="${2}"
     local ns_init_pid="${3}"
     local unshare_pid="${4}"
     local tail_pid="${5}"
-    local criu_verbosity="${6}"
-    local -n in_ext_dump_args="${7}"
+    local timeout_secs="${6}"
+    local criu_verbosity="${7}"
+    # Bash local -n array nameref false positive in ShellCheck.
+    # shellcheck disable=SC2178
+    local -n dump_args_ref="${8}"
+
+    local start_secs="${SECONDS}"
+    local timed_out=0
+    while [[ -n "${ns_init_pid}" ]] && \
+        kill -0 "${ns_init_pid}" 2> /dev/null; do
+        if (( timeout_secs > 0 && \
+            (SECONDS - start_secs) >= timeout_secs )); then
+            timed_out=1
+            break
+        fi
+        sleep 1
+    done
+
+    if (( timed_out == 0 )) || [[ -z "${ns_init_pid}" ]] || \
+        ! kill -0 "${ns_init_pid}" 2> /dev/null; then
+        return 0
+    fi
 
     log_warn "Timeout (${CHROOT_TIMEOUT}) reached; checkpointing with CRIU"
     if ! wait_for_criu_safe_point "${real_target_root}"; then
-        if [[ -n "${tail_pid}" ]]; then
-            kill "${tail_pid}" 2> /dev/null || true
-            wait "${tail_pid}" 2> /dev/null || true
-        fi
+        _stop_chroot_log_tail "${tail_pid}"
         force_remove "${criu_dir}"
         kill_chroot_processes "${real_target_root}" || true
         if [[ -n "${unshare_pid}" ]]; then
@@ -439,11 +469,7 @@ _criu_dump_checkpoint() {
         return 0
     fi
 
-    if [[ -n "${tail_pid}" ]]; then
-        kill "${tail_pid}" 2> /dev/null || true
-        wait "${tail_pid}" 2> /dev/null || true
-    fi
-
+    _stop_chroot_log_tail "${tail_pid}"
     force_remove "${criu_dir}"
     mkdir --parents "$(dirname -- "${criu_dir}")"
     mkdir --mode=0700 "${criu_dir}"
@@ -458,15 +484,8 @@ _criu_dump_checkpoint() {
         --tcp-close \
         --tree "${ns_init_pid}" \
         --verbosity="${criu_verbosity}" \
-        "${in_ext_dump_args[@]}"; then
-        if _is_safe_chroot_file "${criu_dir}" \
-            "${criu_dir}/dump.log"; then
-            tail --lines=50 "${criu_dir}/dump.log" >&2 || true
-        elif [[ -e "${criu_dir}/dump.log" || \
-            -L "${criu_dir}/dump.log" ]]; then
-            log_warn \
-                "Skipping unsafe chroot file: ${criu_dir}/dump.log"
-        fi
+        "${dump_args_ref[@]}"; then
+        _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/dump.log" 50
         force_remove "${criu_dir}"
         kill_chroot_processes "${real_target_root}" || true
         if [[ -n "${unshare_pid}" ]]; then
@@ -487,12 +506,12 @@ _criu_dump_checkpoint() {
     return 124
 }
 
-_criu_report_failure_and_cleanup() {
+_criu_finalize_exit() {
     local real_target_root="${1}"
     local criu_dir="${2}"
-    local cmd_file="${3}"
+    local log_file="${3}"
     local exit_file="${4}"
-    local log_file="${5}"
+    local cmd_file="${5}"
     local criu_py_dir="${6}"
 
     local exit_code=1
@@ -516,20 +535,10 @@ _criu_report_failure_and_cleanup() {
         fi
         log_warn "Kernel dmesg (last 30 lines):"
         dmesg --ctime 2> /dev/null | tail --lines=30 >&2 || true
-        if _is_safe_chroot_file "${criu_dir}" \
-            "${criu_dir}/restore.log"; then
-            log_warn "CRIU restore log output:"
-            tail --lines=100 "${criu_dir}/restore.log" >&2 || true
-        elif [[ -e "${criu_dir}/restore.log" || \
-            -L "${criu_dir}/restore.log" ]]; then
-            log_warn "Skipping unsafe chroot file: ${criu_dir}/restore.log"
-        fi
-        if _is_safe_chroot_file "${real_target_root}" "${log_file}"; then
-            log_warn "Chroot command log output:"
-            tail --lines=200 "${log_file}" >&2 || true
-        elif [[ -e "${log_file}" || -L "${log_file}" ]]; then
-            log_warn "Skipping unsafe chroot file: ${log_file}"
-        fi
+        _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/restore.log" 100 \
+            "CRIU restore log output:"
+        _tail_safe_chroot_file "${real_target_root}" "${log_file}" 200 \
+            "Chroot command log output:"
     else
         rm --force "${cmd_file}" "${exit_file}" "${log_file}"
         chroot_remove "${real_target_root}" "${criu_py_dir}" \
@@ -542,38 +551,13 @@ _criu_report_failure_and_cleanup() {
     return "${exit_code}"
 }
 
-_criu_start_log_tail() {
-    local real_target_root="${1}"
-    local criu_dir="${2}"
-    local log_file="${3}"
-    local -n out_tail_pid="${4}"
-
-    out_tail_pid=""
-    local tail_start_arg="--lines=+1"
-    if _is_safe_chroot_file "${criu_dir}" "${criu_dir}/restore.log"; then
-        tail_start_arg="--lines=0"
-    fi
-    if _is_safe_chroot_file "${real_target_root}" "${log_file}"; then
-        tail --follow=descriptor "${tail_start_arg}" "${log_file}" \
-            2> /dev/null &
-        # shellcheck disable=SC2034
-        out_tail_pid="${!}"
-    elif [[ -e "${log_file}" || -L "${log_file}" ]]; then
-        log_warn "Skipping unsafe chroot file: ${log_file}"
-    fi
-}
-
 chroot_run_criu() {
     # shellcheck disable=SC2034
     local -a extra_env=()
-    local arg_shift=0
-    _criu_parse_args extra_env arg_shift "${@}" || return 1
-    shift "${arg_shift}"
-
-    if (( $# < 2 )); then
-        log_error "chroot_run_criu: requires target_root and command arguments"
-        return 1
-    fi
+    local -a positional_args=()
+    _parse_chroot_run_options "chroot_run_criu" extra_env positional_args \
+        "${@}" || return 1
+    set -- "${positional_args[@]}"
 
     local real_target_root
     real_target_root="$(realpath "${1}")"
@@ -622,62 +606,49 @@ chroot_run_criu() {
         timeout_secs="$(parse_duration_seconds "${CHROOT_TIMEOUT}")"
     fi
 
+    local ns_init_pid=""
+    local unshare_pid=""
+
     validate_chroot_path "${real_target_root}" \
         "${real_target_root}/var/tmp" || return 1
     validate_chroot_path "${real_target_root}" "${log_file}" || return 1
     validate_chroot_path "${real_target_root}" "${cmd_file}" || return 1
     validate_chroot_path "${real_target_root}" "${criu_py_dir}" || return 1
 
-    local ns_init_pid=""
-    local unshare_pid=""
     if [[ "${CHROOT_CRIU_RESUME:-0}" == "1" ]]; then
-        _criu_restore_checkpoint "${real_target_root}" "${criu_dir}" \
+        _criu_restore_chroot "${real_target_root}" "${criu_dir}" \
             "${exit_file}" "${criu_verbosity}" ext_restore_args \
             ns_init_pid || return 1
     else
-        _criu_stage_start_files "${real_target_root}" "${criu_dir}" \
+        _criu_launch_chroot "${real_target_root}" "${criu_dir}" \
             "${log_file}" "${exit_file}" "${cmd_file}" "${criu_py_rel}" \
-            "${criu_py_dir}" "${criu_tunables}" "${@}" || return 1
-        _criu_start_namespace "${real_target_root}" "${exit_file}" \
-            "${criu_tunables}" extra_env unshare_pid ns_init_pid || return 1
+            "${criu_py_dir}" "${criu_tunables}" extra_env unshare_pid \
+            ns_init_pid "${*}" || return 1
     fi
 
+    local tail_start_arg="--lines=+1"
+    if _is_safe_chroot_file "${criu_dir}" \
+        "${criu_dir}/restore.log"; then
+        tail_start_arg="--lines=0"
+    fi
     local tail_pid=""
-    _criu_start_log_tail "${real_target_root}" "${criu_dir}" \
-        "${log_file}" tail_pid
+    _tail_safe_chroot_file --follow "${tail_start_arg}" \
+        "${real_target_root}" "${log_file}" tail_pid
 
-    local start_secs="${SECONDS}"
-    local timed_out=0
-    while [[ -n "${ns_init_pid}" ]] && \
-        kill -0 "${ns_init_pid}" 2> /dev/null; do
-        if (( timeout_secs > 0 && \
-            (SECONDS - start_secs) >= timeout_secs )); then
-            timed_out=1
-            break
-        fi
-        sleep 1
-    done
-
-    if (( timed_out == 1 )) && [[ -n "${ns_init_pid}" ]] && \
-        kill -0 "${ns_init_pid}" 2> /dev/null; then
-        local dump_rc=0
-        _criu_dump_checkpoint "${real_target_root}" "${criu_dir}" \
-            "${ns_init_pid}" "${unshare_pid}" "${tail_pid}" \
-            "${criu_verbosity}" ext_dump_args || dump_rc="${?}"
-        if (( dump_rc != 0 )); then
-            return "${dump_rc}"
-        fi
+    local wait_rc=0
+    _criu_wait_or_dump "${real_target_root}" "${criu_dir}" \
+        "${ns_init_pid}" "${unshare_pid}" "${tail_pid}" "${timeout_secs}" \
+        "${criu_verbosity}" ext_dump_args || wait_rc="${?}"
+    if (( wait_rc != 0 )); then
+        return "${wait_rc}"
     fi
 
     if [[ -n "${unshare_pid}" ]]; then
         wait "${unshare_pid}" 2> /dev/null || true
     fi
     sleep 0.2
-    if [[ -n "${tail_pid}" ]]; then
-        kill "${tail_pid}" 2> /dev/null || true
-        wait "${tail_pid}" 2> /dev/null || true
-    fi
+    _stop_chroot_log_tail "${tail_pid}"
 
-    _criu_report_failure_and_cleanup "${real_target_root}" "${criu_dir}" \
-        "${cmd_file}" "${exit_file}" "${log_file}" "${criu_py_dir}"
+    _criu_finalize_exit "${real_target_root}" "${criu_dir}" "${log_file}" \
+        "${exit_file}" "${cmd_file}" "${criu_py_dir}"
 }

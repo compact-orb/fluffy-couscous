@@ -276,6 +276,47 @@ prepare_stage_environment() {
     fi
 }
 
+_upload_binpkgs_with_publish() {
+    local stage_dir="${1}"
+    local profile="${2}"
+    local publish_label="${3}"
+    shift 3
+
+    local publish_rc=0
+    local upload_rc=0
+    (
+        trap '_cleanup_background_worker' EXIT
+        trap 'exit 143' INT TERM
+        upload_mounted_binary_packages "${stage_dir}" "${profile}"
+    ) &
+    _binpkg_upload_pid="${!}"
+
+    "${@}" || publish_rc="${?}"
+
+    if (( publish_rc != 0 )); then
+        log_error \
+            "${publish_label} failed; cancelling binary package upload"
+        cancel_binary_packages_upload
+    else
+        local upload_pid="${_binpkg_upload_pid}"
+        _binpkg_upload_pid=""
+        wait "${upload_pid}" || upload_rc="${?}"
+        if (( upload_rc != 0 )); then
+            log_error "Background binary package upload failed"
+        fi
+    fi
+
+    if (( publish_rc != 0 || upload_rc != 0 )); then
+        unmount_binary_packages || true
+        if (( publish_rc != 0 )); then
+            return "${publish_rc}"
+        fi
+        return "${upload_rc}"
+    fi
+
+    unmount_binary_packages
+}
+
 handle_build_timeout() {
     local stage_dir="${1}"
     local profile="${2}"
@@ -288,41 +329,12 @@ handle_build_timeout() {
     unmount_repos
 
     if [[ -n "${resume_id}" ]] && (( no_resume_save == 0 )); then
-        local publish_rc=0
-        local upload_rc=0
-        (
-            trap '_cleanup_background_worker' EXIT
-            trap 'exit 143' INT TERM
-            upload_mounted_binary_packages "${stage_dir}" "${profile}"
-        ) &
-        _binpkg_upload_pid="${!}"
-
-        publish_resume_stage "${stage_dir}" "${profile}" "${resume_id}" \
-            "stage3" || publish_rc="${?}"
-
-        if (( publish_rc != 0 )); then
-            log_error \
-                "Resume stage publish failed; cancelling binary package upload"
-            cancel_binary_packages_upload
-        else
-            local upload_pid="${_binpkg_upload_pid}"
-            _binpkg_upload_pid=""
-            wait "${upload_pid}" || upload_rc="${?}"
-            if (( upload_rc != 0 )); then
-                log_error "Background binary package upload failed"
-            fi
-        fi
-
-        if (( publish_rc != 0 || upload_rc != 0 )); then
-            unmount_binary_packages || true
-            if (( publish_rc != 0 )); then
-                exit "${publish_rc}"
-            fi
-            exit "${upload_rc}"
-        fi
-
-        unmount_binary_packages
-        exit 0
+        local handoff_rc=0
+        _upload_binpkgs_with_publish "${stage_dir}" "${profile}" \
+            "Resume stage publish" \
+            publish_resume_stage "${stage_dir}" "${profile}" "${resume_id}" \
+            "stage3" || handoff_rc="${?}"
+        exit "${handoff_rc}"
     fi
 
     if (( no_resume_save == 1 )); then
@@ -408,45 +420,21 @@ finish_stage_build() {
     remove_portage_configuration "${stage_dir}"
     unmount_signing_keys
 
-    local publish_rc=0
-    local upload_rc=0
     if [[ -n "${publish_stage}" ]]; then
-        (
-            trap '_cleanup_background_worker' EXIT
-            trap 'exit 143' INT TERM
-            upload_mounted_binary_packages "${stage_dir}" "${profile}"
-        ) &
-        _binpkg_upload_pid="${!}"
-
-        publish_stage_archive "${stage_dir}" "${profile}" "${publish_stage}" \
-            || publish_rc="${?}"
-
-        if (( publish_rc != 0 )); then
-            log_error \
-                "Stage archive publish failed; cancelling binary package upload"
-            cancel_binary_packages_upload
-        else
-            local upload_pid="${_binpkg_upload_pid}"
-            _binpkg_upload_pid=""
-            wait "${upload_pid}" || upload_rc="${?}"
-            if (( upload_rc != 0 )); then
-                log_error "Background binary package upload failed"
-            fi
-        fi
+        _upload_binpkgs_with_publish "${stage_dir}" "${profile}" \
+            "Stage archive publish" \
+            publish_stage_archive "${stage_dir}" "${profile}" \
+            "${publish_stage}" || return "${?}"
     else
+        local upload_rc=0
         upload_mounted_binary_packages "${stage_dir}" "${profile}" \
             || upload_rc="${?}"
-    fi
-
-    if (( publish_rc != 0 || upload_rc != 0 )); then
-        unmount_binary_packages || true
-        if (( publish_rc != 0 )); then
-            return "${publish_rc}"
+        if (( upload_rc != 0 )); then
+            unmount_binary_packages || true
+            return "${upload_rc}"
         fi
-        return "${upload_rc}"
+        unmount_binary_packages
     fi
-
-    unmount_binary_packages
 
     local clear_pid=""
     if [[ -n "${resume_id}" ]]; then

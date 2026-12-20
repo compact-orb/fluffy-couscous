@@ -263,32 +263,79 @@ chroot_chmod() {
     chmod "${mode}" "${target_path}"
 }
 
-chroot_create_empty_file() {
+_chroot_write_atomic_file() {
     local target_root="${1}"
     local file_path="${2}"
-    local mode="${3:-0644}"
+    local mode="${3}"
+    local write_kind="${4}"
+    local payload="${5:-}"
 
     validate_chroot_path "${target_root}" "${file_path}" || return 1
+    if [[ "${write_kind}" == "append" ]]; then
+        if [[ ! -f "${file_path}" || -L "${file_path}" ]]; then
+            log_error \
+                "Refusing to append to non-regular chroot file: ${file_path}"
+            return 1
+        fi
+    fi
+
     local parent_dir
     parent_dir="$(dirname "${file_path}")"
     if [[ ! -d "${parent_dir}" || -L "${parent_dir}" ]]; then
         log_error "Invalid parent directory for chroot file: ${parent_dir}"
         return 1
     fi
-    if [[ -d "${file_path}" ]]; then
+
+    if [[ "${write_kind}" != "append" && -d "${file_path}" ]]; then
         log_error "Refusing to overwrite directory with file: ${file_path}"
         return 1
     fi
 
-    log_debug "Creating empty file ${file_path}"
+    if [[ "${write_kind}" == "append" && -z "${mode}" ]]; then
+        mode="$(stat --format="%a" "${file_path}")" || return 1
+    fi
+
     local tmp_file
     tmp_file="$(mktemp --tmpdir="${parent_dir}" ".fluffy-tmp.XXXXXX")" || \
         return 1
-    if ! chmod "${mode}" "${tmp_file}" || \
+
+    local write_ok=1
+    case "${write_kind}" in
+        empty)
+            ;;
+        content)
+            printf "%s\n" "${payload}" > "${tmp_file}" || write_ok=0
+            ;;
+        copy)
+            cp --dereference "${payload}" "${tmp_file}" || write_ok=0
+            ;;
+        append)
+            if ! cat -- "${file_path}" > "${tmp_file}" || \
+                ! printf "%s\n" "${payload}" >> "${tmp_file}"; then
+                write_ok=0
+            fi
+            ;;
+        *)
+            log_error "Unknown chroot atomic write mode: ${write_kind}"
+            write_ok=0
+            ;;
+    esac
+
+    if (( write_ok == 0 )) || \
+        ! chmod "${mode}" "${tmp_file}" || \
         ! mv --no-target-directory "${tmp_file}" "${file_path}"; then
         rm --force "${tmp_file}"
         return 1
     fi
+}
+
+chroot_create_empty_file() {
+    local target_root="${1}"
+    local file_path="${2}"
+    local mode="${3:-0644}"
+
+    log_debug "Creating empty file ${file_path}"
+    _chroot_write_atomic_file "${target_root}" "${file_path}" "${mode}" "empty"
 }
 
 chroot_create_file() {
@@ -297,28 +344,9 @@ chroot_create_file() {
     local content="${3}"
     local mode="${4:-0644}"
 
-    validate_chroot_path "${target_root}" "${file_path}" || return 1
-    local parent_dir
-    parent_dir="$(dirname "${file_path}")"
-    if [[ ! -d "${parent_dir}" || -L "${parent_dir}" ]]; then
-        log_error "Invalid parent directory for chroot file: ${parent_dir}"
-        return 1
-    fi
-    if [[ -d "${file_path}" ]]; then
-        log_error "Refusing to overwrite directory with file: ${file_path}"
-        return 1
-    fi
-
     log_debug "Creating file ${file_path}"
-    local tmp_file
-    tmp_file="$(mktemp --tmpdir="${parent_dir}" ".fluffy-tmp.XXXXXX")" || \
-        return 1
-    if ! printf "%s\n" "${content}" > "${tmp_file}" || \
-        ! chmod "${mode}" "${tmp_file}" || \
-        ! mv --no-target-directory "${tmp_file}" "${file_path}"; then
-        rm --force "${tmp_file}"
-        return 1
-    fi
+    _chroot_write_atomic_file "${target_root}" "${file_path}" "${mode}" \
+        "content" "${content}"
 }
 
 chroot_install_file() {
@@ -327,28 +355,9 @@ chroot_install_file() {
     local dst_path="${3}"
     local mode="${4:-0644}"
 
-    validate_chroot_path "${target_root}" "${dst_path}" || return 1
-    local parent_dir
-    parent_dir="$(dirname "${dst_path}")"
-    if [[ ! -d "${parent_dir}" || -L "${parent_dir}" ]]; then
-        log_error "Invalid parent directory for chroot file: ${parent_dir}"
-        return 1
-    fi
-    if [[ -d "${dst_path}" ]]; then
-        log_error "Refusing to overwrite directory with file: ${dst_path}"
-        return 1
-    fi
-
     log_debug "Installing ${src_file} to ${dst_path}"
-    local tmp_file
-    tmp_file="$(mktemp --tmpdir="${parent_dir}" ".fluffy-tmp.XXXXXX")" || \
-        return 1
-    if ! cp --dereference "${src_file}" "${tmp_file}" || \
-        ! chmod "${mode}" "${tmp_file}" || \
-        ! mv --no-target-directory "${tmp_file}" "${dst_path}"; then
-        rm --force "${tmp_file}"
-        return 1
-    fi
+    _chroot_write_atomic_file "${target_root}" "${dst_path}" "${mode}" \
+        "copy" "${src_file}"
 }
 
 chroot_append_file() {
@@ -357,32 +366,9 @@ chroot_append_file() {
     local content="${3}"
     local mode="${4:-}"
 
-    validate_chroot_path "${target_root}" "${file_path}" || return 1
-    if [[ ! -f "${file_path}" || -L "${file_path}" ]]; then
-        log_error "Refusing to append to non-regular chroot file: ${file_path}"
-        return 1
-    fi
-    local parent_dir
-    parent_dir="$(dirname "${file_path}")"
-    if [[ ! -d "${parent_dir}" || -L "${parent_dir}" ]]; then
-        log_error "Invalid parent directory for chroot file: ${parent_dir}"
-        return 1
-    fi
-    if [[ -z "${mode}" ]]; then
-        mode="$(stat --format="%a" "${file_path}")" || return 1
-    fi
-
     log_debug "Appending to file ${file_path}"
-    local tmp_file
-    tmp_file="$(mktemp --tmpdir="${parent_dir}" ".fluffy-tmp.XXXXXX")" || \
-        return 1
-    if ! cat -- "${file_path}" > "${tmp_file}" || \
-        ! printf "%s\n" "${content}" >> "${tmp_file}" || \
-        ! chmod "${mode}" "${tmp_file}" || \
-        ! mv --no-target-directory "${tmp_file}" "${file_path}"; then
-        rm --force "${tmp_file}"
-        return 1
-    fi
+    _chroot_write_atomic_file "${target_root}" "${file_path}" "${mode}" \
+        "append" "${content}"
 }
 
 _resolve_chroot_parent_and_leaf() {

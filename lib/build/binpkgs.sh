@@ -137,10 +137,8 @@ _adopt_prewarmed_binpkg_mount() {
 start_binary_packages_mount() {
     local profile="${1}"
 
-    local parsed_profile repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r _ repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     if (( ${#_active_binpkg_mounts[@]} > 0 )) \
         && [[ -n "${_binpkg_mount_profile}" ]]; then
@@ -464,10 +462,8 @@ upload_mounted_binary_packages() {
     local lowerdir="${4:-${host_binpkgs_base:+${host_binpkgs_base}/lower}}"
     local mergeddir="${5:-${host_binpkgs_base:+${host_binpkgs_base}/merged}}"
 
-    local parsed_profile repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r _ repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     local remote=":s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}"
 

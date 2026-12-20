@@ -109,10 +109,8 @@ fetch_project_stage() {
     local profile="${2}"
     local stage_type="${3}"
 
-    local parsed_profile repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r _ repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     log_info "Downloading and extracting Gentoo ${stage_type} to ${target_root}"
 

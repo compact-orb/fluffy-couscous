@@ -19,11 +19,8 @@ configure_portage_profile() {
     normalize_target_root "${1-}" target_root target_display
     local profile="${2}"
 
-    local parsed_profile repo repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
-    validate_path_segment "${repo}" "repository name" || return 1
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     log_info "Configuring Portage profile for ${target_display}"
 
@@ -274,11 +271,8 @@ configure_portage_binary_packages() {
     normalize_target_root "${1-}" target_root target_display
     local profile="${2}"
 
-    local parsed_profile repo repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
-    validate_path_segment "${repo}" "repository name" || return 1
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     log_info "Configuring Portage binary packages for ${target_display}"
 

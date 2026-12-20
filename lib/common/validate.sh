@@ -127,12 +127,28 @@ parse_profile() {
     printf "%s %s\n" "${repo}" "${repo_profile}"
 }
 
+# Parses "repo:profile/path" into caller-provided repository and profile
+# variables with consistent path validation.
+parse_profile_vars() {
+    local target_profile="${1-}"
+    local -n out_repo="${2}"
+    local -n out_repo_profile="${3}"
+
+    local parsed_profile parsed_repo parsed_repo_profile
+    parsed_profile="$(parse_profile "${target_profile}")" || return 1
+    IFS=" " read -r parsed_repo parsed_repo_profile <<< "${parsed_profile}"
+    validate_path_segment "${parsed_repo}" "repository name" || return 1
+    validate_relative_path "${parsed_repo_profile}" "profile path" || return 1
+
+    out_repo="${parsed_repo}"
+    out_repo_profile="${parsed_repo_profile}"
+}
+
 # Extracts the architecture prefix from a "repo:arch/..." or "arch/..." profile.
 get_profile_arch() {
     local profile="${1}"
-    local parsed_profile repo repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r repo repo_profile <<< "${parsed_profile}"
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
     local arch="${repo_profile%%/*}"
     if [[ -z "${arch}" ]]; then
         log_error "Unable to determine architecture from profile: ${profile}"

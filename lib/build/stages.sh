@@ -136,10 +136,8 @@ resolve_resume_stage() {
 
     validate_path_segment "${resume_id}" "resume ID" || return 1
 
-    local parsed_profile repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r _ repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
     local profile_slug="${repo_profile//\//-}"
 
     local objects=""
@@ -287,10 +285,8 @@ publish_stage_archive() {
     local profile="${2}"
     local stage_type="${3}"
 
-    local parsed_profile repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r _ repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     log_info "Uploading Gentoo ${stage_type} from ${target_root}"
 
@@ -396,10 +392,8 @@ publish_resume_stage() {
 
     validate_path_segment "${resume_id}" "resume ID" || return 1
 
-    local parsed_profile repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r _ repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     if [[ -z "${RESUME_ENCRYPTION_KEY:-}" ]]; then
         log_error "RESUME_ENCRYPTION_KEY is not set or empty"
@@ -482,10 +476,8 @@ clear_resume_stage() {
 
     validate_path_segment "${resume_id}" "resume ID" || return 1
 
-    local parsed_profile repo_profile
-    parsed_profile="$(parse_profile "${profile}")" || return 1
-    IFS=" " read -r _ repo_profile <<< "${parsed_profile}"
-    validate_relative_path "${repo_profile}" "profile path" || return 1
+    local repo="" repo_profile=""
+    parse_profile_vars "${profile}" repo repo_profile || return 1
 
     if (( $# == 0 )); then
         return 0
