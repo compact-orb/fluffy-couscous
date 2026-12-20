@@ -15,6 +15,7 @@ try:
     from tests.helpers import (
         COMMON_SH,
         REPO_ROOT,
+        bash_prelude,
         run_bash,
         write_mock_executable,
     )
@@ -22,6 +23,7 @@ except ModuleNotFoundError:
     from helpers import (
         COMMON_SH,
         REPO_ROOT,
+        bash_prelude,
         run_bash,
         write_mock_executable,
     )
@@ -113,6 +115,12 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
+        if self.tmp.exists():
+            subprocess.run(
+                ["sudo", "-n", "rm", "--force", "--recursive", str(self.tmp)],
+                capture_output=True,
+                check=False,
+            )
 
     def _write_mock(self, name: str, body: str) -> Path:
         return write_mock_executable(self.mock_bin, name, body)
@@ -214,8 +222,8 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         canary = self.tmp / "swap_canary"
         payload = f"IFS[$(touch {canary})]"
         res = self._run_bash(
-            f'required_commands=()\nsource "{COMMON_SH}"\n'
-            'generate_target_fstab "$1" "root-uuid" "boot-uuid" "$2"\n',
+            bash_prelude()
+            + 'generate_target_fstab "$1" "root-uuid" "boot-uuid" "$2"\n',
             args=[str(self.target_root), payload],
         )
         self.assertNotEqual(res.returncode, 0)
@@ -228,8 +236,8 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         canary = self.tmp / "mount_swap_canary"
         payload = f"IFS[$(touch {canary})]"
         res = self._run_bash(
-            f'required_commands=()\nsource "{COMMON_SH}"\n'
-            "_mounts=()\n"
+            bash_prelude()
+            + "_mounts=()\n"
             'mount_target_subvolumes "_mounts" "/dev/null" "" "$1" "$2"\n',
             args=[str(self.target_root), payload],
         )
@@ -242,8 +250,8 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         self,
     ) -> None:
         res_zero = self._run_bash(
-            f'required_commands=()\nsource "{COMMON_SH}"\n'
-            'generate_target_fstab "$1" "root-uuid" "boot-uuid" "0"\n',
+            bash_prelude()
+            + 'generate_target_fstab "$1" "root-uuid" "boot-uuid" "0"\n',
             args=[str(self.target_root)],
         )
         self.assertEqual(res_zero.returncode, 0, msg=res_zero.stderr)
@@ -253,8 +261,8 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         self.assertNotIn("/swap/swapfile", fstab_zero)
 
         res_pos = self._run_bash(
-            f'required_commands=()\nsource "{COMMON_SH}"\n'
-            'generate_target_fstab "$1" "root-uuid" "boot-uuid" "08"\n',
+            bash_prelude()
+            + 'generate_target_fstab "$1" "root-uuid" "boot-uuid" "08"\n',
             args=[str(self.target_root)],
         )
         self.assertEqual(res_pos.returncode, 0, msg=res_pos.stderr)
@@ -270,8 +278,8 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         self.assertNotIn("compress-force", target_text)
 
         res = self._run_bash(
-            f'required_commands=()\nsource "{COMMON_SH}"\n'
-            'printf "BASE=%s\\n" "${BTRFS_BASE_OPTS}"\n'
+            bash_prelude()
+            + 'printf "BASE=%s\\n" "${BTRFS_BASE_OPTS}"\n'
             'printf "ROOT=%s\\n" "${ROOT_MOUNT_OPTIONS}"\n'
             'printf "HOME=%s\\n" "${HOME_MOUNT_OPTIONS}"\n'
             'printf "VAR_LOG=%s\\n" "${VAR_LOG_MOUNT_OPTIONS}"\n'
@@ -308,8 +316,8 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         self._install_base_mocks()
         self._write_mock("chown", ":")
         res = self._run_bash(
-            f'required_commands=()\nsource "{COMMON_SH}"\n'
-            "_mounts=()\n"
+            bash_prelude()
+            + "_mounts=()\n"
             'register_mount_array "_mounts"\n'
             'mount_target_subvolumes "_mounts" "/dev/null" "/dev/boot" '
             '"$1" "4"\n',
@@ -341,8 +349,8 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
 
     def test_generate_target_fstab_uses_heuristic_compression(self) -> None:
         res = self._run_bash(
-            f'required_commands=()\nsource "{COMMON_SH}"\n'
-            'generate_target_fstab "$1" "root-uuid" "boot-uuid" "4"\n',
+            bash_prelude()
+            + 'generate_target_fstab "$1" "root-uuid" "boot-uuid" "4"\n',
             args=[str(self.target_root)],
         )
         self.assertEqual(res.returncode, 0, msg=res.stderr)
@@ -531,8 +539,8 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         nested.write_text("1234", encoding="utf-8")
 
         res = self._run_bash(
-            f'required_commands=()\nsource "{COMMON_SH}"\n'
-            'register_secret_temp_file "$1"\n'
+            bash_prelude()
+            + 'register_secret_temp_file "$1"\n'
             'register_secret_temp_dir "$2"\n'
             'shred --remove "$1"\n'
             "cleanup_secret_temp_paths\n"

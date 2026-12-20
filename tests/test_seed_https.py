@@ -11,9 +11,19 @@ import unittest
 from pathlib import Path
 
 try:
-    from tests.helpers import REPO_ROOT, run_bash, write_mock_executable
+    from tests.helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        run_bash,
+        write_mock_executable,
+    )
 except ModuleNotFoundError:
-    from helpers import REPO_ROOT, run_bash, write_mock_executable
+    from helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        run_bash,
+        write_mock_executable,
+    )
 
 
 class TestSeedMirrorHttps(unittest.TestCase):
@@ -41,9 +51,7 @@ class TestSeedMirrorHttps(unittest.TestCase):
 
     def test_default_gentoo_mirror_url_is_https_and_readonly(self) -> None:
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True)}
 printf '%s\\n' "${{GENTOO_MIRROR_URL}}"
 declare -p GENTOO_MIRROR_URL
 """
@@ -72,12 +80,7 @@ printf '%s\\n' "$*" >> "{self.aria2c_log}"
         )
         out_dir = self.tmp / "seed"
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 verify_clearsigned_text() {{
     printf '%s\\n' "$1" >> "{self.gpg_log}"
     cat
@@ -135,16 +138,21 @@ fetch_seed_stage "{out_dir}" "amd64" "stage3-amd64-systemd"
         for url in invalid_urls:
             with self.subTest(url=url):
                 out_dir = self.tmp / "seed-invalid"
+                prelude = bash_prelude(
+                    strict=True,
+                    common_sh=None,
+                    include_build=True,
+                    pre_source=(
+                        "_COMMON_SH_INCLUDED=1\n"
+                        "log_info() { :; }\n"
+                        "log_error() { printf 'ERROR: %s\\n' \"$*\" >&2; }\n"
+                        "register_failure_hook() { :; }\n"
+                        "register_cleanup_hook() { :; }\n"
+                        f"GENTOO_MIRROR_URL={url!r}"
+                    ),
+                )
                 script = f"""
-set -euo pipefail
-_COMMON_SH_INCLUDED=1
-required_commands=()
-log_info() {{ :; }}
-log_error() {{ printf 'ERROR: %s\\n' "$*" >&2; }}
-register_failure_hook() {{ :; }}
-register_cleanup_hook() {{ :; }}
-GENTOO_MIRROR_URL={url!r}
-source "{REPO_ROOT}/lib/build.sh"
+{prelude}
 fetch_seed_stage "{out_dir}" "amd64" "stage3-amd64-systemd"
 """
                 res = self._run_bash(script)
@@ -169,11 +177,7 @@ exit 22
         )
         out_dir = self.tmp / "seed-curl-fail"
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 fetch_seed_stage "{out_dir}" "amd64" "stage3-amd64-systemd"
 """
         res = self._run_bash(script)
@@ -210,11 +214,7 @@ fetch_seed_stage "{out_dir}" "amd64" "stage3-amd64-systemd"
                 )
                 out_dir = self.tmp / "seed-bad-path"
                 script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 verify_clearsigned_text() {{ cat; }}
 fetch_seed_stage "{out_dir}" "amd64" "stage3-amd64-systemd"
 """

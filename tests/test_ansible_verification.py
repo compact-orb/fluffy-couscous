@@ -13,6 +13,7 @@ from pathlib import Path
 try:
     from tests.helpers import (
         REPO_ROOT,
+        bash_prelude,
         generate_gpg_keypair,
         kill_gpg,
         run_bash,
@@ -21,6 +22,7 @@ try:
 except ModuleNotFoundError:
     from helpers import (
         REPO_ROOT,
+        bash_prelude,
         generate_gpg_keypair,
         kill_gpg,
         run_bash,
@@ -144,10 +146,7 @@ class TestVerifiedAnsibleExecution(unittest.TestCase):
         chroot_marker = self.tmp / "chroot-invoked"
 
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 chroot_run() {{ touch "{chroot_marker}"; }}
 managed_mount() {{ touch "{chroot_marker}"; }}
 run_verified_ansible "{self.target_root}" "file://{repo_dir}" \
@@ -179,10 +178,7 @@ run_verified_ansible "{self.target_root}" "file://{repo_dir}" \
         for key_path in (self.trusted_pub, REPO_ROOT / "keys" / "repo.asc"):
             with self.subTest(key_path=key_path):
                 script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 chroot_run() {{ touch "{chroot_marker}"; }}
 managed_mount() {{ touch "{chroot_marker}"; }}
 run_verified_ansible "{self.target_root}" "file://{repo_dir}" "{key_path}"
@@ -226,10 +222,7 @@ touch "{self.target_root}/root/.ansible/pull/canary"
         )
 
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
 managed_mount() {{
@@ -321,10 +314,7 @@ exit 42
         )
 
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
 managed_mount() {{ :; }}
@@ -428,10 +418,7 @@ exec "{real_git}" "$@"
         )
 
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 export GIT_RETRY_MAX_ATTEMPTS=3
 export GIT_RETRY_DELAY=0
 export GIT_HTTP_LOW_SPEED_LIMIT=1500

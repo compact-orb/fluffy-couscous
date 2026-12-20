@@ -11,8 +11,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-COMMON_SH = REPO_ROOT / "lib" / "common.sh"
+try:
+    from tests.helpers import (
+        REPO_ROOT,
+        bash_prelude,
+    )
+except ModuleNotFoundError:
+    from helpers import (
+        REPO_ROOT,
+        bash_prelude,
+    )
 BUILD_SH = REPO_ROOT / "lib" / "build.sh"
 IMAGE_SH = REPO_ROOT / "lib" / "image.sh"
 CLOUD_IMAGE_SH = REPO_ROOT / "lib" / "cloud-image.sh"
@@ -124,8 +132,7 @@ class TestImageBuilderAndFifoHelpers(unittest.TestCase):
             f'printf "%s\\n" "$*" > "{log_file}"',
         )
         script = f"""
-required_commands=()
-source "{COMMON_SH}"
+{bash_prelude()}
 reexec_private_mount_namespace "_TEST_GUARD" "/opt/script.sh" "--profile" "p"
 """
         res = self._run_bash(script)
@@ -144,8 +151,7 @@ reexec_private_mount_namespace "_TEST_GUARD" "/opt/script.sh" "--profile" "p"
         self.assertFalse(log_file.exists())
 
         bad_script = f"""
-required_commands=()
-source "{COMMON_SH}"
+{bash_prelude()}
 reexec_private_mount_namespace "1BAD;VAR" "/opt/script.sh"
 """
         res_bad = self._run_bash(bad_script)
@@ -171,9 +177,7 @@ reexec_private_mount_namespace "1BAD;VAR" "/opt/script.sh"
         )
 
         script = f"""
-required_commands=()
-source "{COMMON_SH}"
-source "{IMAGE_SH}"
+{bash_prelude()}source "{IMAGE_SH}"
 scrub_target_machine_id "{target}"
 """
         res = self._run_bash(script)
@@ -198,9 +202,7 @@ scrub_target_machine_id "{target}"
         (outside / "ssh_host_rsa_key").write_text("keep", encoding="utf-8")
         os.symlink(outside, escape_root / "etc" / "ssh")
         bad_script = f"""
-required_commands=()
-source "{COMMON_SH}"
-source "{IMAGE_SH}"
+{bash_prelude()}source "{IMAGE_SH}"
 scrub_target_machine_id "{escape_root}"
 """
         bad_res = self._run_bash(bad_script)
@@ -214,9 +216,7 @@ scrub_target_machine_id "{escape_root}"
         sig_file = self.tmp / "out.bin.sig"
         sink_file = self.tmp / "sink.bin"
         base = f"""
-required_commands=()
-source "{COMMON_SH}"
-source "{BUILD_SH}"
+{bash_prelude(include_build=True)}
 import_signing_key() {{ return 0; }}
 sign_file() {{
     local sig="${{2}}"
@@ -313,13 +313,15 @@ TMPDIR="{work_tmp}" run_fifo_signing_pipeline "{sig_file}" \\
                 emerge_log = case_dir / "emerge.log"
                 post_key_log = case_dir / "post-key.log"
                 case_dir.mkdir(parents=True)
+                prelude = bash_prelude(
+                    include_build=True,
+                    pre_source=(
+                        'IMAGE_USER="clouduser"\n'
+                        'IMAGE_SSH_PUBLIC_KEY="ssh-ed25519 AAAA test@example"'
+                    ),
+                )
                 script = f"""
-required_commands=()
-IMAGE_USER="clouduser"
-IMAGE_SSH_PUBLIC_KEY="ssh-ed25519 AAAA test@example"
-source "{COMMON_SH}"
-source "{BUILD_SH}"
-source "{IMAGE_SH}"
+{prelude}source "{IMAGE_SH}"
 source "{CLOUD_IMAGE_SH}"
 truncate() {{ mkdir --parents "$(dirname "$3")"; : > "$3"; }}
 managed_losetup() {{

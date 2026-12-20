@@ -11,9 +11,19 @@ import unittest
 from pathlib import Path
 
 try:
-    from tests.helpers import REPO_ROOT, run_bash, write_mock_executable
+    from tests.helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        run_bash,
+        write_mock_executable,
+    )
 except ModuleNotFoundError:
-    from helpers import REPO_ROOT, run_bash, write_mock_executable
+    from helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        run_bash,
+        write_mock_executable,
+    )
 
 PROFILES_FILE = REPO_ROOT / "config" / "profiles"
 
@@ -64,11 +74,7 @@ class TestInputValidation(unittest.TestCase):
         )
 
     def _source_libs(self) -> str:
-        return (
-            "required_commands=()\n"
-            f'source "{REPO_ROOT}/lib/common.sh"\n'
-            f'source "{REPO_ROOT}/lib/build.sh"\n'
-        )
+        return bash_prelude(include_build=True)
 
     def test_all_config_profiles_pass_parse_profile(self) -> None:
         profiles: list[str] = []

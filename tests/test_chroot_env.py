@@ -12,9 +12,17 @@ import unittest
 from pathlib import Path
 
 try:
-    from tests.helpers import REPO_ROOT, write_mock_executable
+    from tests.helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        write_mock_executable,
+    )
 except ModuleNotFoundError:
-    from helpers import REPO_ROOT, write_mock_executable
+    from helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        write_mock_executable,
+    )
 
 CANARY_SECRETS = {
     "SIGNING_KEY": "CANARY_SIGNING_KEY_001",
@@ -82,10 +90,7 @@ exec /bin/bash -e -c "${{@: -1}}"
         )
 
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
 unset CHROOT_TIMEOUT
@@ -133,10 +138,7 @@ exec /bin/bash -e -c "${@: -1}"
 
         ssh_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest user@example"
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
 unset CHROOT_TIMEOUT
@@ -171,10 +173,7 @@ exec /bin/bash -e -c "${@: -1}"
         )
 
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
 unset CHROOT_TIMEOUT
@@ -221,10 +220,7 @@ exec /bin/bash -e -c "${@: -1}"
         )
 
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 kill_chroot_processes() {{ :; }}
 unset CHROOT_TIMEOUT
 chroot_run "{self.target_root}" "echo inert-chroot-marker"
@@ -271,11 +267,7 @@ exec /bin/bash "${{patched}}"
         env["CRIU_CPU_CLAMP"] = "auto"
 
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 prepare_criu_chroot_filesystem() {{ :; }}
 collect_criu_ext_mount_maps() {{ :; }}
 kill_chroot_processes() {{ :; }}
@@ -332,11 +324,7 @@ CHROOT_TIMEOUT="10s" chroot_run \\
         for invocation in bad_invocations:
             with self.subTest(invocation=invocation):
                 script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 {invocation}
 """
                 proc = subprocess.run(
@@ -398,11 +386,7 @@ exec /bin/bash -e -c "${@: -1}"
         )
 
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
 unset CHROOT_TIMEOUT CHROOT_CRIU_RESUME CRIU_DIR
@@ -456,11 +440,7 @@ printf '0\\n' > "{exit_file}"
         )
 
         fresh_script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 prepare_criu_chroot_filesystem() {{ :; }}
 collect_criu_ext_mount_maps() {{ :; }}
 kill_chroot_processes() {{ :; }}
@@ -482,11 +462,7 @@ CHROOT_TIMEOUT="10s" chroot_run "{self.target_root}" "echo fresh"
 
         sibling_criu.mkdir(mode=0o700)
         resume_script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 prepare_criu_chroot_filesystem() {{ :; }}
 collect_criu_ext_mount_maps() {{ :; }}
 kill_chroot_processes() {{ :; }}
@@ -510,11 +486,7 @@ CHROOT_CRIU_RESUME=1 chroot_run "{self.target_root}" "echo resumed"
         self,
     ) -> None:
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 prepare_criu_chroot_filesystem() {{ :; }}
 CRIU_DIR="{self.target_root}/.criu" \\
     chroot_run_criu "{self.target_root}" "echo bad"
@@ -537,11 +509,7 @@ CRIU_DIR="{self.target_root}/.criu" \\
         (stage_dir / ".criu").mkdir()
 
         fresh_script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 prepare_chroot_environment() {{ :; }}
 prepare_stage_environment "{stage_dir}" "gentoo:amd64" 0 ""
 """
@@ -556,11 +524,7 @@ prepare_stage_environment "{stage_dir}" "gentoo:amd64" 0 ""
         self.assertFalse(host_criu.exists())
 
         resume_script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 prepare_stage_environment "{stage_dir}" "gentoo:amd64" 1 "run-123"
 """
         resumed = subprocess.run(
@@ -580,10 +544,7 @@ prepare_stage_environment "{stage_dir}" "gentoo:amd64" 1 "run-123"
         stage_dir.mkdir()
         script = f"""
 set -uo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(include_build=True, ifs=True)}
 
 rc_empty=0
 prepare_stage_environment "{stage_dir}" "gentoo:amd64" 1 "" || rc_empty=$?
@@ -614,11 +575,7 @@ printf "MISSING_RC=%d\\n" "${{rc_missing}}"
     ) -> subprocess.CompletedProcess[str]:
         self._write_mock("unshare", unshare_body)
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 prepare_criu_chroot_filesystem() {{ :; }}
 collect_criu_ext_mount_maps() {{ :; }}
 kill_chroot_processes() {{ :; }}
@@ -714,11 +671,7 @@ CHROOT_TIMEOUT="10s" chroot_run "{self.target_root}" "true"
 
         def run_upload() -> subprocess.CompletedProcess[str]:
             script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 STAGE_DIR="{self.target_root}" upload_portage_failure_logs 1
 """
             return subprocess.run(
@@ -775,11 +728,7 @@ exec /bin/bash "${{patched}}"
         env["CRIU_CPU_CLAMP"] = "auto"
 
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 uname() {{ printf "x86_64\\n"; }}
 prepare_criu_chroot_filesystem() {{ :; }}
 collect_criu_ext_mount_maps() {{ :; }}

@@ -11,9 +11,19 @@ import unittest
 from pathlib import Path
 
 try:
-    from tests.helpers import COMMON_SH, REPO_ROOT, run_bash
+    from tests.helpers import (
+        COMMON_SH,
+        REPO_ROOT,
+        bash_prelude,
+        run_bash,
+    )
 except ModuleNotFoundError:
-    from helpers import COMMON_SH, REPO_ROOT, run_bash
+    from helpers import (
+        COMMON_SH,
+        REPO_ROOT,
+        bash_prelude,
+        run_bash,
+    )
 INSTALL_SH = REPO_ROOT / "bin" / "install.sh"
 BUILD_GCE_SH = REPO_ROOT / "bin" / "build-gce.sh"
 BUILD_OCI_SH = REPO_ROOT / "bin" / "build-oci.sh"
@@ -46,6 +56,16 @@ def _create_fixture_repos(base_dir: Path) -> dict[str, int]:
         os.symlink(".git/HEAD", repo_dir / "head-link")
         inodes[repo] = repo_dir.stat().st_ino
     return inodes
+
+
+def _traversable_tempdir() -> Path:
+    """Return a world-traversable base temp directory for setpriv tests."""
+    base = Path(tempfile.gettempdir()).resolve()
+    while base != base.parent and not all(
+        p.stat().st_mode & 0o001 for p in (base, *base.parents)
+    ):
+        base = base.parent
+    return base
 
 
 def _can_run_as_root() -> bool:
@@ -232,9 +252,7 @@ class TestPersistReposBehavior(unittest.TestCase):
         for bad_val in ("0", "-1", "abc", "2.5"):
             with self.subTest(bad_val=bad_val):
                 script = f"""
-required_commands=()
-source "{COMMON_SH}"
-REPO_PERSIST_JOBS="{bad_val}"
+{bash_prelude()}REPO_PERSIST_JOBS="{bad_val}"
 persist_ebuild_repositories "/nonexistent"
 """
                 res = run_bash(script)
@@ -251,8 +269,7 @@ persist_ebuild_repositories "/nonexistent"
             _create_fixture_repos(src)
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
+{bash_prelude()}
 _repo_entries=(
     "gentoo https://example.invalid/gentoo.git"
     "automatic-journey https://example.invalid/aj.git"
@@ -330,8 +347,7 @@ persist_ebuild_repositories "{target_root}" "copy" "{src}"
             _create_fixture_repos(src)
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
+{bash_prelude()}
 _repo_entries=(
     "gentoo https://example.invalid/gentoo.git"
     "automatic-journey https://example.invalid/aj.git"
@@ -384,8 +400,7 @@ persist_ebuild_repositories "{target_root}" "copy" "{src}"
                 )
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
+{bash_prelude()}
 _repo_entries=(
     "gentoo https://example.invalid/gentoo.git"
     "automatic-journey https://example.invalid/aj.git"
@@ -424,8 +439,7 @@ remove_directory "{staging_dir}"
             events_log = root / "events.log"
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
+{bash_prelude()}
 _repo_entries=(
     "r1 u1"
     "r2 u2"
@@ -467,8 +481,7 @@ REPO_PERSIST_JOBS=2 persist_ebuild_repositories "{target_root}" "copy" "{src}"
             done_log = root / "done.log"
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
+{bash_prelude()}
 _repo_entries=(
     "fast-fail u1"
     "slow-ok u2"
@@ -503,9 +516,7 @@ REPO_PERSIST_JOBS=3 persist_ebuild_repositories "{target_root}" "copy" "{src}"
             expected_local_repos = REPO_ROOT / "build" / "repos"
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{bash_prelude()}_PROC_MOUNTS_FILE="{proc_mounts}"
 create_directory() {{
     printf "%s\\n" "${{1}}" >> "{created_log}"
     if [[ "${{1}}" != "${{LOCAL_REPOS_DIR}}" ]]; then
@@ -547,9 +558,7 @@ unmount_target_repo_staging "{staging_dir}"
             proc_mounts.write_text("", encoding="utf-8")
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{bash_prelude()}_PROC_MOUNTS_FILE="{proc_mounts}"
 create_directory() {{
     if [[ "${{1}}" != "${{LOCAL_REPOS_DIR}}" ]]; then
         mkdir --parents "${{1}}"
@@ -580,9 +589,7 @@ unmount_target_repo_staging "{staging_dir}"
             expected_local_repos = REPO_ROOT / "build" / "repos"
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{bash_prelude()}_PROC_MOUNTS_FILE="{proc_mounts}"
 create_directory() {{
     if [[ "${{1}}" != "${{LOCAL_REPOS_DIR}}" ]]; then
         mkdir --parents "${{1}}"
@@ -616,8 +623,7 @@ exit 1
             inodes = _create_fixture_repos(staging_dir)
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
+{bash_prelude()}
 _repo_entries=(
     "gentoo https://example.invalid/gentoo.git"
     "automatic-journey https://example.invalid/aj.git"
@@ -659,8 +665,7 @@ persist_ebuild_repositories "{target_root}" "move" "{staging_dir}"
             _create_fixture_repos(staging_dir)
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
+{bash_prelude()}
 _repo_entries=(
     "gentoo https://example.invalid/gentoo.git"
     "automatic-journey https://example.invalid/aj.git"
@@ -704,8 +709,7 @@ persist_ebuild_repositories "{target_root}" "move" "{staging_dir}"
             _create_fixture_repos(src)
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
+{bash_prelude()}
 _repo_entries=(
     "gentoo https://example.invalid/gentoo.git"
     "automatic-journey https://example.invalid/aj.git"
@@ -746,7 +750,7 @@ persist_ebuild_repositories "{target_root}" "copy" "{src}"
         if not _can_run_as_root():
             self.skipTest("Requires root or passwordless sudo")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=_traversable_tempdir()) as tmp:
             root = Path(tmp)
             root.chmod(0o755)
             origin = root / "origin"
@@ -761,9 +765,7 @@ persist_ebuild_repositories "{target_root}" "copy" "{src}"
             dst_repo = staging / "demo"
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
-chown 250:250 "{staging}"
+{bash_prelude()}chown 250:250 "{staging}"
 setpriv() {{
     printf "%s | GIT_CONFIG_GLOBAL=%s\\n" "$*" \\
         "${{GIT_CONFIG_GLOBAL:-}}" >> "{setpriv_log}"
@@ -809,7 +811,7 @@ stat --format="%u:%g" "{dst_repo}/.git/HEAD"
         if not _can_run_as_root():
             self.skipTest("Requires root or passwordless sudo")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=_traversable_tempdir()) as tmp:
             root = Path(tmp)
             root.chmod(0o755)
             origin = root / "origin"
@@ -828,9 +830,7 @@ stat --format="%u:%g" "{dst_repo}/.git/HEAD"
             git_log = root / "git.log"
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
-chown 0:0 "{restricted}"
+{bash_prelude()}chown 0:0 "{restricted}"
 chown 250:250 "{traversable}"
 git clone --depth 1 --quiet "file://{origin}" "{root_cache_repo}"
 chown --recursive 0:0 "{root_cache_repo}"
@@ -896,8 +896,7 @@ stat --format="%u:%g" "{root_cache_repo}/.git/HEAD"
             chown_log = Path(tmp) / "chown.log"
             expected_local_repos = REPO_ROOT / "build" / "repos"
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
+{bash_prelude()}
 _repo_entries=("demo https://example.invalid/demo.git no-verify")
 _ebuild_repositories_loaded=1
 create_directory() {{ :; }}
@@ -939,9 +938,7 @@ download_ebuild_repositories
             )
 
             sync_script = f"""
-required_commands=()
-source "{COMMON_SH}"
-git() {{
+{bash_prelude()}git() {{
     printf "%s\\n" "$*" >> "{git_log}"
     command git "${{@}}"
 }}
@@ -1025,9 +1022,7 @@ _sync_ebuild_repository "demo" "file://{origin}" "{dst_repo}"
             _init_local_git_repo(origin)
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
-export GIT_RETRY_MAX_ATTEMPTS=3
+{bash_prelude()}export GIT_RETRY_MAX_ATTEMPTS=3
 export GIT_RETRY_DELAY=0
 export GIT_HTTP_LOW_SPEED_LIMIT=2048
 export GIT_HTTP_LOW_SPEED_TIME=45

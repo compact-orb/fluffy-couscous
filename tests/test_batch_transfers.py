@@ -12,9 +12,21 @@ import unittest
 from pathlib import Path
 
 try:
-    from tests.helpers import REPO_ROOT, run_bash, write_mock_executable
+    from tests.helpers import (
+        REPO_ROOT,
+        generate_gpg_keypair,
+        kill_gpg,
+        run_bash,
+        write_mock_executable,
+    )
 except ModuleNotFoundError:
-    from helpers import REPO_ROOT, run_bash, write_mock_executable
+    from helpers import (
+        REPO_ROOT,
+        generate_gpg_keypair,
+        kill_gpg,
+        run_bash,
+        write_mock_executable,
+    )
 
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 ATTEMPT_ACTION_YML = ACTIONS_DIR / "run-resumable-attempt" / "action.yml"
@@ -28,6 +40,27 @@ IMAGE_SCRIPTS = [
 
 
 class TestBatchTransfers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._gpg_tmp = Path(tempfile.mkdtemp(prefix="batch-transfers-gpg-"))
+        cls._keygen_home = cls._gpg_tmp / "keygen-gnupg"
+        try:
+            cls._gpg_keypair = generate_gpg_keypair(
+                cls._keygen_home,
+                "Stage Stream Test <stage-stream@example.invalid>",
+                export_secret=True,
+                pub_path=cls._gpg_tmp / "signing-pub.asc",
+            )
+        except Exception:
+            kill_gpg(cls._keygen_home)
+            shutil.rmtree(cls._gpg_tmp, ignore_errors=True)
+            raise
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        kill_gpg(cls._keygen_home)
+        shutil.rmtree(cls._gpg_tmp, ignore_errors=True)
+
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="batch-transfers-test-"))
         self.mock_bin = self.tmp / "bin"
@@ -627,50 +660,9 @@ publish_stage_archive "{target_root}" \\
         work_tmp = self.tmp / "gpg-work-tmp"
         work_tmp.mkdir()
 
-        keygen_home = self.tmp / "keygen-gnupg"
-        keygen_home.mkdir(mode=0o700)
-        keygen_env = os.environ.copy()
-        keygen_env["GNUPGHOME"] = str(keygen_home)
-        keygen_res = subprocess.run(
-            [
-                "gpg",
-                "--batch",
-                "--passphrase",
-                "",
-                "--quick-generate-key",
-                "Stage Stream Test <stage-stream@example.invalid>",
-                "default",
-                "default",
-                "never",
-            ],
-            capture_output=True,
-            check=False,
-            env=keygen_env,
-            text=True,
-        )
-        self.assertEqual(keygen_res.returncode, 0, msg=keygen_res.stderr)
-        sec_key = subprocess.run(
-            ["gpg", "--armor", "--batch", "--export-secret-keys"],
-            capture_output=True,
-            check=True,
-            env=keygen_env,
-            text=True,
-        ).stdout
-        pub_key_file = self.tmp / "signing-pub.asc"
-        subprocess.run(
-            [
-                "gpg",
-                "--armor",
-                "--batch",
-                "--export",
-                "--output",
-                str(pub_key_file),
-            ],
-            capture_output=True,
-            check=True,
-            env=keygen_env,
-            text=True,
-        )
+        sec_key = self._gpg_keypair.secret_key
+        assert sec_key is not None
+        pub_key_file = self._gpg_keypair.pub_file
 
         script = f"""
 set -euo pipefail

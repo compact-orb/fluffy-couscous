@@ -10,9 +10,21 @@ import tempfile
 import unittest
 
 try:
-    from tests.helpers import REPO_ROOT, prepare_isolated_workdir, run_bash
+    from tests.helpers import (
+        REPO_ROOT,
+        base_s3_prelude,
+        bash_prelude,
+        prepare_isolated_workdir,
+        run_bash,
+    )
 except ModuleNotFoundError:
-    from helpers import REPO_ROOT, prepare_isolated_workdir, run_bash
+    from helpers import (
+        REPO_ROOT,
+        base_s3_prelude,
+        bash_prelude,
+        prepare_isolated_workdir,
+        run_bash,
+    )
 
 
 def _find_block_devices(count: int) -> list[str]:
@@ -41,9 +53,7 @@ class CleanupAndResourceHardeningTests(unittest.TestCase):
             events_log = root / "events.log"
 
             script = f"""
-required_commands=()
-source "{common_sh}"
-
+{bash_prelude(common_sh=common_sh)}
 register_secret_temp_file "{secret_file}"
 failing_hook() {{
     printf "hook %s\\n" "$1" >> "{events_log}"
@@ -107,10 +117,7 @@ exit 42
             events_log = root / "events.log"
 
             script = f"""
-required_commands=()
-source "{common_sh}"
-source "{build_sh}"
-
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 clear_resume_stage() {{
     printf "clear_resume_stage\\n" >> "{events_log}"
     return 1
@@ -170,9 +177,7 @@ handle_build_failure "{stage_dir}" \\
             rc_log = root / "rc.log"
 
             script = f"""
-required_commands=()
-source "{common_sh}"
-source "{build_sh}"
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 BINPKG_REFRESH_TIMEOUT_SECONDS=1
 _BINPKG_REFRESH_POLL_INTERVAL="0.05"
 
@@ -206,9 +211,7 @@ _wait_for_binpkg_refresh_job "{root}/rc.sock" "77"
             pid_file = root / "worker.pid"
 
             script = f"""
-required_commands=()
-source "{common_sh}"
-source "{build_sh}"
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 BINPKG_REFRESH_TIMEOUT_SECONDS=1
 _BINPKG_REFRESH_POLL_INTERVAL="0.05"
 
@@ -254,18 +257,14 @@ exit 0
             )
             rclone_mock.chmod(0o755)
 
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
 export PATH="{mock_bin}:${{PATH}}"
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _BINPKG_MOUNT_TIMEOUT_TICKS=50
 
 umount() {{
@@ -317,18 +316,14 @@ exit 0
             )
             rclone_mock.chmod(0o755)
 
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
 export PATH="{mock_bin}:${{PATH}}"
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _BINPKG_MOUNT_TIMEOUT_TICKS=50
 umount_attempts=0
 
@@ -390,18 +385,14 @@ exit 0
             )
             rclone_mock.chmod(0o755)
 
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
 export PATH="{mock_bin}:${{PATH}}"
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _BINPKG_MOUNT_TIMEOUT_TICKS=50
 lower_attempts=0
 
@@ -466,12 +457,13 @@ printf "lower_attempts=%s\\n" "${{lower_attempts}}"
             )
             try:
                 pid_file.write_text(f"{daemon.pid}\n", encoding="utf-8")
+                prelude = bash_prelude(
+                    common_sh=common_sh,
+                    build_sh=build_sh,
+                    pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+                )
                 script = f"""
-required_commands=()
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 umount_attempts=0
 
 umount() {{
@@ -523,12 +515,13 @@ printf "umount_attempts=%s\\n" "${{umount_attempts}}"
                         encoding="utf-8",
                     )
 
+                    prelude = bash_prelude(
+                        common_sh=common_sh,
+                        build_sh=build_sh,
+                        pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+                    )
                     script = f"""
-required_commands=()
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
 """
                     res = run_bash(script, timeout=15.0)
@@ -545,8 +538,7 @@ start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
             events_log = root / "events.log"
 
             script = f"""
-required_commands=()
-source "{common_sh}"
+{bash_prelude(common_sh=common_sh)}
 _PROC_MOUNTS_FILE="{proc_mounts}"
 
 mount() {{
@@ -593,9 +585,7 @@ prepare_target_subvolumes "/dev/fake"
             attempts_file = root / "attempts.log"
 
             script = f"""
-required_commands=()
-source "{common_sh}"
-source "{build_sh}"
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 _LOSETUP_DETACH_RETRIES=3
 _LOSETUP_DETACH_RETRY_DELAY="0.02"
 _active_loop_devices=("{loop_dev}")
@@ -638,8 +628,7 @@ printf "tracked=%s\\n" "${{_active_loop_devices[*]}}"
             missing_p2 = root / "missing-p2"
 
             ok_script = f"""
-required_commands=()
-source "{common_sh}"
+{bash_prelude(common_sh=common_sh)}
 PARTITION_READY_TIMEOUT_SECONDS=1
 _PARTITION_READY_POLL_INTERVAL="0.05"
 partx() {{ return 1; }}
@@ -652,8 +641,7 @@ wait_for_partition_devices "{devs[0]}" "{devs[0]}" "{devs[1]}"
             self.assertIn("partx --update failed", ok_res.stderr)
 
             fail_script = f"""
-required_commands=()
-source "{common_sh}"
+{bash_prelude(common_sh=common_sh)}
 PARTITION_READY_TIMEOUT_SECONDS=1
 _PARTITION_READY_POLL_INTERVAL="0.05"
 partx() {{ return 0; }}
@@ -703,8 +691,7 @@ wait_for_partition_devices "{devs[0]}" "{missing_p1}" "{missing_p2}"
             )
 
             script = f"""
-required_commands=()
-source "{common_sh}"
+{bash_prelude(common_sh=common_sh)}
 _PROC_MOUNTS_FILE="{proc_mounts}"
 umount() {{
     local target="${{*: -1}}"
@@ -741,8 +728,7 @@ managed_unmount_all test_mounts
             events_log = root / "events.log"
 
             script = f"""
-required_commands=()
-source "{common_sh}"
+{bash_prelude(common_sh=common_sh)}
 _CRYPTSETUP_MAPPER_DIR="{mapper_dir}"
 
 udevadm() {{
@@ -774,8 +760,7 @@ managed_cryptsetup close "root"
             events_log = root / "events.log"
 
             script = f"""
-required_commands=()
-source "{common_sh}"
+{bash_prelude(common_sh=common_sh)}
 _CRYPTSETUP_MAPPER_DIR="{mapper_dir}"
 
 udevadm() {{
@@ -821,8 +806,7 @@ managed_cryptsetup close "root"
             events_log = root / "events.log"
 
             script = f"""
-required_commands=()
-source "{common_sh}"
+{bash_prelude(common_sh=common_sh)}
 _CRYPTSETUP_MAPPER_DIR="{mapper_dir}"
 
 udevadm() {{

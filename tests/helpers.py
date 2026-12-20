@@ -94,18 +94,52 @@ def prepare_isolated_workdir(root: Path) -> tuple[Path, Path, Path]:
     return work_dir / "build", common_copy, build_copy
 
 
-def base_s3_prelude(common_sh: Path, build_sh: Path) -> str:
+def bash_prelude(
+    *,
+    common_sh: Path | None = COMMON_SH,
+    build_sh: Path | None = None,
+    include_build: bool = False,
+    strict: bool = False,
+    ifs: bool = False,
+    pre_source: str = "",
+) -> str:
+    """Return a Bash prelude with required_commands=() and library sources."""
+    lines: list[str] = []
+    if strict:
+        lines.append("set -euo pipefail")
+    if ifs:
+        lines.append("IFS=$'\\n\\t'")
+    lines.append("required_commands=()")
+    if pre_source:
+        lines.append(pre_source.strip("\n"))
+    if common_sh is not None:
+        lines.append(f'source "{common_sh}"')
+    resolved_build = build_sh if build_sh is not None else (
+        BUILD_SH if include_build else None
+    )
+    if resolved_build is not None:
+        lines.append(f'source "{resolved_build}"')
+    return "\n".join(lines) + "\n"
+
+
+def base_s3_prelude(
+    common_sh: Path, build_sh: Path, *, extra_pre_source: str = ""
+) -> str:
     """Return common strict-mode bash prelude sourcing isolated libraries."""
-    return f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-source "{common_sh}"
-source "{build_sh}"
-"""
+    pre = (
+        'S3_ACCESS_KEY_ID="test-key"\n'
+        'S3_BUCKET_NAME="test-bucket"\n'
+        'S3_ENDPOINT="https://s3.example.invalid"\n'
+        'S3_REGION="us-east-1"\n'
+        'S3_RO_SECRET_ACCESS_KEY="test-secret"'
+    )
+    if extra_pre_source:
+        pre = f"{pre}\n{extra_pre_source.strip(chr(10))}"
+    return bash_prelude(
+        common_sh=common_sh,
+        build_sh=build_sh,
+        pre_source=pre,
+    )
 
 
 def assert_pid_exited(test_case: unittest.TestCase, pid: int) -> None:

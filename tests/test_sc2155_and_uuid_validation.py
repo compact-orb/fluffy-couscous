@@ -16,6 +16,7 @@ try:
     from tests.helpers import (
         COMMON_SH,
         REPO_ROOT,
+        bash_prelude,
         prepare_isolated_workdir,
         write_mock_executable,
     )
@@ -23,6 +24,7 @@ except ModuleNotFoundError:
     from helpers import (
         COMMON_SH,
         REPO_ROOT,
+        bash_prelude,
         prepare_isolated_workdir,
         write_mock_executable,
     )
@@ -284,6 +286,12 @@ class TestFstabAndScriptValidation(unittest.TestCase):
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
+        if self.tmp.exists():
+            subprocess.run(
+                ["sudo", "-n", "rm", "--force", "--recursive", str(self.tmp)],
+                capture_output=True,
+                check=False,
+            )
 
     def _create_isolated_work_dir(self) -> Path:
         build_dir, _, _ = prepare_isolated_workdir(self.tmp)
@@ -379,8 +387,8 @@ class TestFstabAndScriptValidation(unittest.TestCase):
         self, root_uuid: str, boot_uuid: str, swap_gib: str = "0"
     ) -> subprocess.CompletedProcess[str]:
         script = (
-            f'required_commands=()\nsource "{COMMON_SH}"\n'
-            'generate_target_fstab "$1" "$2" "$3" "$4"\n'
+            bash_prelude()
+            + 'generate_target_fstab "$1" "$2" "$3" "$4"\n'
         )
         return subprocess.run(
             [

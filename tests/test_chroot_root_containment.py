@@ -12,9 +12,17 @@ import unittest
 from pathlib import Path
 
 try:
-    from tests.helpers import BUILD_SH, COMMON_SH, REPO_ROOT, run_bash
+    from tests.helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        run_bash,
+    )
 except ModuleNotFoundError:
-    from helpers import BUILD_SH, COMMON_SH, REPO_ROOT, run_bash
+    from helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        run_bash,
+    )
 
 
 class TestChrootRootContainment(unittest.TestCase):
@@ -37,14 +45,8 @@ class TestChrootRootContainment(unittest.TestCase):
         source_build: bool = False,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        sources = [f'source "{COMMON_SH}"']
-        if source_build:
-            sources.append(f'source "{BUILD_SH}"')
         script = (
-            "set -euo pipefail\n"
-            "required_commands=()\n"
-            + "\n".join(sources)
-            + "\n"
+            bash_prelude(strict=True, include_build=source_build)
             + body
         )
         return run_bash(script, strict=False, extra_env=extra_env)

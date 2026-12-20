@@ -336,6 +336,40 @@ class OverlayMaskingConfigTests(unittest.TestCase):
 class SyncOverlayEndToEndTests(unittest.TestCase):
     """End-to-end tests for bin/sync-overlay.sh with local git bare repos."""
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._gpg_tmp = tempfile.TemporaryDirectory(prefix="sync-overlay-gpg-")
+        gpg_root = Path(cls._gpg_tmp.name)
+        try:
+            cls._signer_a = generate_gpg_keypair(
+                gpg_root / "signer-a",
+                "Overlay Signer <signer@example.test>",
+                with_signing_subkey=True,
+                export_secret=True,
+                kill_agent=True,
+            )
+            cls._signer_b = generate_gpg_keypair(
+                gpg_root / "signer-b",
+                "Signer B <b@example.test>",
+                with_signing_subkey=True,
+                export_secret=True,
+                kill_agent=True,
+            )
+            cls._other_signer = generate_gpg_keypair(
+                gpg_root / "other-signer",
+                "Other Signer <other@example.test>",
+                with_signing_subkey=False,
+                export_secret=True,
+                kill_agent=True,
+            )
+        except Exception:
+            cls._gpg_tmp.cleanup()
+            raise
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._gpg_tmp.cleanup()
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -869,20 +903,6 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
             " ".join(calls[3]),
         )
 
-    def _generate_signing_keypair(
-        self, uid: str, with_signing_subkey: bool = True
-    ) -> tuple[str, str, Path]:
-        gnupg_dir = self.root / f"gpg-{time.monotonic_ns()}"
-        kp = generate_gpg_keypair(
-            gnupg_dir,
-            uid,
-            with_signing_subkey=with_signing_subkey,
-            export_secret=True,
-            kill_agent=True,
-        )
-        assert kp.secret_key is not None
-        return kp.fpr, kp.secret_key, kp.pub_file
-
     def _verify_fork_head(self, pub_file: Path) -> subprocess.CompletedProcess:
         script = (
             "set -euo pipefail\n"
@@ -910,12 +930,10 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
     ) -> None:
         _git(self.fork_bare, "config", "uploadpack.allowFilter", "true")
         _git(self.upstream_bare, "config", "uploadpack.allowFilter", "true")
-        _, sec_a, pub_a = self._generate_signing_keypair(
-            "Overlay Signer <signer@example.test>", with_signing_subkey=True
-        )
-        _, _, pub_b = self._generate_signing_keypair(
-            "Other Signer <other@example.test>", with_signing_subkey=False
-        )
+        sec_a = self._signer_a.secret_key
+        assert sec_a is not None
+        pub_a = self._signer_a.pub_file
+        pub_b = self._other_signer.pub_file
 
         # Initial migration: fork == upstream (unsigned) must sign HEAD.
         res0 = self._run_sync(
@@ -1019,9 +1037,8 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         _git(self.work, "push", "--quiet", "upstream", "master")
         _git(self.work, "push", "--quiet", "fork", "master")
 
-        _, sec_a, _ = self._generate_signing_keypair(
-            "Overlay Signer <signer@example.test>", with_signing_subkey=True
-        )
+        sec_a = self._signer_a.secret_key
+        assert sec_a is not None
         self._run_sync(
             "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_a}
         )
@@ -1083,9 +1100,8 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
     def test_signed_noop_matching_tip_skips_upstream_fetch(self) -> None:
         _git(self.fork_bare, "config", "uploadpack.allowFilter", "true")
         _git(self.upstream_bare, "config", "uploadpack.allowFilter", "true")
-        _, sec_a, _ = self._generate_signing_keypair(
-            "Overlay Signer <signer@example.test>", with_signing_subkey=True
-        )
+        sec_a = self._signer_a.secret_key
+        assert sec_a is not None
         self._run_sync(
             "guru", extra_args=["--sign"], extra_env={"SIGNING_KEY": sec_a}
         )
@@ -1135,12 +1151,10 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
     def test_signed_sync_key_rotation_and_multihop_ancestry(self) -> None:
         _git(self.fork_bare, "config", "uploadpack.allowFilter", "true")
         _git(self.upstream_bare, "config", "uploadpack.allowFilter", "true")
-        _, sec_a, _ = self._generate_signing_keypair(
-            "Signer A <a@example.test>", with_signing_subkey=True
-        )
-        _, sec_b, pub_b = self._generate_signing_keypair(
-            "Signer B <b@example.test>", with_signing_subkey=True
-        )
+        sec_a = self._signer_a.secret_key
+        sec_b = self._signer_b.secret_key
+        assert sec_a is not None and sec_b is not None
+        pub_b = self._signer_b.pub_file
 
         # Initial signed commit with key A.
         self._run_sync(
@@ -1192,9 +1206,8 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         self.assertTrue(any(c and c[0] == "diff" for c in calls))
         self.assertFalse(any(c and c[0] == "push" for c in calls))
 
-        _, sec_a, _ = self._generate_signing_keypair(
-            "Overlay Signer <signer@example.test>", with_signing_subkey=True
-        )
+        sec_a = self._signer_a.secret_key
+        assert sec_a is not None
         self.git_log.unlink()
         res_signed = self._run_sync(
             "guru",
@@ -1597,25 +1610,47 @@ class SyncWorkflowParallelTests(unittest.TestCase):
 class OverlayDownloadVerificationTests(unittest.TestCase):
     """Verify download_ebuild_repositories enforces GPG checks on overlays."""
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._gpg_tmp = tempfile.TemporaryDirectory(prefix="overlay-dl-gpg-")
+        gpg_root = Path(cls._gpg_tmp.name)
+        cls._signing_home = gpg_root / "signing"
+        cls._github_home = gpg_root / "github"
+        cls._untrusted_home = gpg_root / "untrusted"
+        try:
+            cls._signing_kp = generate_gpg_keypair(
+                cls._signing_home,
+                "Overlay Sync Signer <sync@example.test>",
+                with_signing_subkey=True,
+            )
+            cls._github_kp = generate_gpg_keypair(
+                cls._github_home,
+                "GitHub Web-Flow <noreply@github.example>",
+                with_signing_subkey=False,
+            )
+            cls._untrusted_kp = generate_gpg_keypair(
+                cls._untrusted_home,
+                "Untrusted Signer <untrusted@example.test>",
+                with_signing_subkey=False,
+            )
+        except Exception:
+            for d in (cls._signing_home, cls._github_home, cls._untrusted_home):
+                kill_gpg(d)
+            cls._gpg_tmp.cleanup()
+            raise
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        for d in (cls._signing_home, cls._github_home, cls._untrusted_home):
+            kill_gpg(d)
+        cls._gpg_tmp.cleanup()
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
-        self._gpg_dirs: list[Path] = []
 
     def tearDown(self) -> None:
-        for gnupg_dir in self._gpg_dirs:
-            kill_gpg(gnupg_dir)
         self._tmp.cleanup()
-
-    def _generate_keypair(
-        self, uid: str, with_signing_subkey: bool = False
-    ) -> tuple[str, Path, Path]:
-        gnupg_dir = self.root / f"gpg-{time.monotonic_ns()}"
-        self._gpg_dirs.append(gnupg_dir)
-        kp = generate_gpg_keypair(
-            gnupg_dir, uid, with_signing_subkey=with_signing_subkey
-        )
-        return kp.fpr, gnupg_dir, kp.pub_file
 
     def _prepare_work_copy(
         self,
@@ -1750,18 +1785,14 @@ class OverlayDownloadVerificationTests(unittest.TestCase):
     def test_download_accepts_signing_and_github_keys_rejects_untrusted(
         self,
     ) -> None:
-        signing_fpr, signing_home, signing_pub = self._generate_keypair(
-            "Overlay Sync Signer <sync@example.test>",
-            with_signing_subkey=True,
-        )
-        github_fpr, github_home, github_pub = self._generate_keypair(
-            "GitHub Web-Flow <noreply@github.example>",
-            with_signing_subkey=False,
-        )
-        untrusted_fpr, untrusted_home, _ = self._generate_keypair(
-            "Untrusted Signer <untrusted@example.test>",
-            with_signing_subkey=False,
-        )
+        signing_fpr = self._signing_kp.fpr
+        signing_home = self._signing_home
+        signing_pub = self._signing_kp.pub_file
+        github_fpr = self._github_kp.fpr
+        github_home = self._github_home
+        github_pub = self._github_kp.pub_file
+        untrusted_fpr = self._untrusted_kp.fpr
+        untrusted_home = self._untrusted_home
 
         # Signed by SIGNING_KEY-style subkey in keys/overlay.asc -> accepted.
         signing_remotes = self.root / "signing-remotes"
