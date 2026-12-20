@@ -1,5 +1,15 @@
 # === CRIU Chroot & Resumption Execution ===
 
+register_criu_required_command() {
+    local timeout="${1:-}"
+    local resume="${2:-0}"
+    if [[ -n "${timeout}" || "${resume}" == "1" || \
+        ( -v CHROOT_TIMEOUT && -n "${CHROOT_TIMEOUT}" ) || \
+        ( -v CRIU_DIR && -n "${CRIU_DIR}" ) ]]; then
+        required_commands+=("criu")
+    fi
+}
+
 parse_duration_seconds() {
     local duration="${1}"
     if [[ "${duration}" =~ ^([0-9]+)([smhd]?)$ ]]; then

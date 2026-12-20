@@ -360,7 +360,7 @@ CHROOT_TIMEOUT="10s" chroot_run \\
             self.assertIn("build_cloud_disk_image", content)
 
         images_sh = (
-            REPO_ROOT / "lib" / "build" / "images.sh"
+            REPO_ROOT / "lib" / "build" / "cloud-image.sh"
         ).read_text(encoding="utf-8")
         self.assertNotIn("export IMAGE_USER IMAGE_SSH_PUBLIC_KEY", images_sh)
         self.assertIn(

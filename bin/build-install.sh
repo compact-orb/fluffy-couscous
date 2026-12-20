@@ -13,15 +13,14 @@ required_commands=(
     "mksquashfs"
     "realpath"
     "sed"
-    "storageto" # Required by upload_to_storageto
     "truncate"
     "xorriso"
 )
 
 source "$(realpath \
     "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/common.sh")"
-source "$(realpath \
-    "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/build.sh")"
+source "${WORK_DIR}/lib/build.sh"
+source "${WORK_DIR}/lib/storageto.sh"
 
 cli_define_option "PROFILE" "-p|--profile" \
     "Profile in repository:profile format" 1

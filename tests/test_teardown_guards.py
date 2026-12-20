@@ -293,7 +293,8 @@ done
 export PATH="{mock_bin}:${{PATH}}"
 export PARENT_SHELL_PID="$$"
 trap 'exit 143' TERM
-{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
+{bash_prelude(common_sh=common_sh)}source "{build_sh.parent / 'storageto.sh'}"
+
 upload_to_storageto "{dummy}"
 """
             res = _run_bash(
@@ -347,7 +348,8 @@ done
 
             script = f"""
 export PATH="{mock_bin}:${{PATH}}"
-{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
+{bash_prelude(common_sh=common_sh)}source "{build_sh.parent / 'storageto.sh'}"
+
 force_remove() {{
     return 1
 }}

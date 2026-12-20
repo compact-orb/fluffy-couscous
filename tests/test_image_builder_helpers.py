@@ -21,8 +21,9 @@ except ModuleNotFoundError:
         REPO_ROOT,
         bash_prelude,
     )
-COMMON_SH = REPO_ROOT / "lib" / "common.sh"
 BUILD_SH = REPO_ROOT / "lib" / "build.sh"
+IMAGE_SH = REPO_ROOT / "lib" / "image.sh"
+CLOUD_IMAGE_SH = REPO_ROOT / "lib" / "cloud-image.sh"
 BUILD_GCE_SH = REPO_ROOT / "bin" / "build-gce.sh"
 BUILD_OCI_SH = REPO_ROOT / "bin" / "build-oci.sh"
 BUILD_PS4_SH = REPO_ROOT / "bin" / "build-ps4.sh"
@@ -176,7 +177,7 @@ reexec_private_mount_namespace "1BAD;VAR" "/opt/script.sh"
         )
 
         script = f"""
-{bash_prelude(include_build=True)}
+{bash_prelude()}source "{IMAGE_SH}"
 scrub_target_machine_id "{target}"
 """
         res = self._run_bash(script)
@@ -201,7 +202,7 @@ scrub_target_machine_id "{target}"
         (outside / "ssh_host_rsa_key").write_text("keep", encoding="utf-8")
         os.symlink(outside, escape_root / "etc" / "ssh")
         bad_script = f"""
-{bash_prelude(include_build=True)}
+{bash_prelude()}source "{IMAGE_SH}"
 scrub_target_machine_id "{escape_root}"
 """
         bad_res = self._run_bash(bad_script)
@@ -320,7 +321,9 @@ TMPDIR="{work_tmp}" run_fifo_signing_pipeline "{sig_file}" \\
                     ),
                 )
                 script = f"""
-{prelude}truncate() {{ mkdir --parents "$(dirname "$3")"; : > "$3"; }}
+{prelude}source "{IMAGE_SH}"
+source "{CLOUD_IMAGE_SH}"
+truncate() {{ mkdir --parents "$(dirname "$3")"; : > "$3"; }}
 managed_losetup() {{
     local -n _ref="$3"
     _ref="/dev/loop99"

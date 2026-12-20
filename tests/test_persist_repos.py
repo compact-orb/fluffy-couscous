@@ -192,7 +192,7 @@ class TestPersistReposStatic(unittest.TestCase):
                 self.assertIn("build_cloud_disk_image", text)
 
         images_sh = (
-            REPO_ROOT / "lib" / "build" / "images.sh"
+            REPO_ROOT / "lib" / "build" / "cloud-image.sh"
         ).read_text(encoding="utf-8")
         disk_start = images_sh.index("_cloud_image_prepare_disk() {")
         cloud_body = images_sh[disk_start:]
