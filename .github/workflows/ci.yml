@@ -9,22 +9,31 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   ci:
     name: CI
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
+      - name: Configure APT Retries
+        uses: ./.github/actions/configure-apt-retries
+
       - name: Install Validation Tools
         run: |
           if ! command -v shellcheck >/dev/null 2>&1 || \
               ! python3 -c 'import yaml' 2>/dev/null; then
             sudo apt-get update
-            sudo apt-get install --no-install-recommends --yes \
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install \
+              --no-install-recommends --yes \
               python3-yaml \
               shellcheck
           fi

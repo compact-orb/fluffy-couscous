@@ -110,6 +110,7 @@ jobs:
   setup:
     name: Setup
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
     outputs:
       profiles: ${{ steps.matrix.outputs.profiles }}
     steps:
@@ -142,6 +143,7 @@ jobs:
     name: Prune Stale Snapshots
     if: ${{ inputs.github_hosted }}
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
     steps:
       - name: Optimize Runner Network
         uses: compact-orb/optimize-runner-network@v1

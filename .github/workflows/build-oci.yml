@@ -27,6 +27,7 @@ jobs:
     runs-on: >-
       ${{ contains(inputs.profile, 'arm64') && 'ubuntu-26.04-arm' ||
       'ubuntu-26.04' }}
+    timeout-minutes: 180
     steps:
       - name: Optimize Runner Network
         uses: compact-orb/optimize-runner-network@v1

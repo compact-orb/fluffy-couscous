@@ -150,6 +150,32 @@ def _iter_file_steps(path: Path) -> list[dict[str, object]]:
     return steps
 
 
+def _extract_jobs(text: str) -> dict[str, list[str]]:
+    lines = text.splitlines()
+    jobs_start = None
+    for idx, line in enumerate(lines):
+        if re.match(r"^jobs:\s*$", line):
+            jobs_start = idx + 1
+            break
+    if jobs_start is None:
+        return {}
+    jobs_block = _collect_block(lines, jobs_start, 0)
+    jobs: dict[str, list[str]] = {}
+    for idx, line in enumerate(jobs_block):
+        match = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if match:
+            jobs[match.group(1)] = _collect_block(jobs_block, idx + 1, 2)
+    return jobs
+
+
+def _job_timeout_minutes(job_lines: list[str]) -> int | None:
+    for line in job_lines:
+        match = re.match(r"^    timeout-minutes:\s*(\d+)\s*$", line)
+        if match:
+            return int(match.group(1))
+    return None
+
+
 class TestWorkflowSecurity(unittest.TestCase):
     def test_all_workflows_declare_least_privilege_permissions(
         self,
@@ -398,6 +424,59 @@ class TestWorkflowSecurity(unittest.TestCase):
         self.assertIn('Acquire::http::Timeout "30";', text)
         self.assertIn('Acquire::https::Timeout "30";', text)
         self.assertIn('DPkg::Lock::Timeout "60";', text)
+
+    def test_ci_workflow_declares_pr_scoped_concurrency(self) -> None:
+        text = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+        concurrency = _extract_concurrency(text)
+        self.assertIsNotNone(concurrency)
+        assert concurrency is not None
+        self.assertEqual(
+            concurrency.get("group"),
+            "${{ github.workflow }}-"
+            "${{ github.event.pull_request.number || github.ref }}",
+        )
+        self.assertEqual(
+            concurrency.get("cancel-in-progress"),
+            "${{ github.event_name == 'pull_request' }}",
+        )
+
+    def test_all_execution_jobs_declare_timeout_minutes(self) -> None:
+        for wf in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            jobs = _extract_jobs(wf.read_text(encoding="utf-8"))
+            for job_id, job_lines in jobs.items():
+                if any(
+                    re.match(r"^    uses:\s*", line) for line in job_lines
+                ):
+                    continue
+                with self.subTest(workflow=wf.name, job=job_id):
+                    timeout = _job_timeout_minutes(job_lines)
+                    self.assertIsNotNone(
+                        timeout,
+                        msg=(
+                            f"{wf.name} job {job_id} must declare "
+                            "timeout-minutes"
+                        ),
+                    )
+                    assert timeout is not None
+                    self.assertGreater(timeout, 0)
+                    self.assertLessEqual(timeout, 360)
+
+    def test_ci_workflow_configures_apt_retries_and_noninteractive(
+        self,
+    ) -> None:
+        text = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+        retry_marker = "uses: ./.github/actions/configure-apt-retries"
+        apt_marker = "sudo apt-get update"
+        self.assertIn(retry_marker, text)
+        self.assertIn(apt_marker, text)
+        self.assertLess(
+            text.index(retry_marker),
+            text.index(apt_marker),
+            msg=(
+                "ci.yml must run configure-apt-retries before apt-get update"
+            ),
+        )
+        self.assertIn("DEBIAN_FRONTEND=noninteractive", text)
 
 
 if __name__ == "__main__":
