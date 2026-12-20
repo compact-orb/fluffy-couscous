@@ -19,11 +19,12 @@ cli_define_option "PROFILE" "-p|--profile" \
 cli_define_option "PACKAGES" "-P|--packages" \
     "Space-separated package atoms (defaults to config for --profile)" 0 ""
 cli_define_option "PRE_PACKAGES" "-Q|--pre-packages" \
-    "Package atoms to emerge before --packages" 0 ""
+    "Pre-emerge atoms (defaults to config/packages/pre without --packages)" \
+    0 ""
 cli_define_option "USEPKG_EXCLUDE" "-e|--usepkg-exclude" \
     "Binary packages to exclude" 0 ""
 cli_define_flag "CLEAN_BINPKGS" "-c|--clean" \
-    "Remove old binary packages that are not installed" 0
+    "Remove unused binary packages (conflicts with --packages)" 0
 cli_define_flag "SKIP_BINHOST_FIX" "--skip-binhost-fix" \
     "Skip initial emaint --fix binhost" 0
 cli_define_option "TIMEOUT" "-t|--timeout" \

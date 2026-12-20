@@ -41,7 +41,7 @@
 - **PR-Gated Overlay Sync (`bin/sync-overlay.sh`)**:
   - Standalone script (does not source `lib/*.sh`; requires `git`, `gh`, `awk`, `sort`, plus `gpg`/`gpgconf` when `--sign` is set).
   - Required options: `--overlay <name>`, `--fork <owner/repo>`, `--upstream <owner/repo>`.
-  - Optional options: `--branch <branch>` (default `master`), `--sign` (sign non-sensitive sync merge commits using `SIGNING_KEY` in an isolated ephemeral `GNUPGHOME`), `--unmask-file <path>` (default `${REPO_ROOT}/portage/stage3/package.unmask/overlays`), `--fork-url <url>`, `--upstream-url <url>`, `--help`.
+  - Optional options: `--branch <branch>` (default `master`), `--sign` (sign non-sensitive sync merge commits using `SIGNING_KEY` in an isolated ephemeral `GNUPGHOME`), `--unmask-file <path>` (default `${REPO_ROOT}/portage/stage3/package.unmask/overlays`), `--fork-url <url>`, `--upstream-url <url>`, `-h|--help`.
   - Extracts `<cat>/<pkg>` matching `::<overlay>` from `--unmask-file` (`parse_sensitive_prefixes`, stripping operators/slots/USE flags and always adding `eclass`, `metadata`, and `profiles` since shared eclasses/metadata/profiles affect unmasked packages). Diffs `fork/<branch>..upstream/<branch>`: pushes `fork/<branch>` with `--force-with-lease` when no allowlisted paths changed (creating a GPG-signed merge commit via `git commit-tree` when `--sign` is enabled), or pushes `sync/upstream-<branch>` and creates/updates a GitHub PR (`gh pr create`/`gh pr edit`) listing up to 50 matched paths.
 
 ## Invariants

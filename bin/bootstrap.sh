@@ -18,13 +18,14 @@ source "$(realpath \
 cli_define_option "SEED_ARCH" "-a|--arch" \
     "Stage seed architecture (defaults from --profile)" 0 ""
 cli_define_option "SEED_NAME" "-n|--name" \
-    "Stage seed tarball name (defaults for arm64/amd64)" 0 ""
+    "Stage seed name (default: stage3-<arch>-systemd for arm64/amd64)" 0 ""
 cli_define_option "SEED_STAGE" "-s|--seed-stage" \
-    "Custom stage3 profile to use as seed" 0 ""
+    "Custom stage3 seed profile (conflicts with --arch/--name/--workaround)" \
+    0 ""
 cli_define_option "PROFILE" "-p|--profile" \
     "Profile in repository:profile format" 1
 cli_define_flag "WORKAROUND" "-w|--workaround" \
-    "Apply bootstrap workaround instead of full rebuild"
+    "Install clang/lld/aria2 on non-LLVM seed (conflicts with --seed-stage)"
 cli_define_flag "SKIP_BINHOST_FIX" "--skip-binhost-fix" \
     "Skip initial emaint --fix binhost" 0
 cli_define_option "TIMEOUT" "-t|--timeout" \
