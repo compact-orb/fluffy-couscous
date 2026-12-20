@@ -196,6 +196,7 @@ runs:
           prewarm_lower="${prewarm_binpkgs_dir}/lower"
           prewarm_rc_sock="${prewarm_binpkgs_dir}/rc.sock"
           prewarm_log="${prewarm_binpkgs_dir}/rclone-mount.log"
+          prewarm_pid_file="${prewarm_binpkgs_dir}/rclone-mount.pid"
           prewarm_job_file="${prewarm_binpkgs_dir}/vfs-refresh.jobid"
           sudo mkdir --parents "${prewarm_lower}"
 
@@ -218,6 +219,19 @@ runs:
             fi
             exit 1
           fi
+
+          mount_pid_json="$(sudo rclone rc --unix-socket "${prewarm_rc_sock}" \
+            "core/pid")"
+          mount_pid="$(python3 -c \
+            'import json, sys; print(json.load(sys.stdin)["pid"])' \
+            <<< "${mount_pid_json}")"
+          validate_non_negative_integer "${mount_pid}" "rclone mount PID"
+          if (( 10#${mount_pid} <= 0 )); then
+            log_error "Invalid rclone mount PID: ${mount_pid}"
+            exit 1
+          fi
+          printf '%s\n' "$(( 10#${mount_pid} ))" \
+            | sudo tee "${prewarm_pid_file}" >/dev/null
 
           refresh_json="$(sudo rclone rc --unix-socket "${prewarm_rc_sock}" \
             "vfs/refresh" "recursive=true" "_async=true")"

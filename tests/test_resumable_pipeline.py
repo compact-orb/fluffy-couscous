@@ -1898,7 +1898,11 @@ case "$subcmd" in
     if [[ "{fail_stage}" == "rclone_rc" ]]; then
       exit 1
     fi
-    printf '{{"jobid": 7}}\\n'
+    if [[ " $* " == *" core/pid "* ]]; then
+      printf '{{"pid": 4321}}\\n'
+    else
+      printf '{{"jobid": 7}}\\n'
+    fi
     exit 0
     ;;
   copy)
@@ -2068,6 +2072,7 @@ decrypt_resume_file() {{
                 self.assertIn("--daemon", events)
                 self.assertIn("--rc-job-expire-duration 1h", events)
                 self.assertIn("rclone_rc ", events)
+                self.assertIn("core/pid", events)
                 self.assertIn("vfs/refresh recursive=true _async=true", events)
                 self.assertIn("rclone_cat_start ", events)
                 # Ensure rclone_mount and vfs/refresh started before streaming.
@@ -2097,6 +2102,12 @@ decrypt_resume_file() {{
                 )
                 binpkg_dir = Path(gh_env.split("=", 1)[1])
                 self.assertTrue(binpkg_dir.is_dir())
+                self.assertEqual(
+                    (binpkg_dir / "rclone-mount.pid")
+                    .read_text(encoding="utf-8")
+                    .strip(),
+                    "4321",
+                )
                 self.assertEqual(
                     (binpkg_dir / "vfs-refresh.jobid")
                     .read_text(encoding="utf-8")

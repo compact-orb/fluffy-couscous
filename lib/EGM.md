@@ -323,8 +323,9 @@ individually with no load-time traps or `readonly` mutations.
     `fusermount3` AppArmor profile). If `lower` is already mounted in
     `_PROC_MOUNTS_FILE`, adopts it via `_adopt_prewarmed_binpkg_mount` into
     `_active_binpkg_mounts` for LIFO cleanup, records `_binpkg_mount_profile`,
-    clears `_binpkg_mount_pid`, and loads any saved `vfs-refresh.jobid` instead
-    of starting a new mount/scan. Otherwise runs `rclone mount` RO of
+    loads any saved `rclone-mount.pid` into `_binpkg_mount_pid` (clearing it
+    when absent), and loads any saved `vfs-refresh.jobid` instead of starting
+    a new mount/scan. Otherwise runs `rclone mount` RO of
     `:s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}` onto `lower` capturing
     output to `rclone-mount.log`, waits up to 30s distinguishing premature exit
     with reaped exit code from timeout while surfacing the tail of
