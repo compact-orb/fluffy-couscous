@@ -675,7 +675,7 @@ wait_for_partition_devices "{devs[0]}" "{missing_p1}" "{missing_p2}"
             self.assertNotIn("partx --update", text)
 
         images_sh = (
-            REPO_ROOT / "lib" / "build" / "images.sh"
+            REPO_ROOT / "lib" / "build" / "cloud-image.sh"
         ).read_text(encoding="utf-8")
         helper_start = images_sh.index("_cloud_image_prepare_disk() {")
         helper_end = images_sh.index("\n}\n", helper_start)

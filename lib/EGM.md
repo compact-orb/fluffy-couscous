@@ -7,9 +7,15 @@
   `lib/common/`: `logging.sh`, `cli.sh`, `fs.sh`, `archive.sh`, `validate.sh`,
   `resources.sh`, `repos.sh`, `gpg.sh`, `s3.sh`, `portage.sh`, `chroot.sh`,
   `ansible.sh`, and `target.sh`.
-- [`build.sh`](./build.sh): thin facade loader over 7 pure domain modules in
-  `lib/build/`: `logs.sh`, `keys.sh`, `stages.sh`, `images.sh`, `binpkgs.sh`,
-  `criu.sh`, and `lifecycle.sh`.
+- [`build.sh`](./build.sh): thin core facade loader over 6 pure domain modules
+  in `lib/build/`: `logs.sh`, `keys.sh`, `stages.sh`, `binpkgs.sh`, `criu.sh`,
+  and `lifecycle.sh`.
+- [`storageto.sh`](./storageto.sh): thin opt-in facade loader over
+  `lib/build/storageto.sh` (`storage.to` uploads).
+- [`image.sh`](./image.sh): thin opt-in facade loader over `lib/build/image.sh`
+  (shared target image namespace/scrubbing helpers and `IMAGE_BASE_PACKAGES`).
+- [`cloud-image.sh`](./cloud-image.sh): thin opt-in facade loader over
+  `lib/build/cloud-image.sh` (GPT/Btrfs cloud disk image builder).
 - [`chroot_proc.py`](./chroot_proc.py): `/proc` chroot scanner for CRIU safe
   points and process teardown.
 - [`binpkg_upperdir.py`](./binpkg_upperdir.py): OverlayFS binary-package
@@ -216,20 +222,17 @@ sourced individually with no load-time traps or `readonly` mutations.
 
 ### `lib/build.sh`
 
-Thin facade loader: auto-sources `lib/common.sh` if `_COMMON_SH_INCLUDED` is
-unset, appends 42 tools directly invoked by `lib/build.sh` and `lib/build/*.sh`
-to `required_commands`, declares readonly `IMAGE_BASE_PACKAGES` (11-package
-base list shared by GCE, OCI, and PS4 image builders), sources all 7 pure
-domain modules under `lib/build/`, and registers `upload_portage_failure_logs`
-failure hook on load. Each module under `lib/build/` can also be sourced
-individually with no load-time traps or `readonly` mutations.
+Thin core facade loader: auto-sources `lib/common.sh` if `_COMMON_SH_INCLUDED`
+is unset, sets `_BUILD_SH_INCLUDED=1`, appends 41 tools directly invoked by
+`lib/build.sh` and its 6 core modules to `required_commands` (omitting `criu`,
+which is appended conditionally by `register_criu_required_command`, and
+omitting optional image/`storage.to` tools), sources `logs.sh`, `keys.sh`,
+`stages.sh`, `binpkgs.sh`, `criu.sh`, and `lifecycle.sh` under `lib/build/`,
+and registers `upload_portage_failure_logs` failure hook on load. Each module
+under `lib/build/` can also be sourced individually with no load-time traps,
+`readonly`, or `required_commands` mutations.
 
-- **Uploads & failure logs (`lib/build/logs.sh`)**:
-  - `_storageto_upload_attempt`, `upload_to_storageto` (`--expire="7d"`,
-    `--no-token` if `STORAGETO_KEY` empty; retries via `retry_command` using
-    `STORAGETO_RETRY_MAX_ATTEMPTS` default `3` and `STORAGETO_RETRY_DELAY`
-    default `2` while reusing a single `temp_config_dir` shredded on return or
-    interrupt).
+- **Failure logs (`lib/build/logs.sh`)**:
   - `_is_safe_chroot_file(root, path)` (verifies regular non-symlink file whose
     `realpath` stays under `${real_root}/`),
     `_read_chroot_exit_code(exit_file)` (reads a single line from a readable
@@ -309,20 +312,6 @@ individually with no load-time traps or `readonly` mutations.
     non-zero return; `handle_build_failure` logs cleanup errors without
     blocking binary package or failure log uploads),
     `finalize_target_image(target_root, array_name, [loop_dev])`.
-- **Target image builder helpers (`lib/build/images.sh`)**:
-  - `scrub_target_machine_id(target_root)` (empties `/etc/machine-id` and
-    removes `/var/lib/dbus/machine-id`, `/etc/hostname`, `/root/.ansible`, and
-    `/etc/ssh/ssh_host_*` with `validate_chroot_path`).
-  - `_cloud_image_prepare_disk`, `_cloud_image_configure_user`,
-    `build_cloud_disk_image` (`[--secureboot-cert], profile, arch, raw_image,
-    target_root, serial_console`): shared 10 GiB GPT/Btrfs disk setup,
-    `wait_for_partition_devices`, UUID validation,
-    `prepare_chroot_environment`, kernel cmdline, cloud package installation
-    including `IMAGE_BASE_PACKAGES` + microcode on `amd64`/`x86_64`, fstab,
-    optional `install_secureboot_cert`, `finalize_target_portage`, `bootctl`,
-    `run_verified_ansible`, `IMAGE_USER` SSH setup with
-    `unset IMAGE_SSH_PUBLIC_KEY`, `scrub_target_machine_id`, and
-    `finalize_target_image`.
 - **OverlayFS binpkgs (`lib/build/binpkgs.sh`)**:
   - `get_host_binpkgs_dir`, `_terminate_binpkg_mount_process`,
     `cleanup_binary_packages_dir`, `_adopt_prewarmed_binpkg_mount`,
@@ -367,6 +356,10 @@ individually with no load-time traps or `readonly` mutations.
     returning `empty`, `sync`, `delta_delete`, `copy_both`, `copy_files_only`,
     or `copy_packages_only`), `upload_mounted_binary_packages`.
 - **Timeout & CRIU (`lib/build/criu.sh`)**:
+  - `register_criu_required_command(timeout="", resume=0)` (shared conditional
+    helper called by `bin/bootstrap.sh` and `init_stage_build` before
+    `check_required_commands` to append `criu` when `timeout`, `resume=1`,
+    `CHROOT_TIMEOUT`, or `CRIU_DIR` is active).
   - `parse_duration_seconds`, `init_timeout_deadline`, `get_remaining_timeout`
     (clamped `>= 1s`), `has_enough_timeout` (default `600s`),
     `prepare_criu_chroot_filesystem`, `collect_criu_ext_mount_maps`,
@@ -414,6 +407,43 @@ individually with no load-time traps or `readonly` mutations.
     via `_upload_binpkgs_with_publish`, unmounts binpkgs after both stop, and
     overlaps batched `clear_resume_stage` with local directory cleanup, logging
     a warning if resume cleanup fails without failing the completed build).
+
+### `lib/storageto.sh`
+
+Thin opt-in facade loader: auto-sources `lib/common.sh` if unset, appends its 7
+direct host tools (`chmod`, `env`, `find`, `mktemp`, `sed`, `shred`,
+`storageto`) to `required_commands`, and sources `lib/build/storageto.sh`:
+- `_storageto_upload_attempt`, `upload_to_storageto` (`--expire="7d"`,
+  `--no-token` if `STORAGETO_KEY` empty; retries via `retry_command` using
+  `STORAGETO_RETRY_MAX_ATTEMPTS` default `3` and `STORAGETO_RETRY_DELAY`
+  default `2` while reusing a single `temp_config_dir` shredded on return or
+  interrupt).
+
+### `lib/image.sh`
+
+Thin opt-in facade loader: auto-sources `lib/common.sh` if unset, sets
+`_IMAGE_SH_INCLUDED=1`, declares readonly `IMAGE_BASE_PACKAGES` (11-package
+base list shared by GCE, OCI, and PS4 image builders), and sources
+`lib/build/image.sh`:
+- `scrub_target_machine_id(target_root)` (empties `/etc/machine-id` and removes
+  `/var/lib/dbus/machine-id`, `/etc/hostname`, `/root/.ansible`, and
+  `/etc/ssh/ssh_host_*` with `validate_chroot_path`).
+
+### `lib/cloud-image.sh`
+
+Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
+`lib/image.sh` if unset, appends its 7 direct host tools (`blkid`, `dirname`,
+`mkfs.btrfs`, `mkfs.fat`, `sfdisk`, `truncate`, `udevadm`) to
+`required_commands`, and sources `lib/build/cloud-image.sh`:
+- `_cloud_image_prepare_disk`, `_cloud_image_configure_user`,
+  `build_cloud_disk_image` (`[--secureboot-cert], profile, arch, raw_image,
+  target_root, serial_console`): shared 10 GiB GPT/Btrfs disk setup,
+  `wait_for_partition_devices`, UUID validation, `prepare_chroot_environment`,
+  kernel cmdline, cloud package installation including `IMAGE_BASE_PACKAGES` +
+  microcode on `amd64`/`x86_64`, fstab, optional `install_secureboot_cert`,
+  `finalize_target_portage`, `bootctl`, `run_verified_ansible`, `IMAGE_USER`
+  SSH setup with `unset IMAGE_SSH_PUBLIC_KEY`, `scrub_target_machine_id`, and
+  `finalize_target_image`.
 
 ### Standalone Python Helpers & Workaround
 
@@ -476,7 +506,8 @@ individually with no load-time traps or `readonly` mutations.
   contain pure function definitions and non-`readonly` state initializers
   without load-time `EXIT` traps, `readonly` mutations, `.env`/`config/env`
   sourcing, or `required_commands` appends; those side effects stay exclusively
-  in the `lib/common.sh` and `lib/build.sh` facade loaders.
+  in the `lib/common.sh`, `lib/build.sh`, `lib/storageto.sh`, `lib/image.sh`,
+  and `lib/cloud-image.sh` facade loaders.
 - **GPG trust-domain isolation (`lib/common.sh`, `lib/build.sh`)**: Every
   verification creates an isolated `0700` keyring (`create_isolated_gnupghome`)
   importing a single key file and asserts a matching primary `pub` fingerprint
@@ -541,7 +572,9 @@ individually with no load-time traps or `readonly` mutations.
   `readonly`, mutates `required_commands`, and replaces any existing `EXIT`
   trap with `managed_cleanup_all`.
 - Sourcing `lib/build.sh` appends to `required_commands` and registers
-  `upload_portage_failure_logs`.
+  `upload_portage_failure_logs`; sourcing `lib/storageto.sh`, `lib/image.sh`,
+  or `lib/cloud-image.sh` appends each capability's direct host tools (and
+  `lib/image.sh` declares readonly `IMAGE_BASE_PACKAGES`).
 - Runtime helpers create `/run/fluffy-gnupg.*` and `/run/fluffy-gpg-verify.*`
   (isolated from chroots via private mount namespaces), mount
   `tmpfs`/FUSE/OverlayFS/Btrfs filesystems, spawn parallel repo sync/persist

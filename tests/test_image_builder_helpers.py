@@ -14,6 +14,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COMMON_SH = REPO_ROOT / "lib" / "common.sh"
 BUILD_SH = REPO_ROOT / "lib" / "build.sh"
+IMAGE_SH = REPO_ROOT / "lib" / "image.sh"
+CLOUD_IMAGE_SH = REPO_ROOT / "lib" / "cloud-image.sh"
 BUILD_GCE_SH = REPO_ROOT / "bin" / "build-gce.sh"
 BUILD_OCI_SH = REPO_ROOT / "bin" / "build-oci.sh"
 BUILD_PS4_SH = REPO_ROOT / "bin" / "build-ps4.sh"
@@ -171,7 +173,7 @@ reexec_private_mount_namespace "1BAD;VAR" "/opt/script.sh"
         script = f"""
 required_commands=()
 source "{COMMON_SH}"
-source "{BUILD_SH}"
+source "{IMAGE_SH}"
 scrub_target_machine_id "{target}"
 """
         res = self._run_bash(script)
@@ -198,7 +200,7 @@ scrub_target_machine_id "{target}"
         bad_script = f"""
 required_commands=()
 source "{COMMON_SH}"
-source "{BUILD_SH}"
+source "{IMAGE_SH}"
 scrub_target_machine_id "{escape_root}"
 """
         bad_res = self._run_bash(bad_script)
@@ -317,6 +319,8 @@ IMAGE_USER="clouduser"
 IMAGE_SSH_PUBLIC_KEY="ssh-ed25519 AAAA test@example"
 source "{COMMON_SH}"
 source "{BUILD_SH}"
+source "{IMAGE_SH}"
+source "{CLOUD_IMAGE_SH}"
 truncate() {{ mkdir --parents "$(dirname "$3")"; : > "$3"; }}
 managed_losetup() {{
     local -n _ref="$3"

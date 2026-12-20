@@ -1,5 +1,6 @@
 # Sourced by build/CI scripts
-# (bootstrap.sh, build.sh, build-install.sh, update.sh).
+# (bootstrap.sh, build.sh, build-gce.sh, build-install.sh, build-oci.sh,
+# build-ps4.sh, update.sh).
 # Requires lib/common.sh to be loaded.
 
 _build_lib_dir="${BASH_SOURCE[0]%/*}"
@@ -12,13 +13,16 @@ if [[ ! -v _COMMON_SH_INCLUDED ]]; then
     source "${_build_lib_dir}/common.sh"
 fi
 
+if [[ ! -v _BUILD_SH_INCLUDED ]]; then
+    readonly _BUILD_SH_INCLUDED=1
+fi
+
 required_commands+=(
     "aria2c"
     "awk"
     "basename"
     "btrfs"
     "cat"
-    "chmod"
     "curl"
     "date"
     "dirname"
@@ -41,10 +45,10 @@ required_commands+=(
     "realpath"
     "rm"
     "rmdir"
-    "sed"
     "setsid"
     "sleep"
     "sort"
+    "sudo"
     "sync"
     "tail"
     "tar"
@@ -57,28 +61,10 @@ required_commands+=(
     "zstd"
 )
 
-if [[ ! -v IMAGE_BASE_PACKAGES ]]; then
-    # shellcheck disable=SC2034
-    readonly -a IMAGE_BASE_PACKAGES=(
-        "app-admin/ansible"
-        "app-admin/sudo"
-        "app-editors/nano"
-        "dev-vcs/git"
-        "net-misc/networkmanager"
-        "sec-policy/apparmor-d"
-        "sys-apps/zram-generator"
-        "sys-auth/pam_ssh_agent_auth"
-        "sys-fs/btrfs-progs"
-        "sys-fs/dosfstools"
-        "sys-process/audit"
-    )
-fi
-
 for _build_module in \
     "logs.sh" \
     "keys.sh" \
     "stages.sh" \
-    "images.sh" \
     "binpkgs.sh" \
     "criu.sh" \
     "lifecycle.sh"; do

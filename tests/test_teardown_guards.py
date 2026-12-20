@@ -294,7 +294,7 @@ export PARENT_SHELL_PID="$$"
 trap 'exit 143' TERM
 required_commands=()
 source "{common_sh}"
-source "{build_sh}"
+source "{build_sh.parent / 'storageto.sh'}"
 
 upload_to_storageto "{dummy}"
 """
@@ -351,7 +351,7 @@ done
 export PATH="{mock_bin}:${{PATH}}"
 required_commands=()
 source "{common_sh}"
-source "{build_sh}"
+source "{build_sh.parent / 'storageto.sh'}"
 
 force_remove() {{
     return 1

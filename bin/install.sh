@@ -8,14 +8,12 @@ required_commands=(
     "blkid"
     "btrfs"
     "dirname"
-    "env"
     "mkfs.btrfs"
     "mkfs.fat"
     "realpath"
     "sfdisk"
     "sync"
     "udevadm"
-    "unshare"
     "wipefs"
 )
 

@@ -11,7 +11,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 class TestLibModules(unittest.TestCase):
     def test_facades_stay_thin(self) -> None:
-        for rel in ("lib/common.sh", "lib/build.sh"):
+        for rel in (
+            "lib/common.sh",
+            "lib/build.sh",
+            "lib/storageto.sh",
+            "lib/image.sh",
+            "lib/cloud-image.sh",
+        ):
             lines = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
             self.assertLess(
                 len(lines),
@@ -32,11 +38,13 @@ class TestLibModules(unittest.TestCase):
                         "-c",
                         (
                             "set -euo pipefail; "
+                            "required_commands=(); "
                             'before="$(readonly -p)"; '
                             'source "$1"; '
                             'after="$(readonly -p)"; '
                             '[[ "${before}" == "${after}" ]] || exit 11; '
-                            '[[ -z "$(trap -p EXIT)" ]] || exit 12'
+                            '[[ -z "$(trap -p EXIT)" ]] || exit 12; '
+                            "(( ${#required_commands[@]} == 0 )) || exit 13"
                         ),
                         "_",
                         str(module),
