@@ -368,13 +368,8 @@ handle_bootstrap_timeout() {
     exit 124
 }
 
-_finalize_failed_build_cleanup() {
-    local target_dir="${1}" exit_code="${2}" label="${3}"
-    upload_portage_failure_logs "${exit_code}" \
-        || log_warn "Failed to upload Portage failure logs"
-    force_remove "${target_dir}" \
-        || log_warn "Failed to remove ${label} directory ${target_dir}"
-    local criu_dir=""
+_remove_failed_build_criu() {
+    local target_dir="${1}" criu_dir=""
     if criu_dir="$(get_criu_dir "${target_dir}")"; then
         force_remove "${criu_dir}" \
             || log_warn "Failed to remove CRIU directory ${criu_dir}"
@@ -398,14 +393,16 @@ handle_bootstrap_failure() {
                 "${profile} (${resume_id}); continuing failure cleanup"
         fi
     fi
-    if ! unmount_repos; then
-        log_warn "Failed to unmount ebuild repositories after" \
+    unmount_repos \
+        || log_warn "Failed to unmount ebuild repositories after" \
             "bootstrap failure"
-    fi
-    if ! unmount_signing_keys; then
-        log_warn "Failed to unmount signing keys after bootstrap failure"
-    fi
-    _finalize_failed_build_cleanup "${target_dir}" "${exit_code}" "bootstrap"
+    unmount_signing_keys \
+        || log_warn "Failed to unmount signing keys after bootstrap failure"
+    upload_portage_failure_logs "${exit_code}" \
+        || log_warn "Failed to upload Portage failure logs"
+    force_remove "${target_dir}" \
+        || log_warn "Failed to remove bootstrap directory ${target_dir}"
+    _remove_failed_build_criu "${target_dir}"
     exit "${exit_code}"
 }
 
@@ -468,22 +465,21 @@ handle_build_failure() {
                 "${profile} (${resume_id}); continuing failure cleanup"
         fi
     fi
-    if ! upload_mounted_binary_packages "${stage_dir}" "${profile}"; then
-        log_warn "Failed to upload built binary packages after build failure"
-    fi
-    if ! unmount_binary_packages; then
-        log_warn "Failed to unmount binary packages after build failure"
-    fi
-    if ! unmount_repos; then
-        log_warn "Failed to unmount ebuild repositories after build failure"
-    fi
-    if ! unmount_signing_keys; then
-        log_warn "Failed to unmount signing keys after build failure"
-    fi
-    if ! remove_portage_configuration "${stage_dir}"; then
-        log_warn "Failed to remove Portage configuration after build failure"
-    fi
-    _finalize_failed_build_cleanup "${stage_dir}" "${exit_code}" "stage"
+    upload_mounted_binary_packages "${stage_dir}" "${profile}" \
+        || log_warn "Failed to upload built binary packages after build failure"
+    unmount_binary_packages \
+        || log_warn "Failed to unmount binary packages after build failure"
+    unmount_repos \
+        || log_warn "Failed to unmount ebuild repositories after build failure"
+    unmount_signing_keys \
+        || log_warn "Failed to unmount signing keys after build failure"
+    remove_portage_configuration "${stage_dir}" \
+        || log_warn "Failed to remove Portage configuration after build failure"
+    upload_portage_failure_logs "${exit_code}" \
+        || log_warn "Failed to upload Portage failure logs"
+    force_remove "${stage_dir}" \
+        || log_warn "Failed to remove stage directory ${stage_dir}"
+    _remove_failed_build_criu "${stage_dir}"
     exit "${exit_code}"
 }
 
