@@ -46,7 +46,8 @@ sourced individually with no load-time traps or `readonly` mutations.
     `cli_define_env(var_name, desc, required=0)`, `cli_show_help()`,
     `cli_parse("$@")` (handles `--opt=val`, `-o=val`, `--`, `-h|--help`,
     dynamic switch column width, optional `Environment:` section, rejects
-    unknown flags/positional args/missing required options).
+    unknown flags, positional args including any trailing args after `--`, and
+    missing required options while allowing bare `--`).
 - **Filesystem (`lib/common/fs.sh`) & archives (`lib/common/archive.sh`)**:
   - Host helpers: `create_directory`, `create_nocow_directory` (best-effort
     `chattr +C` on empty directories), `remove_file`, `remove_directory`,
@@ -95,6 +96,9 @@ sourced individually with no load-time traps or `readonly` mutations.
     `get_efi_arch`, `list_profiles`, `read_package_list`,
     `resolve_profile_packages`, `resolve_pre_packages`.
 - **LIFO managed resources & hooks (`lib/common/resources.sh`)**:
+  - `reexec_private_mount_namespace(guard_var, script_path, args...)`
+    (validates `guard_var` and re-execs under
+    `unshare --mount --propagation private` when `${!guard_var:-0} != "1"`).
   - `register_mount_array(array_name)`, `managed_mount(array_name, args...)`,
     `managed_unmount_all(array_name)`.
   - `managed_cryptsetup(open|close|...)` (`close` closes only devices tracked
@@ -219,7 +223,7 @@ sourced individually with no load-time traps or `readonly` mutations.
 ### `lib/build.sh`
 
 Thin core facade loader: auto-sources `lib/common.sh` if `_COMMON_SH_INCLUDED`
-is unset, sets `_BUILD_SH_INCLUDED=1`, appends 40 tools directly invoked by
+is unset, sets `_BUILD_SH_INCLUDED=1`, appends 41 tools directly invoked by
 `lib/build.sh` and its 6 core modules to `required_commands` (omitting `criu`,
 which is appended conditionally by `register_criu_required_command`, and
 omitting optional image/`storage.to` tools), sources `logs.sh`, `keys.sh`,
@@ -310,7 +314,12 @@ under `lib/build/` can also be sourced individually with no load-time traps,
     `finalize_target_image(target_root, array_name, [loop_dev])`.
 - **OverlayFS binpkgs (`lib/build/binpkgs.sh`)**:
   - `get_host_binpkgs_dir`, `_terminate_binpkg_mount_process`,
-    `cleanup_binary_packages_dir`, `_adopt_prewarmed_binpkg_mount`.
+    `cleanup_binary_packages_dir`, `_adopt_prewarmed_binpkg_mount`,
+    `_binpkg_rclone_mount_args`, `_binpkg_rclone_mount`,
+    `_binpkg_start_vfs_refresh`, `prewarm_binary_packages_mount` (shared
+    read-only `s3_rclone mount` flag list and `vfs/refresh` helpers reused by
+    both `start_binary_packages_mount` and
+    `.github/actions/run-resumable-attempt/restore-resume.sh`).
   - `start_binary_packages_mount(profile)`: idempotent for the active
     `_binpkg_mount_profile` and fails on mismatched profiles while mounted;
     creates `lower`, `upper` `+C`, `work` `+C`, `merged`, `rc.sock`, and
@@ -413,12 +422,9 @@ direct host tools (`chmod`, `env`, `find`, `mktemp`, `sed`, `shred`,
 ### `lib/image.sh`
 
 Thin opt-in facade loader: auto-sources `lib/common.sh` if unset, sets
-`_IMAGE_SH_INCLUDED=1`, appends `env` and `unshare` to `required_commands`,
-declares readonly `IMAGE_BASE_PACKAGES` (11-package base list shared by GCE,
-OCI, and PS4 image builders), and sources `lib/build/image.sh`:
-- `reexec_private_mount_namespace(guard_var, script_path, args...)` (validates
-  `guard_var` and re-execs under `unshare --mount --propagation private` when
-  `${!guard_var:-0} != "1"`).
+`_IMAGE_SH_INCLUDED=1`, declares readonly `IMAGE_BASE_PACKAGES` (11-package
+base list shared by GCE, OCI, and PS4 image builders), and sources
+`lib/build/image.sh`:
 - `scrub_target_machine_id(target_root)` (empties `/etc/machine-id` and removes
   `/var/lib/dbus/machine-id`, `/etc/hostname`, `/root/.ansible`, and
   `/etc/ssh/ssh_host_*` with `validate_chroot_path`).

@@ -15,11 +15,6 @@ if [[ ! -v _IMAGE_SH_INCLUDED ]]; then
     readonly _IMAGE_SH_INCLUDED=1
 fi
 
-required_commands+=(
-    "env"
-    "unshare"
-)
-
 if [[ ! -v IMAGE_BASE_PACKAGES ]]; then
     # shellcheck disable=SC2034
     readonly -a IMAGE_BASE_PACKAGES=(

@@ -8,14 +8,12 @@ required_commands=(
     "blkid"
     "btrfs"
     "dirname"
-    "env"
     "mkfs.btrfs"
     "mkfs.fat"
     "realpath"
     "sfdisk"
     "sync"
     "udevadm"
-    "unshare"
     "wipefs"
 )
 
@@ -89,12 +87,7 @@ fi
 
 check_required_commands
 
-# Re-execute in a private mount namespace so installation mounts (binds,
-# chroot filesystems, tmpfs) remain isolated from the live host.
-if [[ "${_INSTALL_UNSHARED:-0}" != "1" ]]; then
-    exec unshare --mount --propagation private \
-        env _INSTALL_UNSHARED=1 "$0" "${@}"
-fi
+reexec_private_mount_namespace "_INSTALL_UNSHARED" "$0" "${@}"
 
 if [[ -n "${PASSWORD_FILE}" ]]; then
     IFS= read -r PASSWORD < "${PASSWORD_FILE}" || true
@@ -173,8 +166,6 @@ size=1GiB, type=U
 size=+, type="$(get_root_partition_type "${TARGET_ARCH}")"
 EOF
 
-udevadm settle
-
 if [[ "${INSTALL_DRIVE}" =~ [0-9]$ ]]; then
     part_prefix="${INSTALL_DRIVE}p"
 else
@@ -184,6 +175,9 @@ fi
 readonly BOOT_PARTITION="${part_prefix}1"
 readonly ROOT_PARTITION="${part_prefix}2"
 unset part_prefix
+
+wait_for_partition_devices "${INSTALL_DRIVE}" \
+    "${BOOT_PARTITION}" "${ROOT_PARTITION}"
 
 if (( ENCRYPT )); then
     # Format root with LUKS2 using a 20-byte random base32 emergency key.

@@ -48,6 +48,7 @@ required_commands+=(
     "setsid"
     "sleep"
     "sort"
+    "sudo"
     "sync"
     "tail"
     "tar"

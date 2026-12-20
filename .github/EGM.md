@@ -35,7 +35,9 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
   `DPkg::Lock::Timeout "60"`) before `eclipse-score/apt-install@c1b9a8ff`
   across `run-resumable-attempt` and `build-{install,gce,oci,ps4}.yml`, and
   before `apt-get` in `ci.yml`.
-- **`setup-tools/action.yml`**:
+- **`setup-tools/action.yml`** (with colocated `digests.sh`,
+  `resolve-digests.sh`, and `install-tools.sh` invoked via
+  `${{ github.action_path }}`):
   - Installs `rclone` (default `v1.75.2`) and optionally `storageto` (default
     `v0.5.0`; `storageto: "true"`) on `amd64` or `arm64`.
   - Downloads archives via `aria2c` with `--connect-timeout="15"
@@ -43,11 +45,15 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
   - Caches `~/.cache/tools` via `actions/cache@v6` when `use-cache == 'true'`
     using 12-char binary SHA-256 prefixes in the key
     `tools-${os}-${arch}-${rclone-version}-${rclone-prefix}-${storageto-version}-${storageto-prefix}`.
-  - Verifies archive and binary SHA-256 digests against pinned lookup tables or
-    explicit `*-sha256` / `*-archive-sha256` inputs, and installs binaries into
-    `/usr/local/bin/` as `root:root`.
-- **`run-resumable-attempt/action.yml`**: executes one resumable build, update,
-  or bootstrap attempt:
+  - Shares one canonical pinned-digest lookup table in `digests.sh` across
+    `resolve-digests.sh` and `install-tools.sh`, verifies archive and binary
+    SHA-256 digests against pinned entries or explicit `*-sha256` /
+    `*-archive-sha256` inputs, and installs binaries into `/usr/local/bin/` as
+    `root:root`.
+- **`run-resumable-attempt/action.yml`** (with colocated `init-btrfs.sh`,
+  `restore-resume.sh`, and `run-attempt.sh` invoked via
+  `${{ github.action_path }}` with all inputs and `GITHUB_RUN_ID` passed via
+  `env:`): executes one resumable build, update, or bootstrap attempt:
   - **Inputs**: accepts required `attempt` (1-based), `profile`, `config` (JSON
     string carrying `_resumable-pipeline.yml` inputs: `mode`, `timeout`,
     `no_jobs`, `seed_arch`, `seed_name`, `seed_stage`, `workaround`,
@@ -64,15 +70,19 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
     `btrfs-progs`, `criu`, `cryptsetup`, `fuse3`, `zstd`), and sets
     `kernel.io_uring_disabled=2` (required by CRIU), all without secrets in
     `env:`.
-  - **Workspace & `/btrfs.img`**: mounts `/btrfs.img` at `/mnt/btrfs` (sized
-    `avail_bytes - 1 GiB` on attempt 1) and bind-mounts `/mnt/btrfs/workspace`
-    -> `${GITHUB_WORKSPACE}` so chroots and host-side `build/.<stage>.criu`
-    state persist across runner attempts without shadowing `/usr/local/bin`.
-  - **Resume restore (`attempt > 1`)**: pre-warms root-owned
+  - **Workspace & `/btrfs.img` (`init-btrfs.sh`)**: standalone script (runs
+    before full repo checkout on attempt 1) that mounts `/btrfs.img` at
+    `/mnt/btrfs` (sized `avail_bytes - 1 GiB`) and bind-mounts
+    `/mnt/btrfs/workspace` -> `${GITHUB_WORKSPACE}` so chroots and host-side
+    `build/.<stage>.criu` state persist across runner attempts without
+    shadowing `/usr/local/bin`.
+  - **Resume restore (`attempt > 1`, `restore-resume.sh`)**: sources
+    `lib/common.sh` and `lib/build/binpkgs.sh`; pre-warms root-owned
     `rclone mount --daemon` + async `rclone rc vfs/refresh` under
-    `/tmp/fluffy-binpkgs.XXXXXX` for `build`, `update`, and `bootstrap`
-    `stage3`/`stage3-init`; downloads only `.sig` to `/tmp/resume`; streams
-    `${RESUME_STAGE}-${profile_slug}-resume-${github.run_id}.img.tar.zst.gpg`
+    `/tmp/fluffy-binpkgs.XXXXXX` via shared `prewarm_binary_packages_mount` for
+    `build`, `update`, and `bootstrap` `stage3`/`stage3-init`; downloads only
+    `.sig` to `/tmp/resume`; streams
+    `${RESUME_STAGE}-${profile_slug}-resume-${GITHUB_RUN_ID}.img.tar.zst.gpg`
     with bounded retries (`RESUME_MAX_ATTEMPTS:-3`, backoff
     `RESUME_RETRY_DELAY:-5`) that clean `/tmp/resume-extract` and recreate the
     `0600` `verify.fifo` before each attempt via `s3_rclone cat | tee <0600
@@ -83,11 +93,12 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
     only after `PIPESTATUS` and `verify_file` pass; exports `BINPKGS_HOST_DIR`
     via `GITHUB_ENV`/`SUDO_PRESERVE_ENV`; tears down staging dirs and any
     pre-warmed mount on error via an `EXIT` trap.
-  - **Execution & outputs**: normalizes/validates `packages`, `pre_packages`,
-    and `usepkg_exclude` via `validate_package_atoms` before `sudo`, maps
-    positive `fix_binhost != 'true'` to `--skip-binhost-fix`, runs
+  - **Execution & outputs (`run-attempt.sh`)**: sources `lib/common.sh` and
+    normalizes/validates `packages`, `pre_packages`, and `usepkg_exclude` via
+    canonical `validate_package_atoms` (`lib/common/validate.sh`) before
+    `sudo`, maps positive `fix_binhost != 'true'` to `--skip-binhost-fix`, runs
     `bin/{bootstrap,build,update}.sh` with `--start-time=${JOB_START_TIME}` and
-    `--timeout=${BUILD_TIMEOUT}` (adding `--resume-id=${github.run_id}` only
+    `--timeout=${BUILD_TIMEOUT}` (adding `--resume-id=${GITHUB_RUN_ID}` only
     when `github_hosted == 'true'`, plus `--no-resume-save` when
     `github_hosted == 'true'` and `allow_resume_save != 'true'`), and outputs
     `has_resume` (`true`/`false`) + `resume_stage` read from
@@ -169,8 +180,9 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
   calling `./.github/actions/configure-apt-retries`, installing `shellcheck`
   and `python3-yaml` with `DEBIAN_FRONTEND=noninteractive` if absent, running
   `./lint.sh --lint-only` (`bash -n`, `shellcheck`, zero tabs, `<=80` columns,
-  4-space indentation, and YAML parsing on `.github/workflows/*.yml` and
-  `.github/actions/*/action.yml`),
+  4-space indentation on all `*.sh` including colocated composite action
+  scripts, plus YAML parsing and inline `run:` `bash -n`/width/tab checks on
+  `.github/workflows/*.yml` and `.github/actions/*/action.yml`),
   `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`,
   `./tests/test_binpkg_upload.sh`, and `./tests/test_sparse_packaging.sh`.
 
@@ -224,9 +236,10 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
 
 - **Adding a resumable mode or CLI input**: Update `inputs` in
   `_resumable-pipeline.yml` (serialized via `toJson(inputs)` into `config`),
-  unpack and validate it pre-`sudo` in
-  `.github/actions/run-resumable-attempt/action.yml`'s `case "${MODE}"` block,
-  and update `tests/test_resumable_pipeline.py` /
+  pass any new `env:` mapping in
+  `.github/actions/run-resumable-attempt/action.yml`, unpack and validate it
+  pre-`sudo` in `.github/actions/run-resumable-attempt/run-attempt.sh`'s
+  `case "${MODE}"` block, and update `tests/test_resumable_pipeline.py` /
   `tests/test_package_atom_validation.py`.
 - **Supporting `max_attempts > 8`**: Add static `attempt-N` jobs and update
   `cleanup`'s `needs` and `if` expressions in `_resumable-profile.yml`.
@@ -243,9 +256,9 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
   `tests/test_workflow_security.py` so profile-validation and concurrency tests
   cover it.
 - **Bumping pinned tools**: Updating `rclone` or `storageto` versions without
-  caller-supplied SHA-256 inputs requires updating the `case` digest tables in
-  both `Resolve Tool Digests` and `Install Verified Tools` in
-  `.github/actions/setup-tools/action.yml`, as well as the pinned default
+  caller-supplied SHA-256 inputs requires updating the default inputs in
+  `.github/actions/setup-tools/action.yml`, the single canonical digest lookup
+  table in `.github/actions/setup-tools/digests.sh`, and the pinned default
   assertions in `tests/test_setup_tools.py`.
 - **Adding a community overlay to `sync.yml`**: Update `REPOS` in `config/env`,
   `portage/stage{1,3}/package.mask/overlays`, and

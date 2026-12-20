@@ -30,11 +30,13 @@ Catalyst:
   serial console settings and UEFI direct `systemd-boot`.
 - **PlayStation 4 Image (`bin/build-ps4.sh`)**: Builds a compressed Btrfs raw
   disk image (`linux.img.tar.zst`) for PlayStation 4 / PS4 Pro with
-  `thebe-initramfs`, reusing shared namespace, base package, and machine-ID
-  scrubbing helpers from `lib/image.sh`.
+  `thebe-initramfs`, reusing the shared mount-namespace helper from
+  `lib/common.sh` and base package / machine-ID scrubbing helpers from
+  `lib/image.sh`.
 - **System Installer (`bin/install.sh`)**: Installs Gentoo onto target storage
-  using binary packages, with automatic GPT partitioning (DPS), LUKS2
-  encryption, TPM2 unlock, and Btrfs subvolumes.
+  using binary packages, with automatic GPT partitioning (DPS), shared
+  mount-namespace isolation and partition-device readiness waits from
+  `lib/common.sh`, LUKS2 encryption, TPM2 unlock, and Btrfs subvolumes.
 
 ## External Components
 

@@ -154,6 +154,8 @@ check_workflow_yaml() {
     py_bin="$(find_yaml_python)"
     "${py_bin}" - <<'EOF'
 import glob
+import re
+import subprocess
 import sys
 import yaml
 
@@ -163,12 +165,66 @@ paths = sorted(
 )
 if not paths:
     sys.exit("ERROR: No workflow or action YAML files found")
+
+expr_re = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
+errors = []
+run_count = 0
+
+def iter_run_blocks(data):
+    runs = data.get("runs")
+    if isinstance(runs, dict):
+        for step in runs.get("steps") or []:
+            if isinstance(step, dict) and isinstance(step.get("run"), str):
+                yield step.get("name", "<unnamed>"), step["run"]
+    jobs = data.get("jobs")
+    if isinstance(jobs, dict):
+        for job_name, job in jobs.items():
+            if not isinstance(job, dict):
+                continue
+            for step in job.get("steps") or []:
+                if isinstance(step, dict) and isinstance(step.get("run"), str):
+                    label = f"{job_name}/{step.get('name', '<unnamed>')}"
+                    yield label, step["run"]
+
 for path in paths:
     with open(path, encoding="utf-8") as handle:
         data = yaml.safe_load(handle)
     if not isinstance(data, dict):
         sys.exit(f"ERROR: {path} did not parse to a YAML mapping")
-print(f"Validated {len(paths)} YAML files.")
+    for label, run_body in iter_run_blocks(data):
+        run_count += 1
+        for lineno, line in enumerate(run_body.splitlines(), start=1):
+            if "\t" in line:
+                errors.append(
+                    f"{path} [{label}]:L{lineno}: tab character not allowed"
+                )
+            if len(line) > 80:
+                errors.append(
+                    f"{path} [{label}]:L{lineno}: exceeds 80 columns "
+                    f"({len(line)})"
+                )
+        sanitized = expr_re.sub("EXPR_PLACEHOLDER", run_body)
+        proc = subprocess.run(
+            ["bash", "-n"],
+            input=sanitized,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            err_msg = proc.stderr.strip().splitlines()[:3]
+            errors.append(
+                f"{path} [{label}]: bash -n failed: {'; '.join(err_msg)}"
+            )
+
+if errors:
+    for err in errors[:50]:
+        print(f"ERROR: {err}", file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"Validated {len(paths)} YAML files and {run_count} inline run blocks."
+)
 EOF
 }
 

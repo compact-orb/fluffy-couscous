@@ -483,8 +483,12 @@ verify_git_commit "{repo_a}" "HEAD" "{self.pub_b}"
         self.assertNotIn("github.asc", env_text)
 
         action_text = ACTION_YML.read_text(encoding="utf-8")
+        restore_text = (ACTION_YML.parent / "restore-resume.sh").read_text(
+            encoding="utf-8"
+        )
         self.assertNotIn("import_bundled_keys", action_text)
-        self.assertIn('"${SIGNING_PUBLIC_KEY_FILE}"', action_text)
+        self.assertNotIn("import_bundled_keys", restore_text)
+        self.assertIn('"${SIGNING_PUBLIC_KEY_FILE}"', restore_text)
 
     def _prepare_mock_github_workdir(self) -> Path:
         """Create an isolated WORK_DIR whose keys/github.asc is self.pub_b."""

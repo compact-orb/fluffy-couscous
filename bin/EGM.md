@@ -105,10 +105,10 @@ Request (PR)-gated upstream overlay syncing
 
 ### Target Disk Installer (`bin/install.sh`)
 
-- `required_commands`: `blkid`, `btrfs`, `dirname`, `env`, `mkfs.btrfs`,
-  `mkfs.fat`, `realpath`, `sfdisk`, `sync`, `udevadm`, `unshare`, `wipefs`
-  (plus `base32`, `chmod`, `cryptsetup`, `fold`, `head`, `mktemp`, `paste`,
-  `shred`, `systemd-cryptenroll` when `--encrypt` is set, plus
+- `required_commands`: `blkid`, `btrfs`, `dirname`, `mkfs.btrfs`, `mkfs.fat`,
+  `realpath`, `sfdisk`, `sync`, `udevadm`, `wipefs` (plus `base32`, `chmod`,
+  `cryptsetup`, `fold`, `head`, `mktemp`, `paste`, `shred`,
+  `systemd-cryptenroll` when `--encrypt` is set, plus
   `lib/common.sh`).
 - Required options: `-p|--profile`, `-d|--drive`, `-s|--swap` (non-negative
   integer swapfile size in GiB, validated against `^[0-9]+$`).
@@ -121,10 +121,12 @@ Request (PR)-gated upstream overlay syncing
   argv-exposure warning; prompted if `ENCRYPT=1` and empty).
 - Execution flow:
   - **Privilege & partitioning**: Re-execs under
-    `unshare --mount --propagation private` (`_INSTALL_UNSHARED=1`), traps
-    `INT`/`TERM` to run `managed_cleanup_all`, partitions GPT (`1GiB` EFI
-    System Partition (`ESP`), `type=U` + Discoverable Partitions Specification
-    (`DPS`) root via `get_root_partition_type`), and if `--encrypt` is set,
+    `unshare --mount --propagation private` via
+    `reexec_private_mount_namespace "_INSTALL_UNSHARED"`, traps `INT`/`TERM`
+    to run `managed_cleanup_all`, partitions GPT (`1GiB` EFI System Partition
+    (`ESP`), `type=U` + Discoverable Partitions Specification (`DPS`) root via
+    `get_root_partition_type`), waits for partition block devices via
+    `wait_for_partition_devices`, and if `--encrypt` is set,
     generates and validates a non-empty 20-byte base32 `EMERGENCY RECOVERY KEY`
     before creating `luks_key_file` or running `cryptsetup luksFormat`,
     initializes LUKS2 with temp secrets in `/run` (falling back to
@@ -258,10 +260,9 @@ artifacts on completion.
 - `build-gce.sh`, `build-oci.sh`, `build-ps4.sh`, and `install.sh` run
   `cli_parse`, `check_root`, and `check_required_commands` first, then re-exec
   under `unshare --mount --propagation private` with a unique
-  `_${TARGET}_UNSHARED=1` guard (via `reexec_private_mount_namespace` for the
-  three disk image builders) and register mounts/cryptsetup/loops with
-  `managed_*` so `managed_cleanup_all` tears down in Last-In, First-Out
-  (`LIFO`) order.
+  `_${TARGET}_UNSHARED=1` guard via `reexec_private_mount_namespace` and
+  register mounts/cryptsetup/loops with `managed_*` so `managed_cleanup_all`
+  tears down in Last-In, First-Out (`LIFO`) order.
 - The disk image builders (`build-gce.sh`, `build-oci.sh`, `build-ps4.sh`) call
   idempotent `start_binary_packages_mount "${PROFILE}"` right after `unshare`
   so S3 `vfs/refresh` warmup overlaps local disk and Btrfs preparation.
