@@ -6,13 +6,13 @@ IFS=$'\n\t'
 
 required_commands=(
     "blkid"
+    "btrfs"
     "dirname"
     "env"
     "mkfs.btrfs"
     "mkfs.fat"
     "realpath"
     "sfdisk"
-    "shred"
     "sync"
     "udevadm"
     "unshare"
@@ -82,6 +82,7 @@ if (( ENCRYPT )); then
         "head"
         "mktemp"
         "paste"
+        "shred"
         "systemd-cryptenroll"
     )
 fi

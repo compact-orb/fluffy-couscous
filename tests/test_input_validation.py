@@ -233,10 +233,12 @@ class TestInputValidation(unittest.TestCase):
             msg=f"Unexpected rclone calls: {rclone_calls}",
         )
 
-    def test_mount_binary_packages_rejects_traversed_profile(self) -> None:
+    def test_start_binary_packages_mount_rejects_traversed_profile(
+        self,
+    ) -> None:
         res = self._run_bash(
             self._source_libs()
-            + f'mount_binary_packages "{self.target_root}" '
+            + 'start_binary_packages_mount '
             + '"automatic-journey:../escape-marker"\n'
         )
         self.assertNotEqual(res.returncode, 0)
@@ -246,8 +248,6 @@ class TestInputValidation(unittest.TestCase):
     def test_resume_helpers_reject_invalid_resume_id_and_profile(self) -> None:
         prof = "automatic-journey:amd64/x86-64-v3/gnome"
         calls = [
-            f'has_resume_stage "{prof}" "../escape" "stage3"',
-            'has_resume_stage "automatic-journey:../escape" "12345" "stage3"',
             (
                 f'publish_resume_stage "{self.target_root}" '
                 f'"{prof}" "/../../escape" "stage3"'
@@ -260,7 +260,6 @@ class TestInputValidation(unittest.TestCase):
             f'clear_resume_stage "{prof}" "bad/id" "stage3"',
             f'resolve_resume_stage "{prof}" "../escape" "stage3"',
             'list_resume_objects "../escape"',
-            f'list_resumable_profiles "../escape" "stage3" "{prof}"',
         ]
         for call in calls:
             with self.subTest(call=call):

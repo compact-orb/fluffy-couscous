@@ -178,7 +178,6 @@ class TestBuildScriptsParallelismCLI(unittest.TestCase):
                 "remove_portage_configuration() { :; }\n"
                 "configure_portage() { :; }\n"
                 "install_secureboot_keys() { :; }\n"
-                "copy_file() { :; }\n"
                 "create_directory() { :; }\n"
                 "chroot_install_file() { :; }\n"
                 "chroot_create_directory() { :; }\n"
