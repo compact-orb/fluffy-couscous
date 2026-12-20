@@ -1,6 +1,15 @@
 # Caller scripts declare a required_commands=() array first,
 # and then source this file. This += appends these base requirements to the
 # caller's array. The caller can then add its own specifics.
+_common_lib_dir="${BASH_SOURCE[0]%/*}"
+if [[ "${_common_lib_dir}" == "${BASH_SOURCE[0]}" ]]; then
+    _common_lib_dir="."
+fi
+if [[ ! -v _CORE_SH_INCLUDED ]]; then
+    # shellcheck source=./core.sh
+    source "${_common_lib_dir}/core.sh"
+fi
+
 required_commands+=(
     "awk"
     "basename"
@@ -27,7 +36,7 @@ required_commands+=(
     "mv"
     "openssl"
     "partx"
-    "pivot_root"
+    "pivot_root" # Required by lib/common/chroot.sh unshare payload
     "python3"
     "rclone"
     "readlink"
@@ -41,12 +50,10 @@ required_commands+=(
     "udevadm"
     "umount"
     "unshare"
-    "zstd"
+    "zstd" # Required by lib/common/archive.sh tar compression
 )
 
 readonly _COMMON_SH_INCLUDED=1
-WORK_DIR="$(realpath "$(dirname "${BASH_SOURCE[0]}")/..")"
-readonly WORK_DIR
 env_file="${WORK_DIR}/.env"
 if [[ -f "${env_file}" ]]; then
     # Preserve environment variables already set before sourcing .env so
@@ -91,16 +98,9 @@ readonly SIGNING_PUBLIC_KEY_FILE="${WORK_DIR}/keys/signing.asc"
 # shellcheck disable=SC2034
 readonly SECUREBOOT_CERT_FILE="${WORK_DIR}/keys/secureboot.pem"
 
-_common_lib_dir="${BASH_SOURCE[0]%/*}"
-if [[ "${_common_lib_dir}" == "${BASH_SOURCE[0]}" ]]; then
-    _common_lib_dir="."
-fi
 for _common_module in \
-    "logging.sh" \
-    "cli.sh" \
     "fs.sh" \
     "archive.sh" \
-    "validate.sh" \
     "resources.sh" \
     "repos.sh" \
     "gpg.sh" \

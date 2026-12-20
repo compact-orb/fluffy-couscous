@@ -70,7 +70,7 @@ jobs:
           done
           TARGET_PROFILE="${TARGET_PROFILE//$'\r'/}"
 
-          source lib/common.sh
+          source lib/core.sh
           valid_profile=0
           while IFS= read -r known_profile; do
             if [[ "${TARGET_PROFILE}" == "${known_profile}" ]]; then

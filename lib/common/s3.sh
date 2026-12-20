@@ -1,40 +1,4 @@
-# === Retry & S3 Stage Archives ===
-
-retry_command() {
-    if (( $# < 3 )); then
-        log_error "retry_command requires: <max_attempts> <base_delay> <cmd...>"
-        return 1
-    fi
-
-    local max_attempts="${1}"
-    local delay="${2}"
-    shift 2
-
-    validate_non_negative_integer "${max_attempts}" "max_attempts" || return 1
-    validate_non_negative_integer "${delay}" "base_delay" || return 1
-    if (( max_attempts < 1 )); then
-        log_error "retry_command max_attempts must be >= 1"
-        return 1
-    fi
-
-    local attempt=1
-    local rc=0
-    while (( attempt <= max_attempts )); do
-        rc=0
-        "${@}" && return 0 || rc="${?}"
-        if (( attempt < max_attempts )); then
-            log_warn "Command failed (attempt ${attempt}/${max_attempts}," \
-                "exit ${rc}); retrying in ${delay}s: ${1}"
-            if (( delay > 0 )); then
-                sleep "${delay}"
-            fi
-            delay=$(( delay * 2 ))
-        fi
-        attempt=$(( attempt + 1 ))
-    done
-
-    return "${rc}"
-}
+# === S3 Stage Archives ===
 
 s3_rclone() {
     local secret_key="${S3_SECRET_ACCESS_KEY:-${S3_RO_SECRET_ACCESS_KEY}}"

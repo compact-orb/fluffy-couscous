@@ -27,16 +27,6 @@ log_debug() {
 
 # === Command Requirements ===
 
-check_root() {
-    if (( EUID != 0 )); then
-        log_error "You must be root to run this script."
-        exit 1
-    fi
-    if [[ "$(</proc/mounts)" == *" ${WORK_DIR} "* ]]; then
-        mount --make-rprivate "${WORK_DIR}" 2> /dev/null || true
-    fi
-}
-
 check_required_commands() {
     local missing_commands=()
     local -A seen=()

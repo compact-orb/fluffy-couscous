@@ -58,17 +58,35 @@ _TAR_COMPRESS_RE = re.compile(
     r'^--use-compress-program="?([a-z][a-z0-9_.-]*)'
 )
 _FACADE_MODULES: dict[str, tuple[str, ...]] = {
-    "lib/build.sh": (
-        "logs.sh",
-        "keys.sh",
-        "stages.sh",
-        "binpkgs.sh",
-        "criu.sh",
-        "lifecycle.sh",
+    "lib/core.sh": (
+        "common/logging.sh",
+        "common/cli.sh",
+        "common/validate.sh",
+        "common/retry.sh",
     ),
-    "lib/storageto.sh": ("storageto.sh",),
-    "lib/image.sh": ("image.sh",),
-    "lib/cloud-image.sh": ("cloud-image.sh",),
+    "lib/common.sh": (
+        "common/fs.sh",
+        "common/archive.sh",
+        "common/resources.sh",
+        "common/repos.sh",
+        "common/gpg.sh",
+        "common/s3.sh",
+        "common/portage.sh",
+        "common/chroot.sh",
+        "common/ansible.sh",
+        "common/target.sh",
+    ),
+    "lib/build.sh": (
+        "build/logs.sh",
+        "build/keys.sh",
+        "build/stages.sh",
+        "build/binpkgs.sh",
+        "build/criu.sh",
+        "build/lifecycle.sh",
+    ),
+    "lib/storageto.sh": ("build/storageto.sh",),
+    "lib/image.sh": ("build/image.sh",),
+    "lib/cloud-image.sh": ("build/cloud-image.sh",),
 }
 
 
@@ -468,7 +486,9 @@ def _invoked_host_cmds(src: str, ignored: set[str]) -> set[str]:
 def _parse_declared_blocks(src: str) -> tuple[list[list[str]], set[str]]:
     blocks: list[list[str]] = []
     annotated: set[str] = set()
-    for match in re.finditer(r"required_commands\+?=\((.*?)\)", src, re.S):
+    for match in re.finditer(
+        r"^[ \t]*required_commands\+?=\((.*?)\)", src, re.M | re.S
+    ):
         block: list[str] = []
         for line in match.group(1).splitlines():
             cm = re.search(r'"([^"]+)"', line)
@@ -854,8 +874,6 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
 
     def _check_bin_command_ownership(self, ignored: set[str]) -> None:
         for script in sorted((REPO_ROOT / "bin").glob("*.sh")):
-            if script.name == "sync-overlay.sh":
-                continue
             with self.subTest(script=script.name):
                 src = script.read_text(encoding="utf-8")
                 blocks, annotated = _parse_declared_blocks(src)
@@ -889,10 +907,25 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
                     declared = set(blocks[0])
                 invoked = _invoked_host_cmds(src, ignored)
                 for mod in modules:
-                    mod_src = (REPO_ROOT / "lib" / "build" / mod).read_text(
+                    mod_src = (REPO_ROOT / "lib" / mod).read_text(
                         encoding="utf-8"
                     )
                     invoked |= _invoked_host_cmds(mod_src, ignored)
+                if rel == "lib/core.sh":
+                    for forbidden in (
+                        "btrfs",
+                        "cryptsetup",
+                        "losetup",
+                        "mount",
+                        "rclone",
+                        "unshare",
+                    ):
+                        self.assertNotIn(forbidden, declared, msg=rel)
+                if rel == "lib/common.sh":
+                    self.assertNotIn("getuto", declared)
+                    self.assertNotIn("setpriv", declared)
+                    invoked.discard("getuto")
+                    invoked.discard("setpriv")
                 if rel == "lib/build.sh":
                     self.assertNotIn("criu", declared)
                     self.assertNotIn("storageto", declared)

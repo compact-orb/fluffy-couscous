@@ -93,10 +93,11 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
     only after `PIPESTATUS` and `verify_file` pass; exports `BINPKGS_HOST_DIR`
     via `GITHUB_ENV`/`SUDO_PRESERVE_ENV`; tears down staging dirs and any
     pre-warmed mount on error via an `EXIT` trap.
-  - **Execution & outputs (`run-attempt.sh`)**: sources `lib/common.sh` and
-    normalizes/validates `packages`, `pre_packages`, and `usepkg_exclude` via
-    canonical `validate_package_atoms` (`lib/common/validate.sh`) before
-    `sudo`, maps positive `fix_binhost != 'true'` to `--skip-binhost-fix`, runs
+  - **Execution & outputs (`run-attempt.sh`)**: sources `lib/core.sh`, runs
+    `check_required_commands`, and normalizes/validates `packages`,
+    `pre_packages`, and `usepkg_exclude` via canonical
+    `validate_package_atoms` (`lib/common/validate.sh`) before `sudo`, maps
+    positive `fix_binhost != 'true'` to `--skip-binhost-fix`, runs
     `bin/{bootstrap,build,update}.sh` with `--start-time=${JOB_START_TIME}` and
     `--timeout=${BUILD_TIMEOUT}` (adding `--resume-id=${GITHUB_RUN_ID}` only
     when `github_hosted == 'true'`, plus `--no-resume-save` when

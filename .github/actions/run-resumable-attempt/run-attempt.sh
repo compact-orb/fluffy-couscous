@@ -24,7 +24,8 @@ required_commands=(
     "tr"
 )
 
-source lib/common.sh
+source lib/core.sh
+check_required_commands
 
 # Workaround for missing `/run/user/0`.
 sudo mkdir --mode="0700" --parents "/run/user/0"

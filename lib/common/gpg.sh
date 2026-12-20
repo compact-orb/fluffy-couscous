@@ -3,6 +3,14 @@
 _ephemeral_gnupghome=""
 _active_isolated_gnupghomes=()
 
+_gpg_remove_path() {
+    if declare -F force_remove > /dev/null 2>&1; then
+        force_remove "${1}"
+    else
+        rm --force --recursive -- "${1}"
+    fi
+}
+
 ensure_ephemeral_gnupghome() {
     if [[ -n "${_ephemeral_gnupghome}" && -d "${_ephemeral_gnupghome}" ]]; then
         export GNUPGHOME="${_ephemeral_gnupghome}"
@@ -68,7 +76,7 @@ cleanup_isolated_gnupghome() {
     fi
 
     gpgconf --homedir "${target_dir}" --kill all 2> /dev/null || true
-    force_remove "${target_dir}"
+    _gpg_remove_path "${target_dir}"
 
     local -a remaining=()
     local d
@@ -129,7 +137,7 @@ cleanup_ephemeral_gnupghome() {
     if [[ -n "${_ephemeral_gnupghome:-}" ]]; then
         gpgconf --homedir "${_ephemeral_gnupghome}" --kill all \
             2> /dev/null || true
-        if ! force_remove "${_ephemeral_gnupghome}"; then
+        if ! _gpg_remove_path "${_ephemeral_gnupghome}"; then
             log_warn "Failed to remove ephemeral GnuPG directory" \
                 "${_ephemeral_gnupghome}"
             rc=1
@@ -141,7 +149,7 @@ cleanup_ephemeral_gnupghome() {
     for d in "${_active_isolated_gnupghomes[@]}"; do
         if [[ -n "${d}" ]]; then
             gpgconf --homedir "${d}" --kill all 2> /dev/null || true
-            if ! force_remove "${d}"; then
+            if ! _gpg_remove_path "${d}"; then
                 log_warn "Failed to remove isolated GnuPG directory ${d}"
                 rc=1
             fi
@@ -238,7 +246,7 @@ verify_clearsigned_text() {
     if [[ -f "${status_file}" ]]; then
         status_output="$(<"${status_file}")"
     fi
-    force_remove "${status_file}"
+    _gpg_remove_path "${status_file}"
     cleanup_isolated_gnupghome "${tmp_gnupg}"
 
     if (( gpg_rc != 0 )); then
@@ -412,7 +420,7 @@ encrypt_resume_file() {
 
     if (( gpg_rc != 0 )); then
         if [[ "${output_file}" != "-" ]]; then
-            force_remove "${output_file}"
+            _gpg_remove_path "${output_file}"
         fi
         log_error "Failed to encrypt resume archive ${input_file}"
         return 1
@@ -454,7 +462,7 @@ decrypt_resume_file() {
 
     if (( gpg_rc != 0 )); then
         if [[ -n "${output_file}" && "${output_file}" != "-" ]]; then
-            force_remove "${output_file}"
+            _gpg_remove_path "${output_file}"
         fi
         log_error "Failed to decrypt resume archive ${input_file}"
         return 1
