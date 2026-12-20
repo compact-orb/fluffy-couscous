@@ -7,9 +7,9 @@
   `lib/common/`: `logging.sh`, `cli.sh`, `fs.sh`, `archive.sh`, `validate.sh`,
   `resources.sh`, `repos.sh`, `gpg.sh`, `s3.sh`, `portage.sh`, `chroot.sh`,
   `ansible.sh`, and `target.sh`.
-- [`build.sh`](./build.sh): thin core facade loader over 6 pure domain modules
-  in `lib/build/`: `logs.sh`, `keys.sh`, `stages.sh`, `binpkgs.sh`, `criu.sh`,
-  and `lifecycle.sh`.
+- [`build.sh`](./build.sh): thin core facade loader over 8 pure domain modules
+  in `lib/build/`: `logs.sh`, `keys.sh`, `stages.sh`, `binpkgs-mount.sh`,
+  `binpkgs-upload.sh`, `criu-timeout.sh`, `criu.sh`, and `lifecycle.sh`.
 - [`storageto.sh`](./storageto.sh): thin opt-in facade loader over
   `lib/build/storageto.sh` (`storage.to` uploads).
 - [`image.sh`](./image.sh): thin opt-in facade loader over `lib/build/image.sh`
@@ -142,7 +142,9 @@ sourced individually with no load-time traps or `readonly` mutations.
     `start_ebuild_repositories_download` /
     `finish_ebuild_repositories_download` /
     `cancel_ebuild_repositories_download` (background repo sync with isolated
-    `GNUPGHOME` cleanup trap and parent-shell guard update).
+    `GNUPGHOME` cleanup trap and parent-shell guard update), plus shared
+    `/proc` process helpers (`_collect_process_children`, `_is_process_alive`,
+    `_wait_for_pids_exit`, `_signal_pids`, `_terminate_background_worker`).
   - Repo mounts & config: `configure_ebuild_repositories` (writes
     `/etc/portage/repos.conf/<repo>.conf` without `clone-depth` or `sync-depth`
     because Portage's `git` sync module (`portage(5)` /
@@ -231,12 +233,13 @@ sourced individually with no load-time traps or `readonly` mutations.
 
 Thin core facade loader: auto-sources `lib/common.sh` if `_COMMON_SH_INCLUDED`
 is unset, sets `_BUILD_SH_INCLUDED=1`, appends 41 tools directly invoked by
-`lib/build.sh` and its 6 core modules to `required_commands` (omitting `criu`,
+`lib/build.sh` and its 8 core modules to `required_commands` (omitting `criu`,
 which is appended conditionally by `register_criu_required_command`, and
 omitting optional image/`storage.to` tools), sources `logs.sh`, `keys.sh`,
-`stages.sh`, `binpkgs.sh`, `criu.sh`, and `lifecycle.sh` under `lib/build/`,
-and registers `upload_portage_failure_logs` failure hook on load. Each module
-under `lib/build/` can also be sourced individually with no load-time traps,
+`stages.sh`, `binpkgs-mount.sh`, `binpkgs-upload.sh`, `criu-timeout.sh`,
+`criu.sh`, and `lifecycle.sh` under `lib/build/`, and registers
+`upload_portage_failure_logs` failure hook on load. Each module under
+`lib/build/` can also be sourced individually with no load-time traps,
 `readonly`, or `required_commands` mutations.
 
 - **Failure logs (`lib/build/logs.sh`)**:
@@ -319,15 +322,18 @@ under `lib/build/` can also be sourced individually with no load-time traps,
     non-zero return; `handle_build_failure` logs cleanup errors without
     blocking binary package or failure log uploads),
     `finalize_target_image(target_root, array_name, [loop_dev])`.
-- **OverlayFS binpkgs (`lib/build/binpkgs.sh`)**:
-  - `get_host_binpkgs_dir`, `_terminate_binpkg_mount_process`,
-    `cleanup_binary_packages_dir`, `_adopt_prewarmed_binpkg_mount`,
-    `_binpkg_rclone_mount_args`, `_binpkg_rclone_mount`,
+- **OverlayFS binpkgs mount (`lib/build/binpkgs-mount.sh`)**:
+  - `get_host_binpkgs_dir`, `_validate_binpkg_mount_pid`,
+    `_terminate_binpkg_mount_process` (reuses `_collect_process_children` and
+    `_wait_for_pids_exit`), `cleanup_binary_packages_dir`,
+    `_adopt_prewarmed_binpkg_mount`, `_binpkg_rclone_mount`,
     `_binpkg_start_vfs_refresh`, `prewarm_binary_packages_mount` (shared
     read-only `s3_rclone mount` flag list and `vfs/refresh` helpers reused by
     both `start_binary_packages_mount` and
     `.github/actions/run-resumable-attempt/restore-resume.sh`).
-  - `start_binary_packages_mount(profile)`: idempotent for the active
+  - `start_binary_packages_mount(profile)` (delegates directory setup and FUSE
+    readiness polling to `_ensure_host_binpkgs_dir` and
+    `_wait_for_binpkg_fuse_mount`): idempotent for the active
     `_binpkg_mount_profile` and fails on mismatched profiles while mounted;
     creates `lower`, `upper` `+C`, `work` `+C`, `merged`, `rc.sock`, and
     `rclone-mount.log` under `BINPKGS_HOST_DIR` or
@@ -345,24 +351,29 @@ under `lib/build/` can also be sourced individually with no load-time traps,
     `register_mount_array`, records `_binpkg_mount_profile` and
     `_binpkg_mount_pid`, and launches background `vfs/refresh`.
   - `finish_binary_packages_mount(target_root)`: waits up to
-    `BINPKG_REFRESH_TIMEOUT_SECONDS` default `300`s on `_binpkg_refresh_pid` or
-    polls `rclone rc job/status` via `_wait_for_binpkg_refresh_job` for an
-    adopted async job ID, terminating the refresh worker or sending
+    `BINPKG_REFRESH_TIMEOUT_SECONDS` default `300`s on `_binpkg_refresh_pid`
+    via `_wait_for_binpkg_refresh_pid` (using `_is_process_alive`) or polls
+    `rclone rc job/status` via `_wait_for_binpkg_refresh_job` for an adopted
+    async job ID, terminating the refresh worker or sending
     `rclone rc job/stop` on timeout; validates/creates
     `${target_root}/var/cache/binpkgs`, mounts writable `overlay` onto host
     `merged` in `_active_binpkg_mounts`, and bind-mounts `merged` onto
     `${target_root}/var/cache/binpkgs` in `_active_binpkg_chroot_mounts`.
   - `cancel_binary_packages_mount` (terminates background refresh worker or
     sends `rclone rc job/stop` for an adopted async job ID),
-    `cancel_binary_packages_upload`, `unmount_binary_packages_chroot` (detaches
-    only `_active_binpkg_chroot_mounts`), `unmount_binary_packages` (clears
+    `unmount_binary_packages_chroot` (detaches only
+    `_active_binpkg_chroot_mounts`), `unmount_binary_packages` (clears
     `_binpkg_mount_profile` and `_binpkg_mount_pid` on clean unmount;
     terminates a wedged `_binpkg_mount_pid` via
     `_terminate_binpkg_mount_process` and retries unmount if FUSE unmount
-    fails), `_inspect_binpkg_upperdir` (delegates to `lib/binpkg_upperdir.py`,
-    returning `empty`, `sync`, `delta_delete`, `copy_both`, `copy_files_only`,
-    or `copy_packages_only`), `upload_mounted_binary_packages`.
-- **Timeout & CRIU (`lib/build/criu.sh`)**:
+    fails).
+- **OverlayFS binpkgs S3 upload (`lib/build/binpkgs-upload.sh`)**:
+  - `cancel_binary_packages_upload`, `_inspect_binpkg_upperdir` (delegates to
+    `lib/binpkg_upperdir.py`, returning `empty`, `sync`, `delta_delete`,
+    `copy_both`, `copy_files_only`, or `copy_packages_only`),
+    `_upload_binpkg_sync`, `_upload_binpkg_delta_delete`,
+    `_upload_binpkg_copy_both`, `upload_mounted_binary_packages`.
+- **Timeout & CRIU helpers (`lib/build/criu-timeout.sh`)**:
   - `register_criu_required_command(timeout="", resume=0)` (shared conditional
     helper called by `bin/bootstrap.sh` and `init_stage_build` before
     `check_required_commands` to append `criu` when `timeout`, `resume=1`,
@@ -370,14 +381,19 @@ under `lib/build/` can also be sourced individually with no load-time traps,
   - `parse_duration_seconds`, `init_timeout_deadline`, `get_remaining_timeout`
     (clamped `>= 1s`), `has_enough_timeout` (default `600s`),
     `prepare_criu_chroot_filesystem`, `collect_criu_ext_mount_maps`,
-    `wait_for_criu_safe_point`, `get_criu_glibc_tunables`
-    (`CRIU_CPU_CLAMP=auto` on `x86_64` masks AVX-512/RTM/HLE for portable
-    checkpoints across GitHub runners), `get_criu_dir` (resolves host-only
-    `0700` sibling `.<basename>.criu` outside `target_root`, or explicit
-    `CRIU_DIR`).
-  - `chroot_run_criu`: parses options via `_parse_chroot_run_options` and
-    delegates to `_tail_safe_chroot_file`, `_stop_chroot_log_tail`,
-    `_criu_restore_chroot`, `_criu_stage_start_files`, `_criu_launch_chroot`,
+    `_cleanup_criu_gpg_sockets` (shared helper removing `S.*` sockets under
+    `/root/.gnupg` and `PORTAGE_GPG_DIR`), `wait_for_criu_safe_point`,
+    `get_criu_glibc_tunables` (`CRIU_CPU_CLAMP=auto` on `x86_64` masks
+    AVX-512/RTM/HLE for portable checkpoints across GitHub runners),
+    `get_criu_dir` (resolves host-only `0700` sibling `.<basename>.criu`
+    outside `target_root`, or explicit `CRIU_DIR`).
+- **CRIU execution (`lib/build/criu.sh`)**:
+  - `chroot_run_criu`: parses options via `_parse_chroot_run_options`,
+    validates paths via `_criu_validate_paths`, resolves verbosity via
+    `_criu_resolve_verbosity`, and delegates to `_tail_safe_chroot_file`,
+    `_stop_chroot_log_tail`, `_criu_restore_chroot` (reusing
+    `_cleanup_criu_gpg_sockets`), `_criu_stage_start_files`,
+    `_criu_wait_for_ns_init_pid`, `_criu_launch_chroot`, `_criu_dump_chroot`,
     `_criu_wait_or_dump`, and `_criu_finalize_exit`. Restores host-side CRIU
     state only when `CHROOT_CRIU_RESUME=1`, or starts `setsid unshare` +
     `pivot_root` with `.oldroot` detached, mounting `/proc`, read-only `/sys`
@@ -395,7 +411,26 @@ under `lib/build/` can also be sourced individually with no load-time traps,
     `_fetch_chroot_stage_with_prefetch` and `_setup_chroot_target_config` to
     overlap stage/seed fetch, background repo cloning, and S3 binpkg
     `vfs/refresh` warmup before target-side Portage/key/OverlayFS setup),
-    `prepare_stage_environment`.
+    `prepare_stage3_mounts_and_keys` (overlaps `start_binary_packages_mount`
+    with optional `stage3` `create_directory` + `configure_portage`,
+    `mount_repos`, `install_portage_gpg_key`, and `install_secureboot_keys`,
+    cancelling the background binpkg mount on any error before
+    `finish_binary_packages_mount`), `prepare_stage_environment` (delegates its
+    resume branch to `prepare_stage3_mounts_and_keys`).
+  - `handle_bootstrap_timeout`: accepts `target_dir`, `profile`, `timeout`,
+    `resume_id`, `no_resume_save` (default `0`), `phase_label`, `resume_stage`,
+    and optional `prior_stages...`; when `resume_id` is set and
+    `no_resume_save=0`, fails closed on `unmount_repos` before
+    `publish_resume_stage`, clears any `prior_stages` with a warning guard, and
+    exits `0`; on non-publish timeout exits (`no_resume_save=1` or empty
+    `resume_id`), guards `unmount_repos` with a warning, clears `resume_stage`
+    and `prior_stages` when `no_resume_save=1` and `resume_id` is set, and
+    exits `124`.
+  - `handle_bootstrap_failure`: accepts `target_dir`, `profile`, `resume_id`,
+    `exit_code`, and optional `resume_stages...`; wraps `clear_resume_stage`,
+    `unmount_repos`, `unmount_signing_keys`, `upload_portage_failure_logs`, and
+    `force_remove` on `target_dir` and its CRIU directory in warning guards,
+    then exits with the original `exit_code`.
   - `handle_build_timeout`: accepts `stage_dir`, `profile`, `timeout`,
     `resume_id`, and optional `no_resume_save` defaulting to `0`; detaches
     chroot binpkg bind mount and repos first, overlaps background
@@ -543,7 +578,8 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
   `s3_rclone sync --fast-list` (with destination checks enabled) from the host
   `merged` directory (independent of `/mnt/btrfs` or
   `${target_root}/var/cache/binpkgs`).
-- **CRIU safe-point handoff (`lib/build/criu.sh`, `lib/build/lifecycle.sh`)**:
+- **CRIU safe-point handoff (`lib/build/criu-timeout.sh`, `lib/build/criu.sh`,
+  `lib/build/lifecycle.sh`)**:
   On timeout, `wait_for_criu_safe_point` waits until unsafe binaries, critical
   `ebuild.sh` phases, or open file descriptors (`FDs`) to binpkgs, distfiles,
   or keys clear, kills GnuPG daemons, removes `S.*` Unix sockets, and runs

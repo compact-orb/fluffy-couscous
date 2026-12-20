@@ -21,7 +21,7 @@ required_commands=(
 )
 
 source lib/common.sh
-source lib/build/binpkgs.sh
+source lib/build/binpkgs-mount.sh
 
 check_required_commands
 strip_env_carriage_returns "${SUDO_PRESERVE_ENV:-}"

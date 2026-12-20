@@ -137,54 +137,24 @@ prepare_chroot_environment() {
                 mount_binpkgs=0
                 shift
                 ;;
-            --portage-conf)
+            --portage-conf|--seed-arch|--seed-name|--stage-profile|\
+            --stage-type)
                 if (( $# < 2 )); then
-                    log_error \
-                        "prepare_chroot_environment: --portage-conf needs arg"
+                    log_error "prepare_chroot_environment: ${1} needs arg"
                     return 1
                 fi
-                portage_conf="${2}"
+                case "${1}" in
+                    --portage-conf) portage_conf="${2}" ;;
+                    --seed-arch) seed_arch="${2}" ;;
+                    --seed-name) seed_name="${2}" ;;
+                    --stage-profile) stage_profile="${2}" ;;
+                    --stage-type) stage_type="${2}" ;;
+                esac
                 shift 2
                 ;;
             --secureboot-keys)
                 install_secureboot=1
                 shift
-                ;;
-            --seed-arch)
-                if (( $# < 2 )); then
-                    log_error \
-                        "prepare_chroot_environment: --seed-arch needs arg"
-                    return 1
-                fi
-                seed_arch="${2}"
-                shift 2
-                ;;
-            --seed-name)
-                if (( $# < 2 )); then
-                    log_error \
-                        "prepare_chroot_environment: --seed-name needs arg"
-                    return 1
-                fi
-                seed_name="${2}"
-                shift 2
-                ;;
-            --stage-profile)
-                if (( $# < 2 )); then
-                    log_error \
-                        "prepare_chroot_environment: --stage-profile needs arg"
-                    return 1
-                fi
-                stage_profile="${2}"
-                shift 2
-                ;;
-            --stage-type)
-                if (( $# < 2 )); then
-                    log_error \
-                        "prepare_chroot_environment: --stage-type needs arg"
-                    return 1
-                fi
-                stage_type="${2}"
-                shift 2
                 ;;
             --)
                 shift
@@ -226,6 +196,31 @@ prepare_chroot_environment() {
         "${mount_binpkgs}"
 }
 
+prepare_stage3_mounts_and_keys() {
+    local stage_dir="${1}"
+    local profile="${2}"
+    local configure_stage3_portage="${3:-0}"
+
+    start_binary_packages_mount "${profile}" || return 1
+
+    if (( configure_stage3_portage == 1 )); then
+        if ! create_directory "${stage_dir}/etc/portage" \
+            || ! configure_portage "${stage_dir}" "${profile}" "stage3"; then
+            cancel_binary_packages_mount
+            return 1
+        fi
+    fi
+
+    if ! mount_repos "${stage_dir}" \
+        || ! install_portage_gpg_key "${stage_dir}" \
+        || ! install_secureboot_keys "${stage_dir}"; then
+        cancel_binary_packages_mount
+        return 1
+    fi
+
+    finish_binary_packages_mount "${stage_dir}"
+}
+
 prepare_stage_environment() {
     local stage_dir="${1}"
     local profile="${2}"
@@ -247,21 +242,7 @@ prepare_stage_environment() {
         fi
         log_info "Resuming on mounted filesystem for ${profile}"
 
-        start_binary_packages_mount "${profile}" || return 1
-
-        if ! mount_repos "${stage_dir}"; then
-            cancel_binary_packages_mount
-            return 1
-        fi
-        if ! install_portage_gpg_key "${stage_dir}"; then
-            cancel_binary_packages_mount
-            return 1
-        fi
-        if ! install_secureboot_keys "${stage_dir}"; then
-            cancel_binary_packages_mount
-            return 1
-        fi
-        finish_binary_packages_mount "${stage_dir}"
+        prepare_stage3_mounts_and_keys "${stage_dir}" "${profile}"
     else
         force_remove "${criu_dir}"
         prepare_chroot_environment \
@@ -312,6 +293,89 @@ _upload_binpkgs_with_publish() {
     fi
 
     unmount_binary_packages
+}
+
+handle_bootstrap_timeout() {
+    local target_dir="${1}"
+    local profile="${2}"
+    local timeout="${3}"
+    local resume_id="${4}"
+    local no_resume_save="${5:-0}"
+    local phase_label="${6}"
+    local resume_stage="${7}"
+    shift 7
+    local -a prior_stages=("${@}")
+
+    log_warn "${phase_label} timed out (${timeout} budget)"
+    if [[ -n "${resume_id}" ]] && (( no_resume_save == 0 )); then
+        unmount_repos || exit 1
+        publish_resume_stage "${target_dir}" "${profile}" \
+            "${resume_id}" "${resume_stage}" || exit 1
+        if (( ${#prior_stages[@]} > 0 )); then
+            if ! clear_resume_stage "${profile}" "${resume_id}" \
+                "${prior_stages[@]}"; then
+                log_warn "Failed to clear prior ${resume_stage} resume" \
+                    "snapshots; continuing ${resume_stage} handoff"
+            fi
+        fi
+        exit 0
+    fi
+
+    if ! unmount_repos; then
+        log_warn "Failed to unmount ebuild repositories after" \
+            "${phase_label} timeout"
+    fi
+    if (( no_resume_save == 1 )); then
+        log_error "Final attempt timed out during ${phase_label};" \
+            "skipping resume snapshot upload"
+        if [[ -n "${resume_id}" ]]; then
+            if ! clear_resume_stage "${profile}" "${resume_id}" \
+                "${resume_stage}" "${prior_stages[@]}"; then
+                log_warn "Failed to clear ${resume_stage} resume" \
+                    "snapshots; continuing timeout cleanup"
+            fi
+        fi
+    fi
+    exit 124
+}
+
+handle_bootstrap_failure() {
+    local target_dir="${1}"
+    local profile="${2}"
+    local resume_id="${3}"
+    local exit_code="${4}"
+    shift 4
+    local -a resume_stages=("${@}")
+
+    if [[ -n "${resume_id}" ]] && (( ${#resume_stages[@]} > 0 )); then
+        if ! clear_resume_stage "${profile}" "${resume_id}" \
+            "${resume_stages[@]}"; then
+            log_warn "Failed to clear resume snapshots for" \
+                "${profile} (${resume_id}); continuing failure cleanup"
+        fi
+    fi
+    if ! unmount_repos; then
+        log_warn "Failed to unmount ebuild repositories after" \
+            "bootstrap failure"
+    fi
+    if ! unmount_signing_keys; then
+        log_warn "Failed to unmount signing keys after bootstrap failure"
+    fi
+    if ! upload_portage_failure_logs "${exit_code}"; then
+        log_warn "Failed to upload Portage failure logs"
+    fi
+    if ! force_remove "${target_dir}"; then
+        log_warn "Failed to remove bootstrap directory ${target_dir}"
+    fi
+    local criu_dir=""
+    if criu_dir="$(get_criu_dir "${target_dir}")"; then
+        if ! force_remove "${criu_dir}"; then
+            log_warn "Failed to remove CRIU directory ${criu_dir}"
+        fi
+    else
+        log_warn "Failed to resolve CRIU directory for ${target_dir}"
+    fi
+    exit "${exit_code}"
 }
 
 handle_build_timeout() {

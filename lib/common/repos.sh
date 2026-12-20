@@ -269,6 +269,69 @@ download_ebuild_repositories() {
     readonly _ebuild_repositories_downloaded=1
 }
 
+_collect_process_children() {
+    local _cpc_pid="${1}"
+    # shellcheck disable=SC2178 # Nameref targets caller array variable.
+    local -n _cpc_out="${2}"
+    local _cpc_raw=""
+    if { IFS= read -r _cpc_raw \
+        < "/proc/${_cpc_pid}/task/${_cpc_pid}/children" \
+        || [[ -n "${_cpc_raw}" ]]; } 2> /dev/null \
+        && [[ -n "${_cpc_raw}" ]]; then
+        local -a _cpc_pids=()
+        IFS=" " read -r -a _cpc_pids <<< "${_cpc_raw}"
+        _cpc_out+=("${_cpc_pids[@]}")
+    fi
+}
+
+_is_process_alive() {
+    local pid="${1:-}"
+    if [[ -z "${pid}" ]] || ! kill -0 "${pid}" 2> /dev/null; then
+        return 1
+    fi
+    local stat_line=""
+    if { IFS= read -r stat_line < "/proc/${pid}/stat" \
+        || [[ -n "${stat_line}" ]]; } 2> /dev/null; then
+        local stat_after="${stat_line##*) }"
+        [[ "${stat_after:0:1}" != "Z" ]]
+    else
+        return 1
+    fi
+}
+
+_wait_for_pids_exit() {
+    local attempts="${1}"
+    local delay="${2}"
+    shift 2
+    local pid alive
+    while (( attempts > 0 )); do
+        alive=0
+        for pid in "${@}"; do
+            if _is_process_alive "${pid}"; then
+                alive=1
+                break
+            fi
+        done
+        if (( alive == 0 )); then
+            return 0
+        fi
+        sleep "${delay}"
+        ((attempts--))
+    done
+    return 1
+}
+
+_signal_pids() {
+    local sig="${1}"
+    shift
+    local pid
+    for pid in "${@}"; do
+        if [[ -n "${pid}" ]]; then
+            kill "-${sig}" "${pid}" 2> /dev/null || true
+        fi
+    done
+}
+
 _terminate_background_worker() {
     local pid="${1:-}"
     if [[ -z "${pid}" ]]; then
@@ -276,20 +339,8 @@ _terminate_background_worker() {
     fi
     if kill -0 "${pid}" 2> /dev/null; then
         local -a child_pids=()
-        if [[ -r "/proc/${pid}/task/${pid}/children" ]]; then
-            local children=""
-            children="$(<"/proc/${pid}/task/${pid}/children")" || true
-            if [[ -n "${children}" ]]; then
-                IFS=" " read -r -a child_pids <<< "${children}"
-            fi
-        fi
-        kill "${pid}" 2> /dev/null || true
-        local child_pid
-        for child_pid in "${child_pids[@]}"; do
-            if [[ -n "${child_pid}" ]]; then
-                kill "${child_pid}" 2> /dev/null || true
-            fi
-        done
+        _collect_process_children "${pid}" child_pids
+        _signal_pids TERM "${pid}" "${child_pids[@]}"
     fi
     wait "${pid}" 2> /dev/null || true
 }

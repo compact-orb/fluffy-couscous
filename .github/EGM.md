@@ -77,8 +77,9 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
     `build/.<stage>.criu` state persist across runner attempts without
     shadowing `/usr/local/bin`.
   - **Resume restore (`attempt > 1`, `restore-resume.sh`)**: sources
-    `lib/common.sh` and `lib/build/binpkgs.sh`, runs `check_required_commands`
-    and `strip_env_carriage_returns "${SUDO_PRESERVE_ENV:-}"`, and registers
+    `lib/common.sh` and `lib/build/binpkgs-mount.sh`, runs
+    `check_required_commands` and
+    `strip_env_carriage_returns "${SUDO_PRESERVE_ENV:-}"`, and registers
     `cleanup_resume_restore` via `register_exit_hook` (preserving
     `managed_cleanup_all` for ephemeral GnuPG and secret temp paths);
     pre-warms root-owned `rclone mount --daemon` + async `rclone rc
