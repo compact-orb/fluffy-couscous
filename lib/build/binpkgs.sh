@@ -491,7 +491,7 @@ upload_mounted_binary_packages() {
                     "Host merged binpkg directory missing: ${mergeddir}"
                 exit_code=1
             else
-                log_info "Opaque directories or unsafe paths detected in" \
+                log_info "Delta inspection fell back to full sync for" \
                     "${upperdir}; syncing ${mergeddir}"
                 # Sync the host merged OverlayFS mount so newly built packages
                 # are uploaded and any packages removed or replaced in the

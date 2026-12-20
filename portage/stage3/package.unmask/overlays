@@ -1,6 +1,8 @@
 # Explicit allowlist of community overlay packages and transitive
 # dependencies required by config/packages/* and automatic-journey profiles.
-# Any change here also controls PR-gating in .github/workflows/sync.yml.
+# Shared with portage/install/package.unmask/overlays via symlink; any change
+# here also controls PR-gating in .github/workflows/sync.yml via
+# bin/sync-overlay.sh.
 
 # ::guru
 dev-python/icoextract::guru
