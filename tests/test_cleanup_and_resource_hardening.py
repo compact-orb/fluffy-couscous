@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import signal
 import stat
+import subprocess
 import tempfile
 import unittest
 
@@ -288,6 +289,252 @@ printf "unmount_rc=%s\\n" "${{rc}}"
             else:
                 os.kill(mount_pid, signal.SIGKILL)
                 self.fail(f"rclone mount PID {mount_pid} was not terminated")
+
+    def test_unmount_binary_packages_returns_zero_after_wedged_recovery(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
+            host_binpkgs = root / "host-binpkgs"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            pid_file = root / "mount.pid"
+            mock_bin = root / "mock_bin"
+            mock_bin.mkdir()
+            rclone_mock = mock_bin / "rclone"
+            rclone_mock.write_text(
+                f"""#!/usr/bin/env bash
+if [[ " $* " == *" mount "* ]]; then
+    target="${{*: -1}}"
+    printf "%s\\n" "$$" > "{pid_file}"
+    printf "rclone %s fuse.rclone ro 0 0\\n" "${{target}}" >> "{proc_mounts}"
+    exec sleep 30
+fi
+exit 0
+""",
+                encoding="utf-8",
+            )
+            rclone_mock.chmod(0o755)
+
+            script = f"""
+export PATH="{mock_bin}:${{PATH}}"
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+BINPKGS_HOST_DIR="{host_binpkgs}"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+_BINPKG_MOUNT_TIMEOUT_TICKS=50
+umount_attempts=0
+
+umount() {{
+    local target="${{*: -1}}"
+    umount_attempts=$(( umount_attempts + 1 ))
+    if (( umount_attempts == 1 )); then
+        return 1
+    fi
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \\
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+    return 0
+}}
+
+start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+unmount_binary_packages
+printf "umount_attempts=%s\\n" "${{umount_attempts}}"
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("umount_attempts=2", res.stdout)
+            self.assertIn("Terminating wedged rclone mount process", res.stderr)
+            self.assertFalse(host_binpkgs.exists())
+            mount_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            try:
+                os.kill(mount_pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                os.kill(mount_pid, signal.SIGKILL)
+                self.fail(f"rclone mount PID {mount_pid} was not terminated")
+
+    def test_unmount_binary_packages_preserves_chroot_unmount_failure(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
+            host_binpkgs = root / "host-binpkgs"
+            chroot_binpkgs = root / "stage" / "var" / "cache" / "binpkgs"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text("", encoding="utf-8")
+            pid_file = root / "mount.pid"
+            mock_bin = root / "mock_bin"
+            mock_bin.mkdir()
+            rclone_mock = mock_bin / "rclone"
+            rclone_mock.write_text(
+                f"""#!/usr/bin/env bash
+if [[ " $* " == *" mount "* ]]; then
+    target="${{*: -1}}"
+    printf "%s\\n" "$$" > "{pid_file}"
+    printf "rclone %s fuse.rclone ro 0 0\\n" "${{target}}" >> "{proc_mounts}"
+    exec sleep 30
+fi
+exit 0
+""",
+                encoding="utf-8",
+            )
+            rclone_mock.chmod(0o755)
+
+            script = f"""
+export PATH="{mock_bin}:${{PATH}}"
+required_commands=()
+S3_ACCESS_KEY_ID="test-key"
+S3_BUCKET_NAME="test-bucket"
+S3_ENDPOINT="https://s3.example.invalid"
+S3_REGION="us-east-1"
+S3_RO_SECRET_ACCESS_KEY="test-secret"
+BINPKGS_HOST_DIR="{host_binpkgs}"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+_BINPKG_MOUNT_TIMEOUT_TICKS=50
+lower_attempts=0
+
+umount() {{
+    local target="${{*: -1}}"
+    if [[ "${{target}}" == "{chroot_binpkgs}" ]]; then
+        return 1
+    fi
+    lower_attempts=$(( lower_attempts + 1 ))
+    if (( lower_attempts == 1 )); then
+        return 1
+    fi
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \\
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+    return 0
+}}
+
+start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+printf "overlay %s overlay rw 0 0\\n" "{chroot_binpkgs}" >> "{proc_mounts}"
+_active_binpkg_chroot_mounts+=("{chroot_binpkgs}")
+rc=0
+unmount_binary_packages || rc="${{?}}"
+printf "unmount_rc=%s\\n" "${{rc}}"
+printf "lower_attempts=%s\\n" "${{lower_attempts}}"
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("unmount_rc=1", res.stdout)
+            self.assertIn("lower_attempts=2", res.stdout)
+            self.assertIn("Terminating wedged rclone mount process", res.stderr)
+            mount_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            try:
+                os.kill(mount_pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                os.kill(mount_pid, signal.SIGKILL)
+                self.fail(f"rclone mount PID {mount_pid} was not terminated")
+
+    def test_adopted_prewarmed_mount_terminates_wedged_daemon_and_recovers(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
+            host_binpkgs = root / "host-binpkgs"
+            lowerdir = host_binpkgs / "lower"
+            lowerdir.mkdir(parents=True)
+            pid_file = host_binpkgs / "rclone-mount.pid"
+            proc_mounts = root / "proc_mounts"
+            proc_mounts.write_text(
+                f"rclone {lowerdir} fuse.rclone ro 0 0\n",
+                encoding="utf-8",
+            )
+
+            daemon = subprocess.Popen(
+                ["sleep", "30"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                pid_file.write_text(f"{daemon.pid}\n", encoding="utf-8")
+                script = f"""
+required_commands=()
+BINPKGS_HOST_DIR="{host_binpkgs}"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+umount_attempts=0
+
+umount() {{
+    local target="${{*: -1}}"
+    umount_attempts=$(( umount_attempts + 1 ))
+    if (( umount_attempts == 1 )); then
+        return 1
+    fi
+    grep --fixed-strings --invert-match " ${{target}} " "{proc_mounts}" \\
+        > "{proc_mounts}.tmp" || true
+    mv "{proc_mounts}.tmp" "{proc_mounts}"
+    return 0
+}}
+
+start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+printf "adopted_pid=%s\\n" "${{_binpkg_mount_pid}}"
+unmount_binary_packages
+printf "umount_attempts=%s\\n" "${{umount_attempts}}"
+"""
+                res = run_bash(script, timeout=15.0)
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                self.assertIn(f"adopted_pid={daemon.pid}", res.stdout)
+                self.assertIn("umount_attempts=2", res.stdout)
+                self.assertIn(
+                    "Terminating wedged rclone mount process", res.stderr
+                )
+                self.assertFalse(pid_file.exists())
+                self.assertFalse(host_binpkgs.exists())
+                daemon.wait(timeout=5.0)
+            finally:
+                if daemon.poll() is None:
+                    daemon.kill()
+                    daemon.wait(timeout=5.0)
+
+    def test_adopt_prewarmed_mount_rejects_invalid_pid_file(self) -> None:
+        for bad_pid in ("0", "00", "not-a-pid", "-5"):
+            with self.subTest(bad_pid=bad_pid):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _, common_sh, build_sh = prepare_isolated_workdir(root)
+                    host_binpkgs = root / "host-binpkgs"
+                    lowerdir = host_binpkgs / "lower"
+                    lowerdir.mkdir(parents=True)
+                    pid_file = host_binpkgs / "rclone-mount.pid"
+                    pid_file.write_text(f"{bad_pid}\n", encoding="utf-8")
+                    proc_mounts = root / "proc_mounts"
+                    proc_mounts.write_text(
+                        f"rclone {lowerdir} fuse.rclone ro 0 0\n",
+                        encoding="utf-8",
+                    )
+
+                    script = f"""
+required_commands=()
+BINPKGS_HOST_DIR="{host_binpkgs}"
+source "{common_sh}"
+source "{build_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
+"""
+                    res = run_bash(script, timeout=15.0)
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("Invalid rclone mount PID", res.stderr)
+                    self.assertFalse(pid_file.exists())
 
     def test_prepare_target_subvolumes_unmounts_on_btrfs_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

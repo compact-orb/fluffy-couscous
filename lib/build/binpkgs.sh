@@ -104,6 +104,7 @@ _adopt_prewarmed_binpkg_mount() {
     local profile="${1}"
     local lowerdir="${2}"
     local job_id_file="${3}"
+    local pid_file="${4:-}"
 
     log_info "Adopting pre-warmed binary packages mount at ${lowerdir}"
     local already_tracked=0 existing_mount
@@ -121,6 +122,18 @@ _adopt_prewarmed_binpkg_mount() {
     _binpkg_mount_pid=""
     _binpkg_refresh_pid=""
     _binpkg_refresh_job_id=""
+    if [[ -n "${pid_file}" && -s "${pid_file}" ]]; then
+        local mount_pid
+        mount_pid="$(tr --delete '[:space:]' < "${pid_file}")"
+        force_remove "${pid_file}"
+        validate_non_negative_integer "${mount_pid}" \
+            "rclone mount PID" || return 1
+        if (( 10#${mount_pid} <= 0 )); then
+            log_error "Invalid rclone mount PID: ${mount_pid}"
+            return 1
+        fi
+        _binpkg_mount_pid="$(( 10#${mount_pid} ))"
+    fi
     if [[ -s "${job_id_file}" ]]; then
         local job_id
         job_id="$(tr --delete '[:space:]' < "${job_id_file}")"
@@ -180,17 +193,19 @@ start_binary_packages_mount() {
 
     local rc_sock="${host_binpkgs_base}/rc.sock"
     local mount_log="${host_binpkgs_base}/rclone-mount.log"
+    local pid_file="${host_binpkgs_base}/rclone-mount.pid"
     local job_id_file="${host_binpkgs_base}/vfs-refresh.jobid"
     local proc_mounts="${_PROC_MOUNTS_FILE:-/proc/mounts}"
 
     if [[ "$(<"${proc_mounts}")" == *" ${lowerdir} "* ]]; then
         _adopt_prewarmed_binpkg_mount \
-            "${profile}" "${lowerdir}" "${job_id_file}"
+            "${profile}" "${lowerdir}" "${job_id_file}" "${pid_file}"
         return "${?}"
     fi
 
     force_remove "${rc_sock}"
     force_remove "${mount_log}"
+    force_remove "${pid_file}"
     log_info "Mounting ${lowerdir}"
     s3_rclone mount --attr-timeout "24h" --buffer-size "64M" \
         --dir-cache-time "24h" --poll-interval "0" --rc \
@@ -418,17 +433,27 @@ unmount_binary_packages() {
     cancel_binary_packages_mount
     cancel_binary_packages_upload
     log_info "Unmounting binary packages"
-    local rc=0
-    managed_unmount_all "_active_binpkg_chroot_mounts" || rc="${?}"
-    managed_unmount_all "_active_binpkg_mounts" || rc="${?}"
+    local chroot_rc=0
+    local mounts_rc=0
+    managed_unmount_all "_active_binpkg_chroot_mounts" || chroot_rc="${?}"
+    managed_unmount_all "_active_binpkg_mounts" || mounts_rc="${?}"
     if (( ${#_active_binpkg_mounts[@]} == 0 )); then
         _binpkg_mount_profile=""
         _binpkg_mount_pid=""
     elif [[ -n "${_binpkg_mount_pid}" ]]; then
         _terminate_binpkg_mount_process
+        mounts_rc=0
         if managed_unmount_all "_active_binpkg_mounts"; then
             _binpkg_mount_profile=""
+        else
+            mounts_rc="${?}"
         fi
+    fi
+    local rc=0
+    if (( chroot_rc != 0 )); then
+        rc="${chroot_rc}"
+    elif (( mounts_rc != 0 )); then
+        rc="${mounts_rc}"
     fi
     cleanup_binary_packages_dir || rc="${?}"
     return "${rc}"
