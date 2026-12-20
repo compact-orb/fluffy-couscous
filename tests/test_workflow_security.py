@@ -93,6 +93,63 @@ def _extract_concurrency(text: str) -> dict[str, str] | None:
     return None
 
 
+def _apply_step_field(step: dict[str, object], text: str) -> None:
+    if text.startswith("name:"):
+        step["name"] = text
+    elif text.startswith("uses:"):
+        step["uses"] = text
+
+
+def _collect_steps_block(
+    lines: list[str], start: int, steps_indent: int
+) -> list[tuple[int, str]]:
+    block: list[tuple[int, str]] = []
+    for idx in range(start, len(lines)):
+        line = lines[idx]
+        stripped = line.lstrip(" ")
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(stripped)
+        if indent <= steps_indent and not stripped.startswith("- "):
+            break
+        block.append((idx + 1, line))
+    return block
+
+
+def _parse_step_entries(
+    block: list[tuple[int, str]],
+) -> list[dict[str, object]]:
+    steps: list[dict[str, object]] = []
+    step_indent: int | None = None
+    for lineno, line in block:
+        stripped = line.lstrip(" ")
+        indent = len(line) - len(stripped)
+        if stripped.startswith("- ") and step_indent in (None, indent):
+            step_indent = indent
+            cur_step: dict[str, object] = {
+                "line": lineno,
+                "name": None,
+                "uses": None,
+            }
+            _apply_step_field(cur_step, stripped[2:].strip())
+            steps.append(cur_step)
+        elif step_indent is not None and indent == step_indent + 2:
+            _apply_step_field(steps[-1], stripped)
+    return steps
+
+
+def _iter_file_steps(path: Path) -> list[dict[str, object]]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    steps: list[dict[str, object]] = []
+    for idx, line in enumerate(lines):
+        stripped = line.lstrip(" ")
+        if re.match(r"^steps:\s*$", stripped):
+            steps_indent = len(line) - len(stripped)
+            block = _collect_steps_block(lines, idx + 1, steps_indent)
+            steps.extend(_parse_step_entries(block))
+    return steps
+
+
 class TestWorkflowSecurity(unittest.TestCase):
     def test_all_workflows_declare_least_privilege_permissions(
         self,
@@ -262,55 +319,12 @@ class TestWorkflowSecurity(unittest.TestCase):
 
     def test_all_uses_steps_have_explicit_names(self) -> None:
         for path in _all_yaml_files():
-            lines = path.read_text(encoding="utf-8").splitlines()
-            in_steps = False
-            steps_indent = -1
-            cur_step: dict[str, object] | None = None
-
-            def check_step(step: dict[str, object] | None) -> None:
-                if step and step["uses"] and not step["name"]:
+            for step in _iter_file_steps(path):
+                if step["uses"] and not step["name"]:
                     self.fail(
                         f"{path.name}:{step['line']} omits name: "
                         f"on {step['uses']}"
                     )
-
-            for idx, line in enumerate(lines, start=1):
-                stripped = line.lstrip(" ")
-                if not stripped or stripped.startswith("#"):
-                    continue
-                indent = len(line) - len(stripped)
-                if re.match(r"^steps:\s*$", stripped):
-                    check_step(cur_step)
-                    cur_step = None
-                    in_steps = True
-                    steps_indent = indent
-                    continue
-                if not in_steps:
-                    continue
-                if indent <= steps_indent and not stripped.startswith("- "):
-                    check_step(cur_step)
-                    cur_step = None
-                    in_steps = False
-                    continue
-                if stripped.startswith("- ") and (
-                    cur_step is None or indent == cur_step["indent"]
-                ):
-                    check_step(cur_step)
-                    rest = stripped[2:].strip()
-                    cur_step = {
-                        "line": idx,
-                        "indent": indent,
-                        "name": rest if rest.startswith("name:") else None,
-                        "uses": rest if rest.startswith("uses:") else None,
-                    }
-                elif cur_step is not None and (
-                    indent == int(cur_step["indent"]) + 2
-                ):
-                    if stripped.startswith("name:"):
-                        cur_step["name"] = stripped
-                    elif stripped.startswith("uses:"):
-                        cur_step["uses"] = stripped
-            check_step(cur_step)
 
     def test_dispatch_workflows_declare_queued_concurrency(self) -> None:
         pipeline_groups: set[str] = set()
