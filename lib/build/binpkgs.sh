@@ -403,17 +403,6 @@ cancel_binary_packages_mount() {
     fi
 }
 
-# Mounts the remote S3 binary package directory read-only via rclone and layers
-# a writable local OverlayFS on /var/cache/binpkgs so Portage can read existing
-# binpkgs on demand and write new/updated packages locally before syncing back.
-mount_binary_packages() {
-    local target_root="${1}"
-    local profile="${2}"
-
-    start_binary_packages_mount "${profile}" || return 1
-    finish_binary_packages_mount "${target_root}"
-}
-
 cancel_binary_packages_upload() {
     if [[ -n "${_binpkg_upload_pid}" ]]; then
         local upload_pid="${_binpkg_upload_pid}"

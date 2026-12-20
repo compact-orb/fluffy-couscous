@@ -31,19 +31,9 @@ force_remove() {
     rm --force --recursive "${1}"
 }
 
-copy_file() {
-    log_debug "Copying ${1} to ${2}"
-    cp --dereference "${1}" "${2}"
-}
-
 recursive_copy() {
     log_debug "Recursively copying ${1} to ${2}"
     cp --no-dereference --recursive --remove-destination "${1}" "${2}"
-}
-
-create_empty_file() {
-    log_debug "Creating empty file ${1}"
-    : > "${1}"
 }
 
 create_file() {

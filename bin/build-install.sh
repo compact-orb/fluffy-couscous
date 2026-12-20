@@ -6,7 +6,6 @@ IFS=$'\n\t'
 
 required_commands=(
     "awk"
-    "chmod"
     "date"
     "dirname"
     "du"
@@ -14,7 +13,7 @@ required_commands=(
     "mksquashfs"
     "realpath"
     "sed"
-    "storageto"
+    "storageto" # Required by upload_to_storageto
     "truncate"
     "xorriso"
 )
