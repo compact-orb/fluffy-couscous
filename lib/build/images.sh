@@ -2,28 +2,6 @@
 
 _active_cloud_image_mounts=()
 
-reexec_private_mount_namespace() {
-    local guard_var="${1:-}"
-    local script_path="${2:-}"
-    if [[ -z "${guard_var}" || -z "${script_path}" ]]; then
-        log_error \
-            "reexec_private_mount_namespace requires <guard_var> <script>"
-        return 1
-    fi
-    if [[ ! "${guard_var}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
-        log_error "Invalid namespace guard variable: ${guard_var}"
-        return 1
-    fi
-    shift 2
-
-    # Re-execute in a private mount namespace so image creation mounts (binds,
-    # chroot filesystems, tmpfs) remain isolated from the build runner host.
-    if [[ "${!guard_var:-0}" != "1" ]]; then
-        exec unshare --mount --propagation private \
-            env "${guard_var}=1" "${script_path}" "${@}"
-    fi
-}
-
 scrub_target_machine_id() {
     local target_root="${1:-}"
     if [[ -z "${target_root}" ]]; then

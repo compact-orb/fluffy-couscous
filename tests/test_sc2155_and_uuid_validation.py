@@ -271,6 +271,8 @@ class TestFstabAndScriptValidation(unittest.TestCase):
         if blk_dev is not None:
             for suffix in ("p1", "p2"):
                 (self.tmp / f"loop99{suffix}").symlink_to(blk_dev)
+            for suffix in ("1", "2"):
+                (self.tmp / f"fake-drive{suffix}").symlink_to(blk_dev)
         self.work_dir = self._create_isolated_work_dir()
         self.binpkgs_dir = self.tmp / "binpkgs"
         (self.binpkgs_dir / "lower").mkdir(parents=True)

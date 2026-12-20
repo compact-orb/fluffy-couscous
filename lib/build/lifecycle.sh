@@ -242,12 +242,12 @@ prepare_stage_environment() {
     if (( resume == 1 )); then
         if [[ -z "${resume_id}" ]]; then
             log_error "Resume requested but no resume ID provided"
-            exit 1
+            return 1
         fi
         validate_path_segment "${resume_id}" "resume ID" || return 1
         if [[ ! -d "${criu_dir}" || -L "${criu_dir}" ]]; then
             log_error "CRIU checkpoint not found in ${criu_dir}"
-            exit 1
+            return 1
         fi
         log_info "Resuming on mounted filesystem for ${profile}"
 

@@ -124,7 +124,6 @@ class TestImageBuilderAndFifoHelpers(unittest.TestCase):
         script = f"""
 required_commands=()
 source "{COMMON_SH}"
-source "{BUILD_SH}"
 reexec_private_mount_namespace "_TEST_GUARD" "/opt/script.sh" "--profile" "p"
 """
         res = self._run_bash(script)
@@ -145,7 +144,6 @@ reexec_private_mount_namespace "_TEST_GUARD" "/opt/script.sh" "--profile" "p"
         bad_script = f"""
 required_commands=()
 source "{COMMON_SH}"
-source "{BUILD_SH}"
 reexec_private_mount_namespace "1BAD;VAR" "/opt/script.sh"
 """
         res_bad = self._run_bash(bad_script)

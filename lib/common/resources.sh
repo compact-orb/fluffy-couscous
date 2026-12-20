@@ -1,5 +1,27 @@
 # === Mount Management ===
 
+reexec_private_mount_namespace() {
+    local guard_var="${1:-}"
+    local script_path="${2:-}"
+    if [[ -z "${guard_var}" || -z "${script_path}" ]]; then
+        log_error \
+            "reexec_private_mount_namespace requires <guard_var> <script>"
+        return 1
+    fi
+    if [[ ! "${guard_var}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        log_error "Invalid namespace guard variable: ${guard_var}"
+        return 1
+    fi
+    shift 2
+
+    # Re-execute in a private mount namespace so mounts (binds, chroot
+    # filesystems, tmpfs) remain isolated from the host.
+    if [[ "${!guard_var:-0}" != "1" ]]; then
+        exec unshare --mount --propagation private \
+            env "${guard_var}=1" "${script_path}" "${@}"
+    fi
+}
+
 _registered_mount_arrays=()
 declare -A _registered_mount_arrays_seen=()
 
