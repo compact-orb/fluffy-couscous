@@ -91,8 +91,10 @@ sourced individually with no load-time traps or `readonly` mutations.
 - **LIFO managed resources & hooks (`lib/common/resources.sh`)**:
   - `register_mount_array(array_name)`, `managed_mount(array_name, args...)`,
     `managed_unmount_all(array_name)`.
-  - `managed_cryptsetup(open|close|...)`, `managed_cryptsetup_close_all`
-    (guards `udevadm settle` and `cryptsetup close`).
+  - `managed_cryptsetup(open|close|...)` (`close` closes only devices tracked
+    in `_active_crypt_devices` and preserves tracking on failure),
+    `managed_cryptsetup_close_all` (guards `udevadm settle` and
+    `cryptsetup close`).
   - `managed_losetup(attach|detach|...)` (`detach` retries up to
     `_LOSETUP_DETACH_RETRIES` default `5` with `_LOSETUP_DETACH_RETRY_DELAY`
     default `0.5`s after `udevadm settle`, retains the device in

@@ -76,18 +76,25 @@ managed_cryptsetup() {
             ;;
         close)
             local mapper_name="${1}"
-            if [[ -b "/dev/mapper/${mapper_name}" ]]; then
-                log_debug "Closing encrypted device ${mapper_name}"
-                udevadm settle
-                cryptsetup close "${mapper_name}"
-            fi
+            local mapper_dir="${_CRYPTSETUP_MAPPER_DIR:-/dev/mapper}"
+            local tracked=0
             local remaining_devices=()
             local dev
             for dev in "${_active_crypt_devices[@]}"; do
-                if [[ "${dev}" != "${mapper_name}" ]]; then
+                if [[ "${dev}" == "${mapper_name}" ]]; then
+                    tracked=1
+                else
                     remaining_devices+=("${dev}")
                 fi
             done
+            if (( ! tracked )); then
+                return 0
+            fi
+            if [[ -b "${mapper_dir}/${mapper_name}" ]]; then
+                log_debug "Closing encrypted device ${mapper_name}"
+                udevadm settle || return "${?}"
+                cryptsetup close "${mapper_name}" || return "${?}"
+            fi
             _active_crypt_devices=("${remaining_devices[@]}")
             ;;
         *)
@@ -97,11 +104,12 @@ managed_cryptsetup() {
 }
 
 managed_cryptsetup_close_all() {
+    local mapper_dir="${_CRYPTSETUP_MAPPER_DIR:-/dev/mapper}"
     local rc=0
     local i
     for (( i=${#_active_crypt_devices[@]}-1; i>=0; i-- )); do
         local dev="${_active_crypt_devices[$i]}"
-        if [[ -b "/dev/mapper/${dev}" ]]; then
+        if [[ -b "${mapper_dir}/${dev}" ]]; then
             log_debug "Closing encrypted device ${dev}"
             udevadm settle || log_warn \
                 "udevadm settle failed before closing ${dev}"

@@ -397,6 +397,8 @@ sync
 
 managed_unmount_all "_active_install_mounts"
 
-managed_cryptsetup close "root"
+if (( ENCRYPT )); then
+    managed_cryptsetup close "root"
+fi
 
 log_info "Installation finished."
