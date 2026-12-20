@@ -2619,6 +2619,82 @@ class TestFinalAttemptExhaustion(unittest.TestCase):
                 else:
                     self.assertNotIn("--resume", argv)
 
+    def test_run_attempt_skips_unset_preserve_env_vars(self) -> None:
+        env_log = self.tmp / "unset-binpkgs-env.log"
+        gh_out = self.tmp / "unset-binpkgs-ghout.log"
+        gh_out.write_text("", encoding="utf-8")
+        resume_file = self.tmp / "unset-binpkgs-resume-stage"
+        resume_file.unlink(missing_ok=True)
+        bin_dir = self.tmp / "bin-unset-binpkgs"
+        bin_dir.mkdir(exist_ok=True)
+        sudo_shim = bin_dir / "sudo"
+        sudo_shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ "${1:-}" == "mkdir" ]]; then exit 0; fi\n'
+            'if [[ -v BINPKGS_HOST_DIR ]]; then\n'
+            '    binpkgs_state="set:${BINPKGS_HOST_DIR}"\n'
+            "else\n"
+            '    binpkgs_state="unset"\n'
+            "fi\n"
+            f'printf "BINPKGS_HOST_DIR=%s\\nSIGNING_KEY=%s\\n" \\\n'
+            f'    "${{binpkgs_state}}" "${{SIGNING_KEY}}" > "{env_log}"\n',
+            encoding="utf-8",
+        )
+        sudo_shim.chmod(0o755)
+        env = os.environ.copy()
+        env.pop("BINPKGS_HOST_DIR", None)
+        env.update(
+            {
+                "ALLOW_RESUME_SAVE": "true",
+                "ATTEMPT_NUM": "1",
+                "BUILD_TIMEOUT": "330m",
+                "BUILD_USEPKG_EXCLUDE": "",
+                "CLEAN_BINPKGS": "false",
+                "CRIU_CPU_CLAMP": "auto",
+                "FIX_BINHOST": "true",
+                "GITHUB_HOSTED": "true",
+                "GITHUB_OUTPUT": str(gh_out),
+                "GITHUB_RUN_ID": "55555",
+                "INPUT_PACKAGES": "",
+                "INPUT_PRE_PACKAGES": "",
+                "JOB_START_TIME": "1700000000",
+                "MODE": "build",
+                "NO_JOBS": "false",
+                "PATH": f"{bin_dir}:{env.get('PATH', '')}",
+                "RESUME_ENCRYPTION_KEY": "k",
+                "RESUME_STAGE_FILE": str(resume_file),
+                "S3_SECRET_ACCESS_KEY": "k",
+                "SECUREBOOT_KEY": "k",
+                "SEED_ARCH": "",
+                "SEED_NAME": "",
+                "SEED_STAGE": "",
+                "SIGNING_KEY": "line1\r\nline2\r",
+                "SKIP_SYSTEM": "false",
+                "SUDO_PRESERVE_ENV": (
+                    "SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,"
+                    "RESUME_ENCRYPTION_KEY,"
+                    "CRIU_CPU_CLAMP,RESUME_STAGE_FILE,BINPKGS_HOST_DIR"
+                ),
+                "TARGET_PROFILE": "automatic-journey:amd64/x86-64-v3/gnome",
+                "WORKAROUND": "false",
+            }
+        )
+        res = subprocess.run(
+            [str(RUN_ATTEMPT_SH)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        raw = env_log.read_bytes()
+        self.assertNotIn(b"\r", raw)
+        self.assertEqual(
+            raw.decode("utf-8"),
+            "BINPKGS_HOST_DIR=unset\nSIGNING_KEY=line1\nline2\n",
+        )
+
     def test_handle_build_timeout_no_resume_save_and_self_hosted(self) -> None:
         for label, resume_id, no_resume_save, expect_clear in (
             ("hosted_final_attempt", "98765", "1", True),

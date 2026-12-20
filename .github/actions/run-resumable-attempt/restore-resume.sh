@@ -7,9 +7,11 @@ for var in "${preserve_vars[@]}"; do
     if [[ -z "${var}" ]]; then
         continue
     fi
-    # shellcheck disable=SC2178 # Nameref updates env var by name.
-    declare -n ref="${var}"
-    ref="${ref//$'\r'/}"
+    if [[ -v "${var}" ]]; then
+        # shellcheck disable=SC2178 # Nameref updates env var by name.
+        declare -n ref="${var}"
+        ref="${ref//$'\r'/}"
+    fi
 done
 unset -n ref
 
