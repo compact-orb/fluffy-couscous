@@ -36,9 +36,13 @@ ANSIBLE_PULL_URL="https://github.com/compact-orb/potential-memory.git"
 # ==============================================================================
 
 # Non-secret storage settings used by s3_rclone() in lib/common.sh to access:
-#   - :s3:<S3_BUCKET_NAME>/stage3-<profile>.tar.zst (and .sig)
+#   - :s3:<S3_BUCKET_NAME>/stages/<profile_slug>/<version>/
+#     (versioned stage archives and .sig, referenced by clearsigned
+#     <stage_type>-<profile_slug>.latest.asc pointers; root
+#     stage3-<profile_slug>.tar.zst remains a legacy fallback)
 #   - :s3:<S3_BUCKET_NAME>/binpkgs/<profile>/
 #   - :s3:<S3_BUCKET_NAME>/resumes/
+#   - :s3:<S3_BUCKET_NAME>/logs/
 # Secret access keys (S3_SECRET_ACCESS_KEY, S3_RO_SECRET_ACCESS_KEY) live in
 # .env / GitHub Secrets.
 S3_ACCESS_KEY_ID="fluffy-couscous"

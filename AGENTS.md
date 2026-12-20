@@ -27,7 +27,8 @@ editing implementation files:
   `lib/common/*.sh`, `build.sh` -> `lib/build/*.sh`, `chroot_proc.py`,
   `binpkg_upperdir.py`, `workaround.sh`)
 - [.github/EGM.md](./.github/EGM.md) — 8 dispatch + 2 reusable + 1 CI workflow
-  and composite actions (`setup-tools`, `run-resumable-attempt`)
+  and composite actions (`configure-apt-retries`, `setup-tools`,
+  `run-resumable-attempt`)
 - [README.md](./README.md) — user setup, image import instructions
   (GCE/OCI/PS4), and secrets overview
 
