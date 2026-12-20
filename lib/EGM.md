@@ -108,9 +108,15 @@ sourced individually with no load-time traps or `readonly` mutations.
   - `retry_command(max_attempts, base_delay, cmd...)` (bounded exponential
     backoff retry helper).
   - Ebuild repos: `load_ebuild_repositories`, `_is_portage_owned_repo`,
-    `_can_sync_repo_as_portage`, `_sync_ebuild_repository` (clones/updates with
-    `-c checkout.workers=0` and `--no-tags` as `250:250` via `setpriv` when
-    root can traverse the staging dir, falling back to root
+    `_can_sync_repo_as_portage`, `_run_portage_git`, `_git_network_attempt`,
+    `git_network_retry` (injects `-c http.lowSpeedLimit` default `1000` and
+    `-c http.lowSpeedTime` default `60` via `GIT_HTTP_LOW_SPEED_{LIMIT,TIME}`
+    and retries via `retry_command` using `GIT_RETRY_MAX_ATTEMPTS` default `3`
+    and `GIT_RETRY_DELAY` default `2`, with optional `--portage-dir`,
+    `--remove-dir`, and `--clean-dir`), `_sync_ebuild_repository` (clones and
+    updates with `git_network_retry`, `-c checkout.workers=0`, and `--no-tags`
+    as `250:250` via `setpriv` when root can traverse the staging dir, cleaning
+    partial clone directories between retries and falling back to root
     `git -c safe.directory=...` + worker `chown --recursive 250:250`),
     `download_ebuild_repositories` (`REPO_SYNC_JOBS` default `5`; sets
     `250:250` on `LOCAL_REPOS_DIR` when root),
@@ -172,7 +178,8 @@ sourced individually with no load-time traps or `readonly` mutations.
     `CRIU_DIR` is set).
 - **Ansible (`lib/common/ansible.sh`) & target setup (`lib/common/target.sh`)**:
   - `cleanup_ansible_temp_dirs`,
-    `run_verified_ansible(target_root, repo_url, key_file)` (host clone ->
+    `run_verified_ansible(target_root, repo_url, key_file)` (retried host
+    clone with stall timeouts via `git_network_retry --clean-dir` ->
     `verify_git_commit` -> RO bind-mount ->
     `ansible-pull --purge --url=file://...` -> seed
     `/var/lib/ansible/potential-memory` on success).
@@ -212,8 +219,11 @@ failure hook on load. Each module under `lib/build/` can also be sourced
 individually with no load-time traps or `readonly` mutations.
 
 - **Uploads & failure logs (`lib/build/logs.sh`)**:
-  - `upload_to_storageto` (`--expire="7d"`, `--no-token` if `STORAGETO_KEY`
-    empty).
+  - `_storageto_upload_attempt`, `upload_to_storageto` (`--expire="7d"`,
+    `--no-token` if `STORAGETO_KEY` empty; retries via `retry_command` using
+    `STORAGETO_RETRY_MAX_ATTEMPTS` default `3` and `STORAGETO_RETRY_DELAY`
+    default `2` while reusing a single `temp_config_dir` shredded on return or
+    interrupt).
   - `_is_safe_chroot_file(root, path)` (verifies regular non-symlink file whose
     `realpath` stays under `${real_root}/`),
     `_read_chroot_exit_code(exit_file)` (reads a single line from a readable

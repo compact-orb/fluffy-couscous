@@ -1186,6 +1186,124 @@ upload_to_storageto "{img}" "{sig}"
         self.assertEqual(len(token_dirs), 1)
         self.assertTrue(token_dirs[0])
 
+    def test_upload_to_storageto_retries_with_single_token_dir_and_shreds(
+        self,
+    ) -> None:
+        token_dirs_log = self.tmp / "token-dirs.log"
+        shred_log = self.tmp / "shred.log"
+        attempts_file = self.tmp / "attempts.txt"
+        self._write_mock_executable(
+            "storageto",
+            f"""
+count=0
+if [[ -f "{attempts_file}" ]]; then
+    count="$(cat "{attempts_file}")"
+fi
+count=$(( count + 1 ))
+printf '%d\\n' "${{count}}" > "{attempts_file}"
+printf '%s\\n' "${{XDG_CONFIG_HOME:-}}" >> "{token_dirs_log}"
+if (( count < 3 )); then
+    printf 'Uploading 50%%\\r'
+    exit 7
+fi
+printf 'Uploading 100%%\\rhttps://storage.to/ok\\n'
+""",
+        )
+        self._write_mock_executable(
+            "shred",
+            f"""
+printf '%s\\n' "$*" >> "{shred_log}"
+for arg in "$@"; do
+    if [[ -f "${{arg}}" ]]; then
+        rm --force -- "${{arg}}"
+    fi
+done
+""",
+        )
+        img = self.tmp / "image.tar.gz"
+        img.write_text("img", encoding="utf-8")
+
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+upload_to_storageto "{img}"
+"""
+        res = self._run_bash(
+            script,
+            extra_env={
+                "STORAGETO_KEY": "tok-retry-123",
+                "STORAGETO_RETRY_DELAY": "0",
+                "STORAGETO_RETRY_MAX_ATTEMPTS": "3",
+            },
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("https://storage.to/ok", res.stdout)
+        self.assertIn("attempt 1/3", res.stderr)
+        self.assertIn("attempt 2/3", res.stderr)
+
+        token_dirs = token_dirs_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(token_dirs), 3)
+        self.assertEqual(len(set(token_dirs)), 1)
+        self.assertFalse(Path(token_dirs[0]).exists())
+        shred_calls = shred_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(shred_calls), 1)
+        self.assertIn(f"{token_dirs[0]}/storageto/token", shred_calls[0])
+
+    def test_upload_to_storageto_propagates_exit_code_and_shreds_on_failure(
+        self,
+    ) -> None:
+        token_dirs_log = self.tmp / "token-dirs.log"
+        shred_log = self.tmp / "shred.log"
+        self._write_mock_executable(
+            "storageto",
+            f"""
+printf '%s\\n' "${{XDG_CONFIG_HOME:-}}" >> "{token_dirs_log}"
+printf 'Uploading 10%%\\r'
+exit 23
+""",
+        )
+        self._write_mock_executable(
+            "shred",
+            f"""
+printf '%s\\n' "$*" >> "{shred_log}"
+for arg in "$@"; do
+    if [[ -f "${{arg}}" ]]; then
+        rm --force -- "${{arg}}"
+    fi
+done
+""",
+        )
+        img = self.tmp / "image.tar.gz"
+        img.write_text("img", encoding="utf-8")
+
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+upload_to_storageto "{img}"
+"""
+        res = self._run_bash(
+            script,
+            extra_env={
+                "STORAGETO_KEY": "tok-fail-123",
+                "STORAGETO_RETRY_DELAY": "0",
+                "STORAGETO_RETRY_MAX_ATTEMPTS": "2",
+            },
+        )
+        self.assertEqual(res.returncode, 23, msg=res.stderr)
+        token_dirs = token_dirs_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(token_dirs), 2)
+        self.assertEqual(len(set(token_dirs)), 1)
+        self.assertFalse(Path(token_dirs[0]).exists())
+        shred_calls = shred_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(shred_calls), 1)
+        self.assertIn(f"{token_dirs[0]}/storageto/token", shred_calls[0])
+
     def test_image_scripts_call_upload_to_storageto_once_with_pair(
         self,
     ) -> None:

@@ -175,11 +175,22 @@ retry_git() {
     local attempt=1
     local max_attempts="${SYNC_GIT_MAX_ATTEMPTS:-3}"
     local delay="${SYNC_RETRY_DELAY:-2}"
+    local low_speed_limit="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+    local low_speed_time="${GIT_HTTP_LOW_SPEED_TIME:-60}"
     local rc=0
+
+    if [[ ! "${low_speed_limit}" =~ ^[0-9]+$ || \
+          ! "${low_speed_time}" =~ ^[0-9]+$ ]]; then
+        printf 'Error: invalid Git low-speed timeout setting.\n' >&2
+        return 1
+    fi
 
     while (( attempt <= max_attempts )); do
         rc=0
-        git "${@}" && return 0 || rc="${?}"
+        git \
+            -c "http.lowSpeedLimit=${low_speed_limit}" \
+            -c "http.lowSpeedTime=${low_speed_time}" \
+            "${@}" && return 0 || rc="${?}"
         if (( attempt < max_attempts )); then
             printf 'Warning: git %s failed (attempt %d/%d, exit %d); ' \
                 "${1}" "${attempt}" "${max_attempts}" "${rc}" >&2
@@ -412,7 +423,7 @@ if (( ${#MATCHED_PATHS[@]} == 0 )); then
                 "${UPSTREAM_SHA}^{tree}"
         )"
     fi
-    git push \
+    retry_git push \
         --force-with-lease="refs/heads/${BRANCH}:${FORK_SHA}" \
         fork "${TARGET_SHA}:refs/heads/${BRANCH}"
     exit 0
@@ -422,7 +433,7 @@ SYNC_BRANCH="sync/upstream-${BRANCH}"
 printf 'Sensitive changes detected in %s (%d file(s)); pushing %s.\n' \
     "${OVERLAY}" "${#MATCHED_PATHS[@]}" "${SYNC_BRANCH}"
 
-git push --force fork "${UPSTREAM_SHA}:refs/heads/${SYNC_BRANCH}"
+retry_git push --force fork "${UPSTREAM_SHA}:refs/heads/${SYNC_BRANCH}"
 
 MAX_LISTED=50
 PR_TITLE="Sync ${UPSTREAM_REPO} (${BRANCH}) - review required"

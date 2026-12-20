@@ -387,6 +387,80 @@ run_verified_ansible "{self.target_root}" "file://{repo_dir}" \
             helper_body.index("_cloud_image_configure_user"),
         )
 
+    def test_retries_transient_git_clone_and_cleans_partial_files(
+        self,
+    ) -> None:
+        repo_dir = self.tmp / "signed-repo"
+        _create_git_repo(
+            repo_dir, sign_key=(self.trusted_fpr, self.trusted_home)
+        )
+        real_git = shutil.which("git")
+        self.assertIsNotNone(real_git)
+        git_log = self.tmp / "git.log"
+        state_file = self.tmp / "clone_failed"
+        self._write_mock(
+            "git",
+            f"""
+printf '%s\\n' "$*" >> "{git_log}"
+subcmd=""
+args=("$@")
+i=0
+while (( i < ${{#args[@]}} )); do
+    case "${{args[i]}}" in
+        -c|-C)
+            i=$(( i + 2 ))
+            ;;
+        *)
+            subcmd="${{args[i]}}"
+            break
+            ;;
+    esac
+done
+if [[ "${{subcmd}}" == "clone" && ! -f "{state_file}" ]]; then
+    : > "{state_file}"
+    target="${{args[${{#args[@]}}-1]}}"
+    mkdir --parents "${{target}}/.git"
+    printf 'partial\\n' > "${{target}}/partial.txt"
+    exit 128
+fi
+exec "{real_git}" "$@"
+""",
+        )
+
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+export GIT_RETRY_MAX_ATTEMPTS=3
+export GIT_RETRY_DELAY=0
+export GIT_HTTP_LOW_SPEED_LIMIT=1500
+export GIT_HTTP_LOW_SPEED_TIME=30
+chroot_managed_mount() {{ :; }}
+chroot_run() {{ :; }}
+managed_unmount_all() {{ :; }}
+run_verified_ansible "{self.target_root}" "file://{repo_dir}" \\
+    "{self.trusted_pub}"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("attempt 1/3", res.stderr)
+        seed_dir = (
+            self.target_root / "var" / "lib" / "ansible" / "potential-memory"
+        )
+        self.assertTrue((seed_dir / "local.yml").is_file())
+        self.assertFalse((seed_dir / "partial.txt").exists())
+
+        clone_lines = [
+            line
+            for line in git_log.read_text(encoding="utf-8").splitlines()
+            if " clone " in line
+        ]
+        self.assertEqual(len(clone_lines), 2, msg=clone_lines)
+        for line in clone_lines:
+            self.assertIn("-c http.lowSpeedLimit=1500", line)
+            self.assertIn("-c http.lowSpeedTime=30", line)
+
 
 if __name__ == "__main__":
     unittest.main()

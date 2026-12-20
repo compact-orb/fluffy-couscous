@@ -501,12 +501,24 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
             if line.strip()
         ]
 
+    def _git_subcmd_calls(self) -> list[list[str]]:
+        prefix = [
+            "-c",
+            "http.lowSpeedLimit=1000",
+            "-c",
+            "http.lowSpeedTime=60",
+        ]
+        return [
+            c[len(prefix):] if c[:len(prefix)] == prefix else c
+            for c in self._git_calls()
+        ]
+
     def test_up_to_date_is_noop(self) -> None:
         self._install_git_wrapper()
         res = self._run_sync("guru")
         self.assertIn("already up to date", res.stdout)
         self.assertEqual(self._gh_calls(), [])
-        calls = self._git_calls()
+        calls = self._git_subcmd_calls()
         ls_remote_calls = [c for c in calls if c and c[0] == "ls-remote"]
         fetch_calls = [c for c in calls if c and c[0] == "fetch"]
         init_calls = [c for c in calls if c and c[0] == "init"]
@@ -543,7 +555,7 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         fork_head = _git(self.fork_bare, "rev-parse", "refs/heads/master")
         self.assertEqual(fork_head, new_sha)
 
-        calls = self._git_calls()
+        calls = self._git_subcmd_calls()
         self.assertIn(
             [
                 "fetch",
@@ -607,7 +619,7 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         fork_head = _git(self.fork_bare, "rev-parse", "refs/heads/master")
         self.assertEqual(fork_head, new_sha)
 
-        calls = self._git_calls()
+        calls = self._git_subcmd_calls()
         self.assertTrue(
             any(c[:3] == ["diff", "--name-only", "--no-renames"] for c in calls)
         )
@@ -650,7 +662,7 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         self.assertEqual(fork_head, rewritten_sha)
         self.assertEqual(self._gh_calls(), [])
 
-        calls = self._git_calls()
+        calls = self._git_subcmd_calls()
         self.assertIn(
             [
                 "fetch",
@@ -1031,7 +1043,7 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         )
         self.assertEqual(self._gh_calls(), [])
 
-        calls = self._git_calls()
+        calls = self._git_subcmd_calls()
         fetch_calls = [c for c in calls if c and c[0] == "fetch"]
         self.assertEqual(
             fetch_calls,
@@ -1098,7 +1110,9 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
             _git(self.fork_bare, "rev-parse", "refs/heads/master"), signed_head
         )
 
-        fetch_calls = [c for c in self._git_calls() if c and c[0] == "fetch"]
+        fetch_calls = [
+            c for c in self._git_subcmd_calls() if c and c[0] == "fetch"
+        ]
         self.assertEqual(
             fetch_calls,
             [
@@ -1409,23 +1423,143 @@ class SyncWorkflowParallelTests(unittest.TestCase):
 
             real_git = shutil.which("git")
             self.assertIsNotNone(real_git)
+            git_log = root / "git.log"
             git_wrap = bin_dir / "git"
             git_wrap.write_text(
                 "#!/usr/bin/env bash\n"
                 "set -euo pipefail\n"
-                "subcmd=\"${1:-}\"\n"
-                "if [[ \"${subcmd}\" == \"ls-remote\" "
-                "|| \"${subcmd}\" == \"fetch\" ]]; then\n"
-                "    marker=\"${STATE_DIR}/fail_${subcmd}\"\n"
-                "    if [[ ! -f \"${marker}\" ]]; then\n"
-                "        : > \"${marker}\"\n"
+                f'printf "%s\\n" "$*" >> "{git_log}"\n'
+                'subcmd=""\n'
+                'args=("$@")\n'
+                "i=0\n"
+                'while (( i < ${#args[@]} )); do\n'
+                '    case "${args[i]}" in\n'
+                "        -c|-C)\n"
+                "            i=$(( i + 2 ))\n"
+                "            ;;\n"
+                "        *)\n"
+                '            subcmd="${args[i]}"\n'
+                "            break\n"
+                "            ;;\n"
+                "    esac\n"
+                "done\n"
+                'if [[ "${subcmd}" == "ls-remote" '
+                '|| "${subcmd}" == "fetch" '
+                '|| "${subcmd}" == "push" ]]; then\n'
+                '    marker="${STATE_DIR}/fail_${subcmd}"\n'
+                '    if [[ ! -f "${marker}" ]]; then\n'
+                '        : > "${marker}"\n'
                 "        exit 128\n"
                 "    fi\n"
                 "fi\n"
-                f"exec \"{real_git}\" \"$@\"\n",
+                f'exec "{real_git}" "$@"\n',
                 encoding="utf-8",
             )
             git_wrap.chmod(git_wrap.stat().st_mode | stat.S_IXUSR)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env['PATH']}"
+            env["STATE_DIR"] = str(state_dir)
+            env["SYNC_RETRY_DELAY"] = "0"
+            env["GIT_HTTP_LOW_SPEED_LIMIT"] = "2048"
+            env["GIT_HTTP_LOW_SPEED_TIME"] = "45"
+
+            proc = subprocess.run(
+                [
+                    str(SYNC_SCRIPT),
+                    "--branch", "master",
+                    "--fork", "owner/guru",
+                    "--fork-url", str(fork),
+                    "--overlay", "guru",
+                    "--upstream", "gentoo/guru",
+                    "--upstream-url", str(upstream),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Warning: git ls-remote failed", proc.stderr)
+            self.assertIn("Warning: git fetch failed", proc.stderr)
+            self.assertIn("Warning: git push failed", proc.stderr)
+
+            git_lines = git_log.read_text(encoding="utf-8").splitlines()
+            push_lines = [
+                line
+                for line in git_lines
+                if " push --force-with-lease=" in line
+            ]
+            self.assertEqual(len(push_lines), 2, msg=git_lines)
+            for line in push_lines:
+                self.assertIn("-c http.lowSpeedLimit=2048", line)
+                self.assertIn("-c http.lowSpeedTime=45", line)
+
+    def test_sync_overlay_retries_force_push_on_sensitive_change(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            upstream = root / "upstream.git"
+            fork = root / "fork.git"
+            work = root / "work"
+            bin_dir = root / "bin"
+            state_dir = root / "state"
+            bin_dir.mkdir()
+            state_dir.mkdir()
+
+            _git(
+                root, "init", "--bare", "--initial-branch=master", str(upstream)
+            )
+            _git(root, "clone", str(upstream), str(work))
+            _git(work, "config", "user.name", "Test")
+            _git(work, "config", "user.email", "test@example.com")
+            _commit_file(work, "dev-misc/a/a-1.ebuild", "EAPI=8\n", "init")
+            _git(work, "push", "origin", "master")
+            _git(root, "clone", "--bare", str(upstream), str(fork))
+            _commit_file(work, "eclass/demo.eclass", "# demo\n", "sensitive")
+            _git(work, "push", "origin", "master")
+
+            real_git = shutil.which("git")
+            self.assertIsNotNone(real_git)
+            git_log = root / "git.log"
+            git_wrap = bin_dir / "git"
+            git_wrap.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                f'printf "%s\\n" "$*" >> "{git_log}"\n'
+                'subcmd=""\n'
+                'args=("$@")\n'
+                "i=0\n"
+                'while (( i < ${#args[@]} )); do\n'
+                '    case "${args[i]}" in\n'
+                "        -c|-C)\n"
+                "            i=$(( i + 2 ))\n"
+                "            ;;\n"
+                "        *)\n"
+                '            subcmd="${args[i]}"\n'
+                "            break\n"
+                "            ;;\n"
+                "    esac\n"
+                "done\n"
+                'if [[ "${subcmd}" == "push" '
+                '&& ! -f "${STATE_DIR}/fail_push" ]]; then\n'
+                '    : > "${STATE_DIR}/fail_push"\n'
+                "    exit 128\n"
+                "fi\n"
+                f'exec "{real_git}" "$@"\n',
+                encoding="utf-8",
+            )
+            git_wrap.chmod(git_wrap.stat().st_mode | stat.S_IXUSR)
+
+            gh_mock = bin_dir / "gh"
+            gh_mock.write_text(
+                "#!/usr/bin/env bash\n"
+                'if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then\n'
+                "    exit 0\n"
+                "fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            gh_mock.chmod(gh_mock.stat().st_mode | stat.S_IXUSR)
 
             env = os.environ.copy()
             env["PATH"] = f"{bin_dir}:{env['PATH']}"
@@ -1448,8 +1582,16 @@ class SyncWorkflowParallelTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn("Warning: git ls-remote failed", proc.stderr)
-            self.assertIn("Warning: git fetch failed", proc.stderr)
+            self.assertIn("Warning: git push failed", proc.stderr)
+
+            git_lines = git_log.read_text(encoding="utf-8").splitlines()
+            push_lines = [
+                line for line in git_lines if " push --force " in line
+            ]
+            self.assertEqual(len(push_lines), 2, msg=git_lines)
+            for line in push_lines:
+                self.assertIn("-c http.lowSpeedLimit=1000", line)
+                self.assertIn("-c http.lowSpeedTime=60", line)
 
 
 class OverlayDownloadVerificationTests(unittest.TestCase):

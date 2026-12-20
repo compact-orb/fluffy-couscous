@@ -45,6 +45,94 @@ _can_sync_repo_as_portage() {
             test -x "${parent_dir}" 2> /dev/null
 }
 
+_run_portage_git() {
+    local parent_dir="${1}"
+    shift
+    (
+        cd "${parent_dir}" \
+            && GIT_CONFIG_GLOBAL=/dev/null \
+                HOME=/nonexistent \
+                XDG_CONFIG_HOME=/nonexistent \
+                setpriv --clear-groups --regid=250 --reuid=250 \
+                git "${@}"
+    )
+}
+
+_git_network_attempt() {
+    local runner="${1}"
+    local parent_dir="${2}"
+    local clean_mode="${3}"
+    local clean_target="${4}"
+    shift 4
+
+    if [[ "${clean_mode}" == "remove" ]]; then
+        force_remove "${clean_target}"
+    elif [[ "${clean_mode}" == "empty" ]]; then
+        find "${clean_target}" -mindepth 1 -maxdepth 1 \
+            -exec rm --force --recursive -- {} +
+    fi
+
+    if [[ "${runner}" == "portage" ]]; then
+        _run_portage_git "${parent_dir}" "${@}"
+    else
+        git "${@}"
+    fi
+}
+
+git_network_retry() {
+    local runner="direct"
+    local parent_dir=""
+    local clean_mode=""
+    local clean_target=""
+
+    while (( $# > 0 )); do
+        case "${1}" in
+            --clean-dir)
+                (( $# >= 2 )) || return 1
+                clean_mode="empty"
+                clean_target="${2}"
+                shift 2
+                ;;
+            --portage-dir)
+                (( $# >= 2 )) || return 1
+                runner="portage"
+                parent_dir="${2}"
+                shift 2
+                ;;
+            --remove-dir)
+                (( $# >= 2 )) || return 1
+                clean_mode="remove"
+                clean_target="${2}"
+                shift 2
+                ;;
+            --)
+                shift
+                break
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
+    local max_attempts="${GIT_RETRY_MAX_ATTEMPTS:-3}"
+    local delay="${GIT_RETRY_DELAY:-2}"
+    local low_speed_limit="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+    local low_speed_time="${GIT_HTTP_LOW_SPEED_TIME:-60}"
+
+    validate_non_negative_integer "${low_speed_limit}" \
+        "GIT_HTTP_LOW_SPEED_LIMIT" || return 1
+    validate_non_negative_integer "${low_speed_time}" \
+        "GIT_HTTP_LOW_SPEED_TIME" || return 1
+
+    retry_command "${max_attempts}" "${delay}" \
+        _git_network_attempt "${runner}" "${parent_dir}" \
+        "${clean_mode}" "${clean_target}" \
+        -c "http.lowSpeedLimit=${low_speed_limit}" \
+        -c "http.lowSpeedTime=${low_speed_time}" \
+        "${@}"
+}
+
 _sync_ebuild_repository() {
     local repo_name="${1}"
     local repo_url="${2}"
@@ -56,22 +144,14 @@ _sync_ebuild_repository() {
         log_info "Updating ${repo_name} in ${repo_dir}"
         if _can_sync_repo_as_portage "${parent_dir}" \
             && _is_portage_owned_repo "${repo_dir}"; then
-            (
-                cd "${parent_dir}" \
-                    && GIT_CONFIG_GLOBAL=/dev/null \
-                        HOME=/nonexistent \
-                        XDG_CONFIG_HOME=/nonexistent \
-                        setpriv --clear-groups --regid=250 --reuid=250 \
-                        git -C "${repo_dir}" fetch --depth 1 --no-tags origin \
-                    && GIT_CONFIG_GLOBAL=/dev/null \
-                        HOME=/nonexistent \
-                        XDG_CONFIG_HOME=/nonexistent \
-                        setpriv --clear-groups --regid=250 --reuid=250 \
-                        git -C "${repo_dir}" -c checkout.workers=0 \
-                            reset --hard FETCH_HEAD
-            )
+            git_network_retry --portage-dir "${parent_dir}" -- \
+                -C "${repo_dir}" fetch --depth 1 --no-tags origin \
+                && _run_portage_git "${parent_dir}" \
+                    -C "${repo_dir}" -c checkout.workers=0 \
+                    reset --hard FETCH_HEAD
         else
-            git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
+            git_network_retry -- \
+                -C "${repo_dir}" -c safe.directory="${repo_dir}" \
                 fetch --depth 1 --no-tags origin \
                 && git -C "${repo_dir}" -c safe.directory="${repo_dir}" \
                     -c checkout.workers=0 reset --hard FETCH_HEAD || return 1
@@ -82,18 +162,14 @@ _sync_ebuild_repository() {
     else
         log_info "Cloning ${repo_url} into ${repo_dir}"
         if _can_sync_repo_as_portage "${parent_dir}"; then
-            (
-                cd "${parent_dir}" \
-                    && GIT_CONFIG_GLOBAL=/dev/null \
-                        HOME=/nonexistent \
-                        XDG_CONFIG_HOME=/nonexistent \
-                        setpriv --clear-groups --regid=250 --reuid=250 \
-                        git -c checkout.workers=0 clone \
-                            --depth 1 --no-tags --quiet \
-                            "${repo_url}" "${repo_dir}"
-            )
+            git_network_retry --portage-dir "${parent_dir}" \
+                --remove-dir "${repo_dir}" -- \
+                -c checkout.workers=0 clone \
+                --depth 1 --no-tags --quiet \
+                "${repo_url}" "${repo_dir}"
         else
-            git -c checkout.workers=0 clone --depth 1 --no-tags --quiet \
+            git_network_retry --remove-dir "${repo_dir}" -- \
+                -c checkout.workers=0 clone --depth 1 --no-tags --quiet \
                 "${repo_url}" "${repo_dir}" || return 1
             if (( EUID == 0 )); then
                 chown --recursive 250:250 "${repo_dir}"

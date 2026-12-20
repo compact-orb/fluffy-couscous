@@ -790,6 +790,7 @@ stat --format="%u:%g" "{dst_repo}/.git/HEAD"
                 setpriv_text = setpriv_log.read_text(encoding="utf-8")
                 self.assertIn(
                     "--clear-groups --regid=250 --reuid=250 git "
+                    "-c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "
                     "-c checkout.workers=0 clone --depth 1 --no-tags --quiet",
                     setpriv_text,
                 )
@@ -1010,6 +1011,71 @@ _sync_ebuild_repository "demo" "file://{origin}" "{dst_repo}"
             self.assertIn(
                 "-c checkout.workers=0 reset --hard FETCH_HEAD", git_text
             )
+
+    def test_sync_retries_transient_clone_partial_dir_and_fetch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            origin = root / "origin"
+            dst_repo = root / "dst" / "demo"
+            dst_repo.parent.mkdir()
+            state_dir = root / "state"
+            state_dir.mkdir()
+            git_log = root / "git.log"
+
+            _init_local_git_repo(origin)
+
+            script = f"""
+required_commands=()
+source "{COMMON_SH}"
+export GIT_RETRY_MAX_ATTEMPTS=3
+export GIT_RETRY_DELAY=0
+export GIT_HTTP_LOW_SPEED_LIMIT=2048
+export GIT_HTTP_LOW_SPEED_TIME=45
+git() {{
+    printf "%s\\n" "$*" >> "{git_log}"
+    local subcmd=""
+    local -a args=("${{@}}")
+    local i=0
+    while (( i < ${{#args[@]}} )); do
+        case "${{args[i]}}" in
+            -c|-C)
+                i=$(( i + 2 ))
+                ;;
+            *)
+                subcmd="${{args[i]}}"
+                break
+                ;;
+        esac
+    done
+    if [[ "${{subcmd}}" == "clone" && ! -f "{state_dir}/clone_failed" ]]; then
+        : > "{state_dir}/clone_failed"
+        mkdir --parents "{dst_repo}/.git"
+        printf 'partial\\n' > "{dst_repo}/partial.txt"
+        return 128
+    fi
+    if [[ "${{subcmd}}" == "fetch" && ! -f "{state_dir}/fetch_failed" ]]; then
+        : > "{state_dir}/fetch_failed"
+        return 128
+    fi
+    command git "${{@}}"
+}}
+_sync_ebuild_repository "demo" "file://{origin}" "{dst_repo}"
+_sync_ebuild_repository "demo" "file://{origin}" "{dst_repo}"
+"""
+            res = run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertFalse((dst_repo / "partial.txt").exists())
+            self.assertTrue((dst_repo / "README").is_file())
+            self.assertIn("attempt 1/3", res.stderr)
+
+            git_lines = git_log.read_text(encoding="utf-8").splitlines()
+            clone_lines = [line for line in git_lines if " clone " in line]
+            fetch_lines = [line for line in git_lines if " fetch " in line]
+            self.assertEqual(len(clone_lines), 2, msg=git_lines)
+            self.assertEqual(len(fetch_lines), 2, msg=git_lines)
+            for line in clone_lines + fetch_lines:
+                self.assertIn("-c http.lowSpeedLimit=2048", line)
+                self.assertIn("-c http.lowSpeedTime=45", line)
 
 
 if __name__ == "__main__":
