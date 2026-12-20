@@ -543,9 +543,9 @@ done
 
 # 9. Composite action passes --skip-binhost-fix by default
 if ! grep --quiet 'args+=(--skip-binhost-fix)' \
-    "${REPO_ROOT}/.github/actions/run-resumable-attempt/action.yml"; then
+    "${REPO_ROOT}/.github/actions/run-resumable-attempt/run-attempt.sh"; then
     printf 'FAIL: %s missing --skip-binhost-fix\n' \
-        'run-resumable-attempt/action.yml' >&2
+        'run-resumable-attempt/run-attempt.sh' >&2
     exit 1
 fi
 

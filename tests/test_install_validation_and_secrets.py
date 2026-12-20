@@ -58,6 +58,7 @@ REQUIRED_MOCK_TOOLS = (
     "mount",
     "mv",
     "openssl",
+    "partx",
     "paste",
     "pivot_root",
     "python3",
@@ -81,6 +82,20 @@ REQUIRED_MOCK_TOOLS = (
 )
 
 
+def _find_block_device() -> Path | None:
+    """Return any existing block device in /dev for -b symlink checks."""
+    dev_dir = Path("/dev")
+    if not dev_dir.is_dir():
+        return None
+    for entry in sorted(dev_dir.iterdir()):
+        try:
+            if stat.S_ISBLK(entry.stat().st_mode):
+                return entry
+        except OSError:
+            continue
+    return None
+
+
 class TestInstallerValidationAndSecrets(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="install-sec-test-"))
@@ -93,6 +108,10 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         self.call_log = self.tmp / "calls.log"
         self.fake_drive = self.tmp / "fake-drive"
         self.fake_drive.write_text("", encoding="utf-8")
+        blk_dev = _find_block_device()
+        if blk_dev is not None:
+            for suffix in ("1", "2"):
+                (self.tmp / f"fake-drive{suffix}").symlink_to(blk_dev)
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -115,6 +134,7 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         for tool in (
             "wipefs",
             "sfdisk",
+            "partx",
             "udevadm",
             "cryptsetup",
             "mkfs.fat",
@@ -529,6 +549,62 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
         script_text = INSTALL_SCRIPT.read_text(encoding="utf-8")
         self.assertIn('--user-group -- "${USERNAME}"', script_text)
         self.assertIn('passwd --stdin -- "${USERNAME}"', script_text)
+
+    def test_install_uses_shared_namespace_and_partition_wait(self) -> None:
+        script_text = INSTALL_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn(
+            'reexec_private_mount_namespace "_INSTALL_UNSHARED" "$0" "${@}"',
+            script_text,
+        )
+        self.assertNotIn("exec unshare --mount", script_text)
+        self.assertIn("wait_for_partition_devices", script_text)
+        self.assertLess(
+            script_text.index('sfdisk "${INSTALL_DRIVE}"'),
+            script_text.index("wait_for_partition_devices"),
+        )
+        self.assertLess(
+            script_text.index("wait_for_partition_devices"),
+            script_text.index("cryptsetup luksFormat"),
+        )
+        self.assertLess(
+            script_text.index("wait_for_partition_devices"),
+            script_text.index('mkfs.fat -F 32 "${BOOT_PARTITION}"'),
+        )
+
+        # Verify mocked run invokes partx --update and fails closed when
+        # partition block devices never appear.
+        missing_drive = self.tmp / "missing-drive"
+        missing_drive.write_text("", encoding="utf-8")
+        pw_file = self.tmp / "pw-wait.txt"
+        pw_file.write_text("secret-pw\n", encoding="utf-8")
+        self._install_base_mocks()
+        res = self._run_install(
+            [
+                "--profile",
+                "automatic-journey:amd64/x86-64-v3/gnome",
+                "--drive",
+                str(missing_drive),
+                "--swap",
+                "0",
+                "--user",
+                "validuser",
+                "--password-file",
+                str(pw_file),
+            ],
+            as_root=True,
+            extra_env={
+                "PARTITION_READY_TIMEOUT_SECONDS": "0",
+                "_PARTITION_READY_POLL_INTERVAL": "0.05",
+            },
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "Timed out waiting for partition block devices", res.stderr
+        )
+        calls = self.call_log.read_text(encoding="utf-8")
+        self.assertIn(f"partx --update {missing_drive}", calls)
+        self.assertNotIn("mkfs.fat", calls)
+        self.assertNotIn("cryptsetup", calls)
 
 
 if __name__ == "__main__":

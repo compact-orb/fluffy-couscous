@@ -135,6 +135,48 @@ class TestHelpTextAndAlignment(unittest.TestCase):
                 self.assertRegex(out, r"IMAGE_USER\s+.+\(required\)")
                 self.assertRegex(out, r"IMAGE_SSH_PUBLIC_KEY\s+.+\(required\)")
 
+    def test_cli_parse_double_dash_allows_bare_and_rejects_trailing(
+        self,
+    ) -> None:
+        cli_sh = REPO_ROOT / "lib" / "common" / "cli.sh"
+        harness = (
+            f'set -euo pipefail\nsource "{cli_sh}"\n'
+            'cli_define_option "PROFILE" "-p|--profile" "Profile" 1\n'
+            'cli_parse "$@"\n'
+            'printf "PROFILE=%s\\n" "${PROFILE}"\n'
+        )
+        ok_res = subprocess.run(
+            ["bash", "-c", harness, "test-cli", "--profile", "p1", "--"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(ok_res.returncode, 0, msg=ok_res.stderr)
+        self.assertEqual(ok_res.stdout.strip(), "PROFILE=p1")
+
+        cases = (
+            (["--profile", "p1", "--", "extra"], "extra"),
+            (
+                ["--profile", "p1", "--", "--unknown", "extra"],
+                "--unknown",
+            ),
+            (["--profile", "p1", "--", ""], ""),
+        )
+        for argv, unexpected in cases:
+            with self.subTest(argv=argv):
+                res = subprocess.run(
+                    ["bash", "-c", harness, "test-cli", *argv],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 1)
+                self.assertIn(
+                    f"Error: Unexpected argument '{unexpected}'",
+                    res.stderr,
+                )
+                self.assertIn("Usage:", res.stderr)
+
 
 class TestCloudBuilderEnvErrors(unittest.TestCase):
     def setUp(self) -> None:

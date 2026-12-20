@@ -131,7 +131,7 @@ class TestImageBuilderAndFifoHelpers(unittest.TestCase):
             f'printf "%s\\n" "$*" > "{log_file}"',
         )
         script = f"""
-{bash_prelude(include_build=True)}
+{bash_prelude()}
 reexec_private_mount_namespace "_TEST_GUARD" "/opt/script.sh" "--profile" "p"
 """
         res = self._run_bash(script)
@@ -150,7 +150,7 @@ reexec_private_mount_namespace "_TEST_GUARD" "/opt/script.sh" "--profile" "p"
         self.assertFalse(log_file.exists())
 
         bad_script = f"""
-{bash_prelude(include_build=True)}
+{bash_prelude()}
 reexec_private_mount_namespace "1BAD;VAR" "/opt/script.sh"
 """
         res_bad = self._run_bash(bad_script)

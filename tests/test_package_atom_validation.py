@@ -370,52 +370,106 @@ printf '0\\n' > {shlex.quote(str(exit_file))}
         self.assertEqual(raw_args[c_idx + 3], str(tricky_root.resolve()))
 
     def test_composite_action_validates_atoms_before_sudo(self) -> None:
+        run_attempt_sh = ATTEMPT_ACTION_YML.parent / "run-attempt.sh"
         action_text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
-        self.assertIn("validate_package_atoms()", action_text)
+        script_text = run_attempt_sh.read_text(encoding="utf-8")
+
         self.assertIn(
-            'validate_package_atoms "${pkgs}" "packages"', action_text
+            '"${{ github.action_path }}/run-attempt.sh"', action_text
+        )
+        self.assertNotIn("validate_package_atoms()", action_text)
+        self.assertNotIn("validate_package_atoms()", script_text)
+        self.assertIn("source lib/common.sh", script_text)
+        self.assertIn(
+            'validate_package_atoms "${pkgs}" "packages"', script_text
         )
         self.assertIn(
-            'validate_package_atoms "${pre_pkgs}" "pre_packages"', action_text
+            'validate_package_atoms "${pre_pkgs}" "pre_packages"', script_text
         )
         self.assertIn(
             'validate_package_atoms "${exclude_pkgs}" "usepkg_exclude"',
-            action_text,
+            script_text,
         )
 
-        # Extract normalize_atoms and validate_package_atoms from action.yml
-        # and verify they reject an injection payload.
-        match = re.search(
-            r"(        normalize_atoms\(\) \{.*?        \})\n\n        args=",
-            action_text,
-            re.DOTALL,
+        # Execute run-attempt.sh directly with a shimmed sudo to verify
+        # malicious package atoms fail before sudo bin/build.sh runs.
+        bin_dir = self.tmp / "atom-bin"
+        bin_dir.mkdir()
+        sudo_log = self.tmp / "sudo-calls.log"
+        sudo_shim = bin_dir / "sudo"
+        sudo_shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ "${1:-}" == "mkdir" ]]; then exit 0; fi\n'
+            'if [[ "${1:-}" == --preserve-env=* ]]; then shift; fi\n'
+            f'printf "%s\\n" "$*" >> "{sudo_log}"\n',
+            encoding="utf-8",
         )
-        self.assertIsNotNone(
-            match, msg="Could not locate helper functions in action.yml"
-        )
-        assert match is not None
-        helpers = "\n".join(
-            line[8:] if line.startswith("        ") else line
-            for line in match.group(1).splitlines()
+        sudo_shim.chmod(0o755)
+
+        gh_out = self.tmp / "gh-output"
+        gh_out.write_text("", encoding="utf-8")
+        resume_file = self.tmp / "resume-stage"
+        base_env = os.environ.copy()
+        base_env.update(
+            {
+                "ALLOW_RESUME_SAVE": "true",
+                "ATTEMPT_NUM": "1",
+                "BINPKGS_HOST_DIR": "",
+                "BUILD_TIMEOUT": "330m",
+                "BUILD_USEPKG_EXCLUDE": "",
+                "CLEAN_BINPKGS": "false",
+                "CRIU_CPU_CLAMP": "auto",
+                "FIX_BINHOST": "true",
+                "GITHUB_HOSTED": "false",
+                "GITHUB_OUTPUT": str(gh_out),
+                "GITHUB_RUN_ID": "12345",
+                "INPUT_PRE_PACKAGES": "",
+                "JOB_START_TIME": "1700000000",
+                "MODE": "build",
+                "NO_JOBS": "false",
+                "PATH": f"{bin_dir}:{base_env.get('PATH', '')}",
+                "RESUME_ENCRYPTION_KEY": "k",
+                "RESUME_STAGE_FILE": str(resume_file),
+                "S3_SECRET_ACCESS_KEY": "k",
+                "SECUREBOOT_KEY": "k",
+                "SEED_ARCH": "",
+                "SEED_NAME": "",
+                "SEED_STAGE": "",
+                "SIGNING_KEY": "k",
+                "SKIP_SYSTEM": "false",
+                "SUDO_PRESERVE_ENV": "SIGNING_KEY,S3_SECRET_ACCESS_KEY",
+                "TARGET_PROFILE": "automatic-journey:amd64/x86-64-v3/gnome",
+                "WORKAROUND": "false",
+            }
         )
 
-        bad = self._run_bash(
-            "set -euo pipefail\n"
-            + helpers
-            + '\npkgs="$(normalize_atoms "app-misc/hello; touch /tmp/x")"\n'
-            + 'validate_package_atoms "${pkgs}" "packages"\n'
+        bad_env = dict(base_env)
+        bad_env["INPUT_PACKAGES"] = f"app-misc/hello; touch {self.tmp}/x"
+        bad = subprocess.run(
+            [str(run_attempt_sh)],
+            cwd=str(REPO_ROOT),
+            env=bad_env,
+            capture_output=True,
+            check=False,
+            text=True,
         )
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("ERROR:", bad.stderr)
+        self.assertFalse(sudo_log.exists())
 
-        good = self._run_bash(
-            "set -euo pipefail\n"
-            + helpers
-            + '\npkgs="$(normalize_atoms '
-            + '">=app-misc/hello-2.10:0 # comment\n@world")"\n'
-            + 'validate_package_atoms "${pkgs}" "packages"\n'
+        good_env = dict(base_env)
+        good_env["INPUT_PACKAGES"] = ">=app-misc/hello-2.10:0 # comment\n@world"
+        good = subprocess.run(
+            [str(run_attempt_sh)],
+            cwd=str(REPO_ROOT),
+            env=good_env,
+            capture_output=True,
+            check=False,
+            text=True,
         )
         self.assertEqual(good.returncode, 0, msg=good.stderr)
+        sudo_out = sudo_log.read_text(encoding="utf-8")
+        self.assertIn("--packages=>=app-misc/hello-2.10:0  @world", sudo_out)
 
 
 if __name__ == "__main__":

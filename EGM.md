@@ -190,10 +190,11 @@ flowchart TD
 ## System Verification
 
 - Local entrypoint (`./lint.sh`): enforces `bash -n`, `shellcheck`, zero tabs,
-  `<=80` columns, 4-space indentation, workflow/action YAML parsing, and runs
-  the full offline Python (via `tests/run_tests.py`) and Bash test suites
-  (`./lint.sh --lint-only` runs static checks only; `tests/test_lint.py`
-  covers `lint.sh` style rules).
+  `<=80` columns, 4-space indentation across all `*.sh` (including colocated
+  `.github/actions/*/*.sh` scripts), workflow/action YAML parsing with inline
+  `run:` `bash -n`/width/tab checks, and runs the full offline Python (via
+  `tests/run_tests.py`) and Bash test suites (`./lint.sh --lint-only` runs
+  static checks only; `tests/test_lint.py` covers `lint.sh` style rules).
 - Automated CI (`.github/workflows/ci.yml`): runs on every `pull_request` and
   `push` to `main` on `ubuntu-26.04` without secrets, executing
   `./lint.sh --lint-only`, the parallel offline Python runner

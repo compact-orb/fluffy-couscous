@@ -569,13 +569,18 @@ class TestPortageNiceAndWorkflows(unittest.TestCase):
                     self.assertNotIn("jobs: ${{ inputs.jobs }}", text)
 
         action_text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        run_attempt_text = (
+            ATTEMPT_ACTION_YML.parent / "run-attempt.sh"
+        ).read_text(encoding="utf-8")
         self.assertIn(
             "NO_JOBS: ${{ fromJson(inputs.config).no_jobs }}", action_text
         )
         self.assertNotIn("ENABLE_JOBS", action_text)
-        self.assertIn('if [[ "${NO_JOBS}" == "true" ]]; then', action_text)
-        self.assertIn("args+=(--no-jobs)", action_text)
-        self.assertNotIn("args+=(--jobs)", action_text)
+        self.assertIn(
+            'if [[ "${NO_JOBS}" == "true" ]]; then', run_attempt_text
+        )
+        self.assertIn("args+=(--no-jobs)", run_attempt_text)
+        self.assertNotIn("args+=(--jobs)", run_attempt_text)
 
 
 if __name__ == "__main__":

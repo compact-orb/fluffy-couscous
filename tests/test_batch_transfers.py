@@ -1327,18 +1327,20 @@ upload_to_storageto "{img}"
             bootstrap_text,
         )
 
-        action_text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
-        self.assertIn("s3_rclone_copy_files", action_text)
-        self.assertIn("s3_rclone cat", action_text)
+        restore_text = (
+            ATTEMPT_ACTION_YML.parent / "restore-resume.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("s3_rclone_copy_files", restore_text)
+        self.assertIn("s3_rclone cat", restore_text)
         self.assertNotIn(
-            'for file in "${image_filename}" "${sig_filename}"', action_text
+            'for file in "${image_filename}" "${sig_filename}"', restore_text
         )
-        copy_pos = action_text.index("s3_rclone_copy_files")
-        verify_pos = action_text.index("verify_file")
-        extract_pos = action_text.index(
+        copy_pos = restore_text.index("s3_rclone_copy_files")
+        verify_pos = restore_text.index("verify_file")
+        extract_pos = restore_text.index(
             'sudo tar --directory="/tmp/resume-extract" --extract'
         )
-        move_pos = action_text.index(
+        move_pos = restore_text.index(
             "sudo mv --force /tmp/resume-extract/btrfs.img /btrfs.img"
         )
         self.assertLess(copy_pos, verify_pos)

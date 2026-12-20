@@ -44,7 +44,8 @@ jobs:
       - name: Run Python Unit Tests
         run: |
           set +e
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py 2>&1 | tee /tmp/unittest.log
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py \
+            2>&1 | tee /tmp/unittest.log
           rc=${PIPESTATUS[0]}
           set -e
           if (( rc != 0 )); then
