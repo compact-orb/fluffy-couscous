@@ -58,6 +58,16 @@ def _create_fixture_repos(base_dir: Path) -> dict[str, int]:
     return inodes
 
 
+def _traversable_tempdir() -> Path:
+    """Return a world-traversable base temp directory for setpriv tests."""
+    base = Path(tempfile.gettempdir()).resolve()
+    while base != base.parent and not all(
+        p.stat().st_mode & 0o001 for p in (base, *base.parents)
+    ):
+        base = base.parent
+    return base
+
+
 def _can_run_as_root() -> bool:
     """Return True if already root or passwordless sudo is available."""
     if os.geteuid() == 0:
@@ -740,7 +750,7 @@ persist_ebuild_repositories "{target_root}" "copy" "{src}"
         if not _can_run_as_root():
             self.skipTest("Requires root or passwordless sudo")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=_traversable_tempdir()) as tmp:
             root = Path(tmp)
             root.chmod(0o755)
             origin = root / "origin"
@@ -801,7 +811,7 @@ stat --format="%u:%g" "{dst_repo}/.git/HEAD"
         if not _can_run_as_root():
             self.skipTest("Requires root or passwordless sudo")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=_traversable_tempdir()) as tmp:
             root = Path(tmp)
             root.chmod(0o755)
             origin = root / "origin"

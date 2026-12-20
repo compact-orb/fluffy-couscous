@@ -44,7 +44,6 @@ def run_module(module: str) -> ModuleResult:
     """Execute one unittest module in an isolated temp and GPG environment."""
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="fc-") as tmp_dir:
-        os.chmod(tmp_dir, 0o755)
         env = os.environ.copy()
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["TMPDIR"] = tmp_dir
