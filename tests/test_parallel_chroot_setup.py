@@ -60,6 +60,7 @@ class TestParallelChrootSetupBehavior(unittest.TestCase):
             )
             script = f"""
 {prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
+_BINPKG_REFRESH_POLL_INTERVAL="0.05"
 _repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
 readonly _ebuild_repositories_loaded=1
 
@@ -125,12 +126,15 @@ install_secureboot_keys() {{
     printf "install_secureboot\\n" >> "{events_log}"
 }}
 
+t_start="${{EPOCHREALTIME}}"
 prepare_chroot_environment \\
     --gpg-key \\
     --portage-conf "stage3" \\
     --secureboot-keys \\
     "{target_root}" "automatic-journey:amd64/x86-64-v3/gnome"
+t_end="${{EPOCHREALTIME}}"
 
+printf "t_start=%s\\nt_end=%s\\n" "${{t_start}}" "${{t_end}}" >> "{state_log}"
 printf "downloaded=%s\\n" "${{_ebuild_repositories_downloaded:-0}}" \\
     >> "{state_log}"
 printf "binpkg_mounts=%s\\n" "${{_active_binpkg_mounts[*]}}" >> "{state_log}"
@@ -138,11 +142,17 @@ printf "binpkg_chroot_mounts=%s\\n" "${{_active_binpkg_chroot_mounts[*]}}" \\
     >> "{state_log}"
 printf "registered=%s\\n" "${{_registered_mount_arrays[*]}}" >> "{state_log}"
 """
-            start = time.monotonic()
             res = run_bash(script)
-            elapsed = time.monotonic() - start
 
             self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+            state = state_log.read_text(encoding="utf-8")
+            timing = dict(
+                line.split("=", 1)
+                for line in state.splitlines()
+                if line.startswith(("t_start=", "t_end="))
+            )
+            elapsed = float(timing["t_end"]) - float(timing["t_start"])
 
             # Three 0.35s phases sequentially would take >= 1.05s.
             # Concurrent execution must complete strictly faster than the sum.
@@ -175,7 +185,6 @@ printf "registered=%s\\n" "${{_registered_mount_arrays[*]}}" >> "{state_log}"
             self.assertLess(gpg_idx, sb_idx)
             self.assertLess(sb_idx, overlay_idx)
 
-            state = state_log.read_text(encoding="utf-8")
             lowerdir = f"{host_binpkgs}/lower"
             mergeddir = f"{host_binpkgs}/merged"
             binpkgs_dir = f"{target_root}/var/cache/binpkgs"
@@ -410,6 +419,7 @@ finish_binary_packages_mount "{stage_dir}"
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
             events_log = root / "events.log"
+            timing_log = root / "timing.log"
 
             phase_sleep = 0.6
             prelude = base_s3_prelude(
@@ -467,14 +477,20 @@ install_secureboot_keys() {{
     printf "install_secureboot\\n" >> "{events_log}"
 }}
 
+t_start="${{EPOCHREALTIME}}"
 prepare_stage_environment \\
     "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "run-123"
+t_end="${{EPOCHREALTIME}}"
+printf "%s %s\\n" "${{t_start}}" "${{t_end}}" > "{timing_log}"
 """
-            start = time.monotonic()
             res = run_bash(script)
-            elapsed = time.monotonic() - start
 
             self.assertEqual(res.returncode, 0, msg=res.stderr)
+            t_start, t_end = (
+                float(x)
+                for x in timing_log.read_text(encoding="utf-8").split()
+            )
+            elapsed = t_end - t_start
             self.assertLess(
                 elapsed,
                 phase_sleep * 1.8,
@@ -993,6 +1009,7 @@ prepare_stage_environment \\
                 f"rclone {lowerdir} fuse.rclone ro 0 0\n", encoding="utf-8"
             )
             done_marker = root / "refresh.done"
+            timing_log = root / "timing.log"
             phase_sleep = 0.35
 
             prelude = bash_prelude(
@@ -1004,6 +1021,7 @@ prepare_stage_environment \\
 {prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _BINPKG_REFRESH_POLL_INTERVAL="0.05"
 
+t_start="${{EPOCHREALTIME}}"
 # Simulate async vfs/refresh running in background during snapshot restore.
 ( sleep {phase_sleep}; : > "{done_marker}" ) &
 bg_refresh_pid="$!"
@@ -1039,11 +1057,16 @@ install_secureboot_keys() {{ :; }}
 prepare_stage_environment \\
     "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "run-123"
 wait "${{bg_refresh_pid}}"
+t_end="${{EPOCHREALTIME}}"
+printf "%s %s\\n" "${{t_start}}" "${{t_end}}" > "{timing_log}"
 """
-            start = time.monotonic()
             res = run_bash(script)
-            elapsed = time.monotonic() - start
             self.assertEqual(res.returncode, 0, msg=res.stderr)
+            t_start, t_end = (
+                float(x)
+                for x in timing_log.read_text(encoding="utf-8").split()
+            )
+            elapsed = t_end - t_start
             # Sequential restore (0.35s) + refresh (0.35s) would take >= 0.70s.
             self.assertLess(
                 elapsed,
@@ -1158,6 +1181,7 @@ printf "profile_after_remount=%s\\n" "${{_binpkg_mount_profile}}" \\
                 proc_mounts = root / "proc_mounts"
                 proc_mounts.write_text("", encoding="utf-8")
                 events_log = root / "events.log"
+                timing_log = root / "timing.log"
                 early_cmd = (
                     'start_binary_packages_mount '
                     '"automatic-journey:amd64/x86-64-v3/gnome"'
@@ -1171,6 +1195,7 @@ printf "profile_after_remount=%s\\n" "${{_binpkg_mount_profile}}" \\
                 )
                 script = f"""
 {prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
+_BINPKG_REFRESH_POLL_INTERVAL="0.05"
 _repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
 readonly _ebuild_repositories_loaded=1
 
@@ -1218,6 +1243,7 @@ mount_repos() {{
     printf "mount_repos\\n" >> "{events_log}"
 }}
 
+t_start="${{EPOCHREALTIME}}"
 {early_cmd}
 
 printf "start disk_setup\\n" >> "{events_log}"
@@ -1230,11 +1256,16 @@ printf "end disk_setup\\n" >> "{events_log}"
 prepare_chroot_environment \\
     --portage-conf "install" \\
     "{target_root}" "automatic-journey:amd64/x86-64-v3/gnome"
+t_end="${{EPOCHREALTIME}}"
+printf "%s %s\\n" "${{t_start}}" "${{t_end}}" > "{timing_log}"
 """
-                start = time.monotonic()
                 res = run_bash(script)
-                elapsed = time.monotonic() - start
                 self.assertEqual(res.returncode, 0, msg=res.stderr)
+                t_start, t_end = (
+                    float(x)
+                    for x in timing_log.read_text(encoding="utf-8").split()
+                )
+                elapsed = t_end - t_start
                 events = events_log.read_text(encoding="utf-8").splitlines()
                 return elapsed, events, target_root, host_binpkgs
 
@@ -1368,7 +1399,7 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
             REPO_ROOT / "lib" / "build" / "lifecycle.sh"
         ).read_text(encoding="utf-8")
         binpkgs_text = (
-            REPO_ROOT / "lib" / "build" / "binpkgs.sh"
+            REPO_ROOT / "lib" / "build" / "binpkgs-mount.sh"
         ).read_text(encoding="utf-8")
         self.assertIn("prepare_chroot_environment \\", lifecycle_text)
         self.assertIn("start_binary_packages_mount()", binpkgs_text)

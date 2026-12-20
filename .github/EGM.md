@@ -77,7 +77,7 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
     `build/.<stage>.criu` state persist across runner attempts without
     shadowing `/usr/local/bin`.
   - **Resume restore (`attempt > 1`, `restore-resume.sh`)**: sources
-    `lib/common.sh` and `lib/build/binpkgs.sh`; pre-warms root-owned
+    `lib/common.sh` and `lib/build/binpkgs-mount.sh`; pre-warms root-owned
     `rclone mount --daemon` + async `rclone rc vfs/refresh` under
     `/tmp/fluffy-binpkgs.XXXXXX` via shared `prewarm_binary_packages_mount` for
     `build`, `update`, and `bootstrap` `stage3`/`stage3-init`; downloads only
