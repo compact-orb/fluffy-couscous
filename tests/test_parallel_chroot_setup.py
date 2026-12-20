@@ -1481,16 +1481,23 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
         )
 
     def test_disk_image_builders_start_binpkg_mount_after_unshare(self) -> None:
+        resources_sh_text = (
+            REPO_ROOT / "lib" / "common" / "resources.sh"
+        ).read_text(encoding="utf-8")
+        reexec_start = resources_sh_text.index(
+            "reexec_private_mount_namespace() {"
+        )
+        reexec_end = resources_sh_text.index("\n}\n", reexec_start)
+        self.assertIn(
+            "unshare --mount --propagation private",
+            resources_sh_text[reexec_start:reexec_end],
+        )
+
         images_sh_text = (
             REPO_ROOT / "lib" / "build" / "images.sh"
         ).read_text(encoding="utf-8")
-        reexec_start = images_sh_text.index(
-            "reexec_private_mount_namespace() {"
-        )
-        reexec_end = images_sh_text.index("\n}\n", reexec_start)
-        self.assertIn(
-            "unshare --mount --propagation private",
-            images_sh_text[reexec_start:reexec_end],
+        self.assertNotIn(
+            "reexec_private_mount_namespace() {", images_sh_text
         )
 
         self.assertIn("truncate ", images_sh_text)

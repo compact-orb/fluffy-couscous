@@ -573,6 +573,42 @@ prepare_stage_environment "{stage_dir}" "gentoo:amd64" 1 "run-123"
         self.assertNotEqual(resumed.returncode, 0)
         self.assertIn("CRIU checkpoint not found", resumed.stderr)
 
+    def test_prepare_stage_environment_returns_without_exiting_shell(
+        self,
+    ) -> None:
+        stage_dir = self.tmp / "stage-ret"
+        stage_dir.mkdir()
+        script = f"""
+set -uo pipefail
+IFS=$'\\n\\t'
+required_commands=()
+source "{REPO_ROOT}/lib/common.sh"
+source "{REPO_ROOT}/lib/build.sh"
+
+rc_empty=0
+prepare_stage_environment "{stage_dir}" "gentoo:amd64" 1 "" || rc_empty=$?
+printf "EMPTY_RC=%d\\n" "${{rc_empty}}"
+
+rc_missing=0
+prepare_stage_environment "{stage_dir}" "gentoo:amd64" 1 "run-123" \\
+    || rc_missing=$?
+printf "MISSING_RC=%d\\n" "${{rc_missing}}"
+"""
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            env=self._base_env(),
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("EMPTY_RC=1", proc.stdout)
+        self.assertIn("MISSING_RC=1", proc.stdout)
+        self.assertIn(
+            "Resume requested but no resume ID provided", proc.stderr
+        )
+        self.assertIn("CRIU checkpoint not found", proc.stderr)
+
     def _run_chroot_criu_with_unshare_stub(
         self, unshare_body: str
     ) -> subprocess.CompletedProcess[str]:

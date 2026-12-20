@@ -40,7 +40,8 @@ sourced individually with no load-time traps or `readonly` mutations.
     `cli_define_env(var_name, desc, required=0)`, `cli_show_help()`,
     `cli_parse("$@")` (handles `--opt=val`, `-o=val`, `--`, `-h|--help`,
     dynamic switch column width, optional `Environment:` section, rejects
-    unknown flags/positional args/missing required options).
+    unknown flags, positional args including any trailing args after `--`, and
+    missing required options while allowing bare `--`).
 - **Filesystem (`lib/common/fs.sh`) & archives (`lib/common/archive.sh`)**:
   - Host helpers: `create_directory`, `create_nocow_directory` (best-effort
     `chattr +C` on empty directories), `remove_file`, `remove_directory`,
@@ -89,6 +90,9 @@ sourced individually with no load-time traps or `readonly` mutations.
     `get_efi_arch`, `list_profiles`, `read_package_list`,
     `resolve_profile_packages`, `resolve_pre_packages`.
 - **LIFO managed resources & hooks (`lib/common/resources.sh`)**:
+  - `reexec_private_mount_namespace(guard_var, script_path, args...)`
+    (validates `guard_var` and re-execs under
+    `unshare --mount --propagation private` when `${!guard_var:-0} != "1"`).
   - `register_mount_array(array_name)`, `managed_mount(array_name, args...)`,
     `managed_unmount_all(array_name)`.
   - `managed_cryptsetup(open|close|...)` (`close` closes only devices tracked
@@ -306,9 +310,6 @@ individually with no load-time traps or `readonly` mutations.
     blocking binary package or failure log uploads),
     `finalize_target_image(target_root, array_name, [loop_dev])`.
 - **Target image builder helpers (`lib/build/images.sh`)**:
-  - `reexec_private_mount_namespace(guard_var, script_path, args...)`
-    (validates `guard_var` and re-execs under
-    `unshare --mount --propagation private` when `${!guard_var:-0} != "1"`).
   - `scrub_target_machine_id(target_root)` (empties `/etc/machine-id` and
     removes `/var/lib/dbus/machine-id`, `/etc/hostname`, `/root/.ansible`, and
     `/etc/ssh/ssh_host_*` with `validate_chroot_path`).

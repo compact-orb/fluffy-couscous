@@ -141,6 +141,11 @@ cli_parse() {
                 ;;
             --)
                 shift
+                if (( $# > 0 )); then
+                    printf "Error: Unexpected argument '%s'\n" "${1}" >&2
+                    cli_show_help >&2
+                    exit 1
+                fi
                 break
                 ;;
             --*=* | -[a-zA-Z0-9]=*)
