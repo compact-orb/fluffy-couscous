@@ -2772,14 +2772,17 @@ finish_stage_build() {{
         seed_exit: int = 0,
         stage1_exit: int = 0,
         stage3_exit: int = 0,
+        clear_exit: int = 0,
         timeout: str = "330m",
         start_time: int | None = None,
+        use_seed_stage: bool = False,
         extra_args: list[str] | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         if start_time is None:
             start_time = int(time.time()) - 60
         repo_dir = self.tmp / (
-            f"bootstrap-{seed_exit}-{stage1_exit}-{stage3_exit}-{timeout}"
+            f"bootstrap-{seed_exit}-{stage1_exit}-{stage3_exit}-"
+            f"{clear_exit}-{int(use_seed_stage)}-{timeout}"
         )
         if repo_dir.exists():
             shutil.rmtree(repo_dir)
@@ -2845,6 +2848,7 @@ publish_resume_stage() {{ _record "publish_resume_stage" "$4"; }}
 clear_resume_stage() {{
     shift 2
     _record "clear_resume_stage" "$@"
+    return {clear_exit}
 }}
 finish_stage_build() {{
     shift 3
@@ -2854,13 +2858,17 @@ finish_stage_build() {{
         (repo_dir / "lib" / "build.sh").write_text(
             build_sh + "\n" + stubs, encoding="utf-8"
         )
+        seed_args = (
+            ["--seed-stage", "gentoo:default/linux/amd64/23.0"]
+            if use_seed_stage
+            else ["--arch", "amd64"]
+        )
         cmd = [
             "bash",
             str(repo_dir / "bin" / "bootstrap.sh"),
             "--profile",
             "gentoo:default/linux/amd64/23.0",
-            "--arch",
-            "amd64",
+            *seed_args,
             "--timeout",
             timeout,
             "--start-time",
@@ -2994,6 +3002,53 @@ handle_build_timeout "{stage_dir}" "gentoo:default/linux/amd64/23.0" \
                 "unmount_binpkgs",
             ],
         )
+
+    def test_bootstrap_handoff_clear_error_warns_and_exits_zero(
+        self,
+    ) -> None:
+        now = int(time.time())
+        cases = (
+            (
+                "seed-ready",
+                {
+                    "clear_exit": 1,
+                    "timeout": "10m",
+                    "start_time": now - 1,
+                },
+                "publish_resume_stage seed-ready",
+                "clear_resume_stage seed-update",
+                "continuing seed-ready handoff",
+            ),
+            (
+                "stage1",
+                {
+                    "stage1_exit": 124,
+                    "clear_exit": 1,
+                },
+                "publish_resume_stage stage1",
+                "clear_resume_stage seed-ready seed-update",
+                "continuing stage1 handoff",
+            ),
+            (
+                "stage3-init",
+                {
+                    "clear_exit": 1,
+                    "timeout": "10m",
+                    "start_time": now - 1,
+                    "use_seed_stage": True,
+                },
+                "publish_resume_stage stage3-init",
+                "clear_resume_stage stage1 seed-ready seed-update",
+                "continuing stage3-init handoff",
+            ),
+        )
+        for label, kwargs, expected_pub, expected_clear, expected_warn in cases:
+            with self.subTest(handoff=label):
+                res, events = self._run_bootstrap_exhaustion(**kwargs)
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                self.assertIn(expected_pub, events)
+                self.assertIn(expected_clear, events)
+                self.assertIn(expected_warn, res.stderr)
 
 
 class TestWorkaroundHardening(unittest.TestCase):
