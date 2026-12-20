@@ -36,9 +36,11 @@ sourced individually with no load-time traps or `readonly` mutations.
     `check_required_commands`.
 - **CLI parser (`lib/common/cli.sh`)**:
   - `cli_define_option(var_name, switches, desc, required=0, default="")`,
-    `cli_define_flag(var_name, switches, desc, default=0)`, `cli_show_help()`,
+    `cli_define_flag(var_name, switches, desc, default=0)`,
+    `cli_define_env(var_name, desc, required=0)`, `cli_show_help()`,
     `cli_parse("$@")` (handles `--opt=val`, `-o=val`, `--`, `-h|--help`,
-    rejects unknown flags/positional args/missing required options).
+    dynamic switch column width, optional `Environment:` section, rejects
+    unknown flags/positional args/missing required options).
 - **Filesystem (`lib/common/fs.sh`) & archives (`lib/common/archive.sh`)**:
   - Host helpers: `create_directory`, `create_nocow_directory` (best-effort
     `chattr +C` on empty directories), `remove_file`, `remove_directory`,

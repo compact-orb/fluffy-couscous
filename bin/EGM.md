@@ -231,7 +231,7 @@ All four (`bin/build-install.sh`, `bin/build-gce.sh`, `bin/build-oci.sh`,
   non-sensitive sync merge commits using `SIGNING_KEY` in an isolated ephemeral
   `GNUPGHOME`), `--unmask-file <path>` (default
   `${REPO_ROOT}/portage/stage3/package.unmask/overlays`), `--fork-url <url>`,
-  `--upstream-url <url>`, `--help`.
+  `--upstream-url <url>`, `-h|--help`.
 - Behavior: extracts `<cat>/<pkg>` matching `::<overlay>` from `--unmask-file`
   (`parse_sensitive_prefixes`, stripping operators/slots/USE flags and always
   adding `eclass`, `metadata`, and `profiles` since shared
