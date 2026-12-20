@@ -52,7 +52,9 @@ managed_unmount_all() {
 
     mounts_array_name=("${remaining_mounts[@]}")
     if (( exit_code != 0 )); then
-        log_error "Failed to unmount one or more filesystems"
+        local remaining_str
+        remaining_str="$(printf " %s" "${remaining_mounts[@]}")"
+        log_error "Failed to unmount one or more filesystems:${remaining_str}"
         return "${exit_code}"
     fi
 }

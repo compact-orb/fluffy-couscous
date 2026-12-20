@@ -313,7 +313,16 @@ UPPER_UNSAFE="${TMP_DIR}/upper_unsafe"
 mkdir --parents "${UPPER_UNSAFE}/app-misc"
 printf 'bad\n' > "${UPPER_UNSAFE}/app-misc/bad"$'\n'"name.gpkg.tar"
 reset_log
-upload_mounted_binary_packages "${TARGET_ROOT}" "${PROFILE}" "${UPPER_UNSAFE}"
+sync_fallback_out="$(upload_mounted_binary_packages \
+    "${TARGET_ROOT}" "${PROFILE}" "${UPPER_UNSAFE}")"
+if [[ "${sync_fallback_out}" != \
+    *"Delta inspection fell back to full sync for"* ]] || \
+    [[ "${sync_fallback_out}" == \
+    *"Opaque directories or unsafe paths detected in"* ]]; then
+    printf 'FAIL: unexpected sync fallback log:\n%s\n' \
+        "${sync_fallback_out}" >&2
+    exit 1
+fi
 assert_eq "$(wc --lines < "${CALL_LOG}")" "1" \
     "unsafe path must make 1 sync call"
 assert_eq "$(sed --quiet '1p' "${CALL_LOG}")" \

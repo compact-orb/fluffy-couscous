@@ -658,7 +658,7 @@ STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         self.assertNotIn("CANARY_HOST_CRIU_SYMLINK", res.stdout)
         self.assertNotIn("CANARY_HOST_CRIU_SYMLINK", res.stderr)
-        self.assertIn("Skipping unsafe chroot file:", res.stderr)
+        self.assertIn("Skipping unsafe CRIU log file:", res.stderr)
 
         self.assertTrue(captured_archive.is_file())
         listed = subprocess.run(

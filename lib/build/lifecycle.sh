@@ -324,7 +324,7 @@ handle_build_timeout() {
     local resume_id="${4}"
     local no_resume_save="${5:-0}"
 
-    log_warn "Build timed out after ${timeout}"
+    log_warn "Build timed out (${timeout} budget)"
     unmount_binary_packages_chroot
     unmount_repos
 

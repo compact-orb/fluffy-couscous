@@ -69,6 +69,7 @@ handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
             elapsed = time.monotonic() - start
 
             self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("Build timed out (330m budget)", res.stderr)
             self.assertLess(
                 elapsed,
                 phase_sleep * 1.85,

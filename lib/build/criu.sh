@@ -210,6 +210,7 @@ _tail_safe_chroot_file() {
     local path="${2}"
     local lines="${3}"
     local header="${4:-}"
+    local label="${5:-chroot file}"
 
     if _is_safe_chroot_file "${root}" "${path}"; then
         if [[ -n "${header}" ]]; then
@@ -217,7 +218,7 @@ _tail_safe_chroot_file() {
         fi
         tail --lines="${lines}" "${path}" >&2 || true
     elif [[ -e "${path}" || -L "${path}" ]]; then
-        log_warn "Skipping unsafe chroot file: ${path}"
+        log_warn "Skipping unsafe ${label}: ${path}"
     fi
 }
 
@@ -276,7 +277,8 @@ _criu_restore_chroot() {
         --tcp-close \
         --verbosity="${criu_verbosity}" \
         "${restore_args_ref[@]}"; then
-        _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/restore.log" 50
+        _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/restore.log" 50 "" \
+            "CRIU log file"
         log_error "CRIU restore failed for ${real_target_root}"
         return 1
     fi
@@ -485,7 +487,8 @@ _criu_wait_or_dump() {
         --tree "${ns_init_pid}" \
         --verbosity="${criu_verbosity}" \
         "${dump_args_ref[@]}"; then
-        _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/dump.log" 50
+        _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/dump.log" 50 "" \
+            "CRIU log file"
         force_remove "${criu_dir}"
         kill_chroot_processes "${real_target_root}" || true
         if [[ -n "${unshare_pid}" ]]; then
@@ -536,7 +539,7 @@ _criu_finalize_exit() {
         log_warn "Kernel dmesg (last 30 lines):"
         dmesg --ctime 2> /dev/null | tail --lines=30 >&2 || true
         _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/restore.log" 100 \
-            "CRIU restore log output:"
+            "CRIU restore log output:" "CRIU log file"
         _tail_safe_chroot_file "${real_target_root}" "${log_file}" 200 \
             "Chroot command log output:"
     else
