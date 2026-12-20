@@ -464,7 +464,7 @@ class TestFstabAndScriptValidation(unittest.TestCase):
         self,
     ) -> None:
         self._install_base_mocks()
-        self._write_mock("paste", "exit 0")
+        self._write_mock("paste", "cat > /dev/null\nexit 0")
         pw_file, pin_file = self._install_secret_files()
         res = self._run_as_root(
             self.work_dir / "bin" / "install.sh",

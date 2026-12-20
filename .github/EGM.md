@@ -19,9 +19,11 @@ All eleven workflows declare `permissions: contents: read`, set
 `persist-credentials: false` on every `actions/checkout@v7` step, and scope
 secrets to individual steps (no workflow-level secret `env:` or
 `secrets: inherit`); all eight dispatch workflows declare workflow-level
-`concurrency` with `cancel-in-progress: false` (reusable `workflow_call`
-workflows and `ci.yml` omit `concurrency`), and no workflow defines `schedule`
-triggers or input `choices`.
+`concurrency` with `cancel-in-progress: false`, `ci.yml` declares PR-scoped
+`concurrency` (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`),
+reusable `workflow_call` workflows omit `concurrency`, every execution job
+declares an explicit `timeout-minutes` limit, and no workflow defines
+`schedule` triggers or input `choices`.
 
 ## Interface
 
@@ -31,7 +33,8 @@ triggers or input `choices`.
   `/etc/apt/apt.conf.d/80-retries` (`Acquire::Retries "5"`,
   `Acquire::http::Timeout "30"`, `Acquire::https::Timeout "30"`,
   `DPkg::Lock::Timeout "60"`) before `eclipse-score/apt-install@c1b9a8ff`
-  across `run-resumable-attempt` and `build-{install,gce,oci,ps4}.yml`.
+  across `run-resumable-attempt` and `build-{install,gce,oci,ps4}.yml`, and
+  before `apt-get` in `ci.yml`.
 - **`setup-tools/action.yml`**:
   - Installs `rclone` (default `v1.75.2`) and optionally `storageto` (default
     `v0.5.0`; `storageto: "true"`) on `amd64` or `arm64`.
@@ -98,14 +101,14 @@ triggers or input `choices`.
     `timeout` (default `"330m"`), mode-specific inputs, and explicit
     `workflow_call` `secrets` (`SIGNING_KEY`, `S3_SECRET_ACCESS_KEY`,
     `SECUREBOOT_KEY`, `RESUME_ENCRYPTION_KEY`).
-  - `setup` runs a sparse checkout of `config` and `lib` and builds `profiles`
-    JSON (single `inputs.profile` for `bootstrap`, else `list_profiles` from
-    `config/profiles`).
-  - Parallel `prune` job (`if: ${{ inputs.github_hosted }}`, no `needs:` link
-    from `profile`) installs `rclone` (`storageto: "false"`) and prunes
-    `:s3:${S3_BUCKET_NAME}/resumes/` snapshots older than `24h` (failing closed
-    on S3 delete errors without `|| true`, with `S3_SECRET_ACCESS_KEY` scoped
-    to the `Prune Stale Snapshots` step).
+  - `setup` (`timeout-minutes: 10`) runs a sparse checkout of `config` and
+    `lib` and builds `profiles` JSON (single `inputs.profile` for `bootstrap`,
+    else `list_profiles` from `config/profiles`).
+  - Parallel `prune` job (`timeout-minutes: 15`, `if: ${{ inputs.github_hosted }}`,
+    no `needs:` link from `profile`) installs `rclone` (`storageto: "false"`)
+    and prunes `:s3:${S3_BUCKET_NAME}/resumes/` snapshots older than `24h`
+    (failing closed on S3 delete errors without `|| true`, with
+    `S3_SECRET_ACCESS_KEY` scoped to the `Prune Stale Snapshots` step).
   - `profile` fans out with `fail-fast: false` into `_resumable-profile.yml`
     with explicit `secrets:`.
 - **`_resumable-profile.yml` (`workflow_call`)**:
@@ -113,19 +116,20 @@ triggers or input `choices`.
     `config`, and explicit `workflow_call` `secrets` (`SIGNING_KEY`,
     `S3_SECRET_ACCESS_KEY`, `SECUREBOOT_KEY`, `RESUME_ENCRYPTION_KEY`); sets
     `CRIU_CPU_CLAMP: "auto"`.
-  - Chains up to 8 static jobs (`attempt-1`..`attempt-8`), gating `attempt-N`
-    on `inputs.github_hosted && inputs.max_attempts >= N &&
-    needs.attempt-(N-1).outputs.has_resume == 'true'`, routing `arm64` profiles
-    to `ubuntu-26.04-arm`, passing `allow_resume_save: ${{ inputs.max_attempts
-    > N }}` for `attempt-1`..`attempt-7` and `"false"` for `attempt-8` so the
-    final allowed attempt skips snapshot upload and fails with exit `124` on
+  - Chains up to 8 static jobs (`attempt-1`..`attempt-8`, each
+    `timeout-minutes: 360`), gating `attempt-N` on `inputs.github_hosted &&
+    inputs.max_attempts >= N && needs.attempt-(N-1).outputs.has_resume ==
+    'true'`, routing `arm64` profiles to `ubuntu-26.04-arm`, passing
+    `allow_resume_save: ${{ inputs.max_attempts > N }}` for
+    `attempt-1`..`attempt-7` and `"false"` for `attempt-8` so the final
+    allowed attempt skips snapshot upload and fails with exit `124` on
     timeout, and passing secrets via `run-resumable-attempt` inputs.
-  - `cleanup` (`always() && inputs.github_hosted`) deletes run-scoped S3 resume
-    snapshots on cancellation, on failure with `has_resume == 'true'`, or after
-    defensive `max_attempts` exhaustion with `has_resume == 'true'` (failing
-    closed on S3 delete errors without `|| true` and exiting non-zero if
-    `EXHAUSTED == 'true'`, with `S3_SECRET_ACCESS_KEY` scoped to
-    `Purge Run Snapshots`).
+  - `cleanup` (`timeout-minutes: 15`, `always() && inputs.github_hosted`)
+    deletes run-scoped S3 resume snapshots on cancellation, on failure with
+    `has_resume == 'true'`, or after defensive `max_attempts` exhaustion with
+    `has_resume == 'true'` (failing closed on S3 delete errors without
+    `|| true` and exiting non-zero if `EXHAUSTED == 'true'`, with
+    `S3_SECRET_ACCESS_KEY` scoped to `Purge Run Snapshots`).
 
 ### Dispatch & CI Workflows (`.github/workflows/`)
 
@@ -143,10 +147,10 @@ triggers or input `choices`.
   `skip_system`, `fix_binhost`, `no_jobs`, `timeout` (includes commented
   `avrea-ubuntu-26.04-32-vcpu` / `github_hosted: false` override).
 - **`build-{install,gce,oci,ps4}.yml`** (`workflow_dispatch`): each takes
-  required `profile`, routes `arm64` profiles to `ubuntu-26.04-arm` (except
-  `build-ps4.yml` fixed on `ubuntu-26.04`), sets up `setup-tools`,
-  `configure-apt-retries`, and host packages, validates `TARGET_PROFILE`
-  against `list_profiles` **before** `sudo`, and runs
+  required `profile`, sets `timeout-minutes: 180`, routes `arm64` profiles to
+  `ubuntu-26.04-arm` (except `build-ps4.yml` fixed on `ubuntu-26.04`), sets up
+  `setup-tools`, `configure-apt-retries`, and host packages, validates
+  `TARGET_PROFILE` against `list_profiles` **before** `sudo`, and runs
   `bin/build-{install,gce,oci,ps4}.sh` with explicit `SUDO_PRESERVE_ENV`
   secrets (`build-install.yml` and `build-ps4.yml` pass
   `S3_RO_SECRET_ACCESS_KEY`; `build-gce.yml` and `build-oci.yml` pass
@@ -159,11 +163,14 @@ triggers or input `choices`.
   (`stable` from `gentoo-mirror/gentoo`) and execute
   `./bin/sync-overlay.sh --sign` on `master` for `guru` (`gentoo/guru`),
   `steam-overlay` (`anyc/steam-overlay`), and `gentoo-zh` (`gentoo-zh/overlay`).
-- **`ci.yml`** (`pull_request` and `push` to `main`): runs offline on
-  `ubuntu-26.04` without secrets, installing `shellcheck` and `python3-yaml` if
-  absent, running `./lint.sh --lint-only` (`bash -n`, `shellcheck`, zero tabs,
-  `<=80` columns, 4-space indentation, and YAML parsing on
-  `.github/workflows/*.yml` and `.github/actions/*/action.yml`),
+- **`ci.yml`** (`pull_request` and `push` to `main`): declares PR-scoped
+  `concurrency` (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`)
+  and runs offline on `ubuntu-26.04` (`timeout-minutes: 15`) without secrets,
+  calling `./.github/actions/configure-apt-retries`, installing `shellcheck`
+  and `python3-yaml` with `DEBIAN_FRONTEND=noninteractive` if absent, running
+  `./lint.sh --lint-only` (`bash -n`, `shellcheck`, zero tabs, `<=80` columns,
+  4-space indentation, and YAML parsing on `.github/workflows/*.yml` and
+  `.github/actions/*/action.yml`),
   `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`,
   `./tests/test_binpkg_upload.sh`, and `./tests/test_sparse_packaging.sh`.
 
@@ -196,9 +203,16 @@ triggers or input `choices`.
   `group: s3-binhost-pipeline` at the caller level (preventing multi-attempt
   CRIU chains from interleaving), `build-{install,gce,oci,ps4}.yml` use target-
   and profile-scoped `group: build-<target>-${{ inputs.profile }}`, and
-  `sync.yml` uses `group: sync-overlays`. Reusable workflows
+  `sync.yml` uses `group: sync-overlays`. `ci.yml` declares PR-scoped
+  `concurrency` (`group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}`,
+  `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`) so
+  superseded PR runs cancel while `main` pushes complete. Reusable workflows
   (`_resumable-pipeline.yml`, `_resumable-profile.yml`) do not declare
   top-level or per-attempt `concurrency` locks.
+- **Explicit job timeouts**: Every execution job declares an explicit
+  `timeout-minutes` limit (`10` for `setup`, `15` for `ci`, `prune`, and
+  `cleanup`, `30` for `sync`, `180` for `build-{install,gce,oci,ps4}`, and
+  `360` for `attempt-1`..`attempt-8`).
 - **CRIU host compatibility**: `run-resumable-attempt` sets
   `kernel.io_uring_disabled=2` and `_resumable-profile.yml` sets
   `CRIU_CPU_CLAMP="auto"` before running resumable chroots.
@@ -219,7 +233,8 @@ triggers or input `choices`.
 - **Adding a target image workflow (`build-<target>.yml`)**: Mirror
   `build-gce.yml`: include workflow-level `concurrency`
   (`group: build-<target>-${{ inputs.profile }}`, `cancel-in-progress: false`),
-  `setup-tools` (with `storageto: "true"`), required `apt-install` host tools,
+  `timeout-minutes: 180`, `setup-tools` (with `storageto: "true"`), required
+  `apt-install` host tools,
   `TARGET_PROFILE` env-var validation against `list_profiles` before `sudo`,
   and `SUDO_PRESERVE_ENV` (`SIGNING_KEY`, `S3_SECRET_ACCESS_KEY`,
   `STORAGETO_KEY`, plus `SECUREBOOT_KEY`/`IMAGE_SSH_PUBLIC_KEY` if used);
