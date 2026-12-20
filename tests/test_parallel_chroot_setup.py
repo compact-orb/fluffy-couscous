@@ -1368,7 +1368,7 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
             REPO_ROOT / "lib" / "build" / "lifecycle.sh"
         ).read_text(encoding="utf-8")
         binpkgs_text = (
-            REPO_ROOT / "lib" / "build" / "binpkgs.sh"
+            REPO_ROOT / "lib" / "build" / "binpkgs-mount.sh"
         ).read_text(encoding="utf-8")
         self.assertIn("prepare_chroot_environment \\", lifecycle_text)
         self.assertIn("start_binary_packages_mount()", binpkgs_text)

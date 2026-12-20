@@ -65,7 +65,9 @@ for _build_module in \
     "logs.sh" \
     "keys.sh" \
     "stages.sh" \
-    "binpkgs.sh" \
+    "binpkgs-mount.sh" \
+    "binpkgs-upload.sh" \
+    "criu-timeout.sh" \
     "criu.sh" \
     "lifecycle.sh"; do
     # shellcheck disable=SC1090
