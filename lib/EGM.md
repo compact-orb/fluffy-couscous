@@ -388,7 +388,26 @@ under `lib/build/` can also be sourced individually with no load-time traps,
     `_fetch_chroot_stage_with_prefetch` and `_setup_chroot_target_config` to
     overlap stage/seed fetch, background repo cloning, and S3 binpkg
     `vfs/refresh` warmup before target-side Portage/key/OverlayFS setup),
-    `prepare_stage_environment`.
+    `prepare_stage3_mounts_and_keys` (overlaps `start_binary_packages_mount`
+    with optional `stage3` `create_directory` + `configure_portage`,
+    `mount_repos`, `install_portage_gpg_key`, and `install_secureboot_keys`,
+    cancelling the background binpkg mount on any error before
+    `finish_binary_packages_mount`), `prepare_stage_environment` (delegates its
+    resume branch to `prepare_stage3_mounts_and_keys`).
+  - `handle_bootstrap_timeout`: accepts `target_dir`, `profile`, `timeout`,
+    `resume_id`, `no_resume_save` (default `0`), `phase_label`, `resume_stage`,
+    and optional `prior_stages...`; when `resume_id` is set and
+    `no_resume_save=0`, fails closed on `unmount_repos` before
+    `publish_resume_stage`, clears any `prior_stages` with a warning guard, and
+    exits `0`; on non-publish timeout exits (`no_resume_save=1` or empty
+    `resume_id`), guards `unmount_repos` with a warning, clears `resume_stage`
+    and `prior_stages` when `no_resume_save=1` and `resume_id` is set, and
+    exits `124`.
+  - `handle_bootstrap_failure`: accepts `target_dir`, `profile`, `resume_id`,
+    `exit_code`, and optional `resume_stages...`; wraps `clear_resume_stage`,
+    `unmount_repos`, `unmount_signing_keys`, `upload_portage_failure_logs`, and
+    `force_remove` on `target_dir` and its CRIU directory in warning guards,
+    then exits with the original `exit_code`.
   - `handle_build_timeout`: accepts `stage_dir`, `profile`, `timeout`,
     `resume_id`, and optional `no_resume_save` defaulting to `0`; detaches
     chroot binpkg bind mount and repos first, overlaps background

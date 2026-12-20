@@ -194,39 +194,12 @@ if [[ "${resume_phase}" != "stage3" && \
             chroot_run "${SEED_DIR}" "${seed_cmd}" || seed_exit="${?}"
 
         if (( seed_exit == 124 )); then
-            log_warn "Seed update timed out (${TIMEOUT} budget)"
-            unmount_repos
-            if [[ -n "${RESUME_ID}" ]] && (( NO_RESUME_SAVE == 0 )); then
-                publish_resume_stage "${SEED_DIR}" "${PROFILE}" \
-                    "${RESUME_ID}" "seed-update" || exit 1
-                exit 0
-            fi
-            if (( NO_RESUME_SAVE == 1 )); then
-                log_error "Final attempt timed out during seed update;" \
-                    "skipping resume snapshot upload"
-                if [[ -n "${RESUME_ID}" ]]; then
-                    if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-                        "seed-update"; then
-                        log_warn "Failed to clear seed-update resume" \
-                            "snapshot; continuing timeout cleanup"
-                    fi
-                fi
-            fi
-            exit 124
+            handle_bootstrap_timeout "${SEED_DIR}" "${PROFILE}" \
+                "${TIMEOUT}" "${RESUME_ID}" "${NO_RESUME_SAVE}" \
+                "Seed update" "seed-update"
         elif (( seed_exit != 0 )); then
-            if [[ -n "${RESUME_ID}" ]]; then
-                if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-                    "seed-update"; then
-                    log_warn "Failed to clear seed-update resume snapshot;" \
-                        "continuing failure cleanup"
-                fi
-            fi
-            unmount_repos
-            unmount_signing_keys
-            upload_portage_failure_logs "${seed_exit}"
-            force_remove "${SEED_DIR}"
-            force_remove "${SEED_CRIU_DIR}"
-            exit "${seed_exit}"
+            handle_bootstrap_failure "${SEED_DIR}" "${PROFILE}" \
+                "${RESUME_ID}" "${seed_exit}" "seed-update"
         fi
 
         if (( WORKAROUND == 0 )) && [[ -z "${SEED_STAGE}" ]]; then
@@ -282,44 +255,13 @@ if [[ "${resume_phase}" != "stage3" && \
 
     # --- Stage 1 Timeout & Failure Handling ---
     if (( stage1_exit == 124 )); then
-        log_warn "Stage 1 build timed out (${TIMEOUT} budget)"
-        unmount_repos
-        if [[ -n "${RESUME_ID}" ]] && (( NO_RESUME_SAVE == 0 )); then
-            publish_resume_stage "${SEED_DIR}" "${PROFILE}" \
-                "${RESUME_ID}" "stage1" || exit 1
-            if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-                "seed-ready" "seed-update"; then
-                log_warn "Failed to clear prior seed resume snapshots;" \
-                    "continuing stage1 handoff"
-            fi
-            exit 0
-        fi
-        if (( NO_RESUME_SAVE == 1 )); then
-            log_error "Final attempt timed out during Stage 1;" \
-                "skipping resume snapshot upload"
-            if [[ -n "${RESUME_ID}" ]]; then
-                if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-                    "stage1" "seed-ready" "seed-update"; then
-                    log_warn "Failed to clear stage1 resume snapshots;" \
-                        "continuing timeout cleanup"
-                fi
-            fi
-        fi
-        exit 124
+        handle_bootstrap_timeout "${SEED_DIR}" "${PROFILE}" \
+            "${TIMEOUT}" "${RESUME_ID}" "${NO_RESUME_SAVE}" \
+            "Stage 1 build" "stage1" "seed-ready" "seed-update"
     elif (( stage1_exit != 0 )); then
-        if [[ -n "${RESUME_ID}" ]]; then
-            if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-                "stage1" "seed-ready" "seed-update"; then
-                log_warn "Failed to clear stage1 resume snapshots;" \
-                    "continuing failure cleanup"
-            fi
-        fi
-        unmount_repos
-        unmount_signing_keys
-        upload_portage_failure_logs "${stage1_exit}"
-        force_remove "${SEED_DIR}"
-        force_remove "${SEED_CRIU_DIR}"
-        exit "${stage1_exit}"
+        handle_bootstrap_failure "${SEED_DIR}" "${PROFILE}" \
+            "${RESUME_ID}" "${stage1_exit}" \
+            "stage1" "seed-ready" "seed-update"
     fi
 
     # --- Stage 1 Completion & Clean Handoff ---
@@ -355,29 +297,13 @@ if [[ "${resume_phase}" == "stage3" ]]; then
         exit 1
     fi
     log_info "Resuming stage3 on mounted filesystem for ${PROFILE}"
-    start_binary_packages_mount "${PROFILE}"
-    if ! mount_repos "${STAGE_DIR}" \
-        || ! install_portage_gpg_key "${STAGE_DIR}" \
-        || ! install_secureboot_keys "${STAGE_DIR}"; then
-        cancel_binary_packages_mount
-        exit 1
-    fi
-    finish_binary_packages_mount "${STAGE_DIR}"
+    prepare_stage3_mounts_and_keys "${STAGE_DIR}" "${PROFILE}"
 else
     force_remove "${STAGE_CRIU_DIR}"
     if [[ "${resume_phase}" == "stage3-init" ]]; then
         log_info "Resuming stage3-init on mounted filesystem for ${PROFILE}"
     fi
-    start_binary_packages_mount "${PROFILE}"
-    if ! create_directory "${STAGE_DIR}/etc/portage" \
-        || ! configure_portage "${STAGE_DIR}" "${PROFILE}" "stage3" \
-        || ! mount_repos "${STAGE_DIR}" \
-        || ! install_portage_gpg_key "${STAGE_DIR}" \
-        || ! install_secureboot_keys "${STAGE_DIR}"; then
-        cancel_binary_packages_mount
-        exit 1
-    fi
-    finish_binary_packages_mount "${STAGE_DIR}"
+    prepare_stage3_mounts_and_keys "${STAGE_DIR}" "${PROFILE}" 1
 fi
 
 stage3_criu_resume=0

@@ -378,21 +378,27 @@ exit 42
         bootstrap = (REPO_ROOT / "bin" / "bootstrap.sh").read_text(
             encoding="utf-8"
         )
-        # Every force_remove "${SEED_DIR}" must be preceded by
-        # unmount_signing_keys in its block.
+        # Stage 1 handoff force_remove "${SEED_DIR}" must be preceded by
+        # unmount_signing_keys; seed and stage1 failures delegate to
+        # handle_bootstrap_failure.
         seed_blocks = re.findall(
             r"unmount_repos\n(.*?)force_remove \"\$\{SEED_DIR\}\"",
             bootstrap,
             flags=re.DOTALL,
         )
-        self.assertEqual(len(seed_blocks), 3)
+        self.assertEqual(len(seed_blocks), 1)
         for block in seed_blocks:
             self.assertIn("unmount_signing_keys", block)
+        self.assertEqual(bootstrap.count("handle_bootstrap_failure"), 2)
 
         lifecycle_sh = (REPO_ROOT / "lib" / "build" / "lifecycle.sh").read_text(
             encoding="utf-8"
         )
-        for fn_name in ("handle_build_failure", "finish_stage_build"):
+        for fn_name, remove_call in (
+            ("handle_bootstrap_failure", 'force_remove "${target_dir}"'),
+            ("handle_build_failure", 'force_remove "${stage_dir}"'),
+            ("finish_stage_build", 'force_remove "${stage_dir}"'),
+        ):
             match = re.search(
                 rf"^{fn_name}\(\) \{{.*?^\}}",
                 lifecycle_sh,
@@ -403,7 +409,7 @@ exit 42
             self.assertIn("unmount_signing_keys", body)
             self.assertLess(
                 body.index("unmount_signing_keys"),
-                body.index('force_remove "${stage_dir}"'),
+                body.index(remove_call),
             )
 
     def test_chroot_run_isolates_host_run_from_ephemeral_gnupghome(

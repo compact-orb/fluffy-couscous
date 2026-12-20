@@ -1400,19 +1400,31 @@ class TestParallelChrootSetupStatic(unittest.TestCase):
                 self.assertIn("prepare_chroot_environment", text)
 
         # bin/bootstrap.sh uses prepare_chroot_environment in Phase 1 and
-        # split-phase binpkg mount in both Phase 3 branches.
+        # prepare_stage3_mounts_and_keys in both Phase 3 branches.
         bootstrap_text = BIN_BOOTSTRAP_SH.read_text(encoding="utf-8")
         self.assertIn("prepare_chroot_environment", bootstrap_text)
         stage3_marker = 'if [[ "${resume_phase}" == "stage3" ]]; then'
         self.assertIn(stage3_marker, bootstrap_text)
-        resume_branch = bootstrap_text.split(stage3_marker, 1)[1].split(
-            "\nelse\n", 1
+        stage3_block = bootstrap_text.split(stage3_marker, 1)[1].split(
+            "\nfi\n", 1
         )[0]
-        self.assertIn("start_binary_packages_mount", resume_branch)
-        self.assertIn("finish_binary_packages_mount", resume_branch)
-        self.assertIn("cancel_binary_packages_mount", resume_branch)
-        self.assertNotIn("mount_binary_packages", resume_branch)
+        resume_branch, fresh_branch = stage3_block.split("\nelse\n", 1)
+        self.assertIn("prepare_stage3_mounts_and_keys", resume_branch)
+        self.assertIn("prepare_stage3_mounts_and_keys", fresh_branch)
         self.assertNotIn("mount_binary_packages", bootstrap_text)
+
+        lifecycle_text = (
+            REPO_ROOT / "lib" / "build" / "lifecycle.sh"
+        ).read_text(encoding="utf-8")
+        helper_start = lifecycle_text.index(
+            "prepare_stage3_mounts_and_keys() {"
+        )
+        helper_end = lifecycle_text.index("\n}\n", helper_start)
+        stage3_helper = lifecycle_text[helper_start:helper_end]
+        self.assertIn("start_binary_packages_mount", stage3_helper)
+        self.assertIn("finish_binary_packages_mount", stage3_helper)
+        self.assertIn("cancel_binary_packages_mount", stage3_helper)
+        self.assertNotIn("mount_binary_packages", stage3_helper)
 
         # bin/install.sh preserves REPO_STAGING_DIR bind mount before overlap.
         install_text = BIN_INSTALL_SH.read_text(encoding="utf-8")

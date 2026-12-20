@@ -250,6 +250,167 @@ handle_build_failure "{stage_dir}" \\
             self.assertIn("remove_portage", events)
             self.assertIn("upload_logs 41", events)
 
+    def test_handle_bootstrap_failure_guards_cleanup_and_preserves_exit_code(
+        self,
+    ) -> None:
+        cases = (
+            ("seed", 43, ("seed-update",)),
+            ("stage1", 57, ("stage1", "seed-ready", "seed-update")),
+        )
+        for label, exit_code, stages in cases:
+            with self.subTest(phase=label, exit_code=exit_code):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    build_dir, common_sh, build_sh = _prepare_isolated_workdir(
+                        root
+                    )
+                    seed_dir = build_dir / "seed"
+                    seed_dir.mkdir(parents=True)
+                    criu_dir = build_dir / ".seed.criu"
+                    criu_dir.mkdir(mode=0o700)
+                    events_log = root / "events.log"
+                    stages_arg = " ".join(f'"{s}"' for s in stages)
+
+                    script = f"""
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
+clear_resume_stage() {{
+    printf "clear_resume_stage %s\\n" "$*" >> "{events_log}"
+    return 1
+}}
+unmount_repos() {{
+    printf "unmount_repos\\n" >> "{events_log}"
+    return 1
+}}
+unmount_signing_keys() {{
+    printf "unmount_signing_keys\\n" >> "{events_log}"
+    return 1
+}}
+upload_portage_failure_logs() {{
+    printf "upload_logs %s\\n" "$1" >> "{events_log}"
+    return 1
+}}
+force_remove() {{
+    printf "force_remove %s\\n" "$1" >> "{events_log}"
+    return 1
+}}
+
+handle_bootstrap_failure "{seed_dir}" \\
+    "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "resume-42" {exit_code} {stages_arg}
+"""
+                    res = _run_bash(script)
+                    self.assertEqual(res.returncode, exit_code, msg=res.stderr)
+                    events = events_log.read_text(
+                        encoding="utf-8"
+                    ).splitlines()
+                    expected_clear = (
+                        "clear_resume_stage "
+                        "automatic-journey:amd64/x86-64-v3/gnome resume-42 "
+                        + " ".join(stages)
+                    )
+                    self.assertEqual(
+                        events[:6],
+                        [
+                            expected_clear,
+                            "unmount_repos",
+                            "unmount_signing_keys",
+                            f"upload_logs {exit_code}",
+                            f"force_remove {seed_dir}",
+                            f"force_remove {criu_dir}",
+                        ],
+                    )
+                    self.assertIn(
+                        "Failed to unmount ebuild repositories", res.stderr
+                    )
+                    self.assertIn("Failed to unmount signing keys", res.stderr)
+                    self.assertIn(
+                        "Failed to upload Portage failure logs", res.stderr
+                    )
+
+    def test_handle_bootstrap_timeout_unmount_repos_behavior(self) -> None:
+        # Publish path: unmount_repos failure must fail closed before snapshot.
+        with self.subTest(mode="publish_fail_closed"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                build_dir, common_sh, build_sh = _prepare_isolated_workdir(root)
+                seed_dir = build_dir / "seed"
+                seed_dir.mkdir(parents=True)
+                events_log = root / "events.log"
+
+                script = f"""
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
+unmount_repos() {{
+    printf "unmount_repos\\n" >> "{events_log}"
+    return 1
+}}
+publish_resume_stage() {{
+    printf "publish_resume_stage %s\\n" "$*" >> "{events_log}"
+}}
+clear_resume_stage() {{
+    printf "clear_resume_stage %s\\n" "$*" >> "{events_log}"
+}}
+
+handle_bootstrap_timeout "{seed_dir}" \\
+    "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "330m" "resume-42" 0 "Stage 1 build" "stage1" \\
+    "seed-ready" "seed-update"
+"""
+                res = _run_bash(script)
+                self.assertEqual(res.returncode, 1, msg=res.stderr)
+                events = events_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(events, ["unmount_repos"])
+
+        # Non-publish timeout paths: unmount_repos failure must not mask 124.
+        for label, resume_id, no_resume_save in (
+            ("no_resume_save", "resume-42", 1),
+            ("no_resume_id", "", 0),
+        ):
+            with self.subTest(mode=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    build_dir, common_sh, build_sh = _prepare_isolated_workdir(
+                        root
+                    )
+                    seed_dir = build_dir / "seed"
+                    seed_dir.mkdir(parents=True)
+                    events_log = root / "events.log"
+
+                    script = f"""
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
+unmount_repos() {{
+    printf "unmount_repos\\n" >> "{events_log}"
+    return 1
+}}
+publish_resume_stage() {{
+    printf "publish_resume_stage %s\\n" "$*" >> "{events_log}"
+}}
+clear_resume_stage() {{
+    printf "clear_resume_stage %s\\n" "$*" >> "{events_log}"
+    return 1
+}}
+
+handle_bootstrap_timeout "{seed_dir}" \\
+    "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "330m" "{resume_id}" {no_resume_save} "Stage 1 build" "stage1" \\
+    "seed-ready" "seed-update"
+"""
+                    res = _run_bash(script)
+                    self.assertEqual(res.returncode, 124, msg=res.stderr)
+                    events = events_log.read_text(
+                        encoding="utf-8"
+                    ).splitlines()
+                    expected = ["unmount_repos"]
+                    if no_resume_save == 1 and resume_id:
+                        expected.append(
+                            "clear_resume_stage "
+                            "automatic-journey:amd64/x86-64-v3/gnome "
+                            "resume-42 stage1 seed-ready seed-update"
+                        )
+                    self.assertEqual(events, expected)
+                    self.assertIn(
+                        "Failed to unmount ebuild repositories", res.stderr
+                    )
+
     def test_upload_to_storageto_interrupt_shreds_secret_dir_on_exit(
         self,
     ) -> None:
@@ -492,14 +653,37 @@ printf "rc=%s\\n" "${{rc}}"
 
     def test_bootstrap_fresh_stage3_failure_cancels_binpkg_mount(self) -> None:
         phase3_block = _extract_bootstrap_phase3_block()
-        setup_steps = (
-            "create_directory",
-            "configure_portage",
-            "mount_repos",
-            "install_portage_gpg_key",
-            "install_secureboot_keys",
+        branch_steps = (
+            (
+                "",
+                (
+                    "create_directory",
+                    "configure_portage",
+                    "mount_repos",
+                    "install_portage_gpg_key",
+                    "install_secureboot_keys",
+                ),
+            ),
+            (
+                "stage3-init",
+                (
+                    "create_directory",
+                    "configure_portage",
+                    "mount_repos",
+                    "install_portage_gpg_key",
+                    "install_secureboot_keys",
+                ),
+            ),
+            (
+                "stage3",
+                (
+                    "mount_repos",
+                    "install_portage_gpg_key",
+                    "install_secureboot_keys",
+                ),
+            ),
         )
-        for resume_phase in ("", "stage3-init"):
+        for resume_phase, setup_steps in branch_steps:
             for failing_step in setup_steps:
                 with self.subTest(
                     resume_phase=resume_phase or "fresh",
@@ -507,11 +691,16 @@ printf "rc=%s\\n" "${{rc}}"
                 ):
                     with tempfile.TemporaryDirectory() as tmp:
                         root = Path(tmp)
+                        _, common_sh, build_sh = _prepare_isolated_workdir(root)
+                        stage_criu_dir = root / ".stage.criu"
+                        if resume_phase == "stage3":
+                            stage_criu_dir.mkdir(mode=0o700)
                         events_log = root / "events.log"
                         script = f"""
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 PROFILE="automatic-journey:amd64/x86-64-v3/gnome"
 STAGE_DIR="{root}/stage"
-STAGE_CRIU_DIR="{root}/.stage.criu"
+STAGE_CRIU_DIR="{stage_criu_dir}"
 resume_phase="{resume_phase}"
 
 log_info() {{ :; }}
