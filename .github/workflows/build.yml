@@ -11,7 +11,7 @@ on:
         default: ""
       pre_packages:
         description: >-
-          Package atoms to emerge before --packages (defaults to config when
+          Package atoms to emerge before packages (defaults to config when
           packages is empty)
         required: false
         type: string
@@ -73,5 +73,4 @@ jobs:
       SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
       S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
       SECUREBOOT_KEY: ${{ secrets.SECUREBOOT_KEY }}
-      STORAGETO_KEY: ${{ secrets.STORAGETO_KEY }}
       RESUME_ENCRYPTION_KEY: ${{ secrets.RESUME_ENCRYPTION_KEY }}

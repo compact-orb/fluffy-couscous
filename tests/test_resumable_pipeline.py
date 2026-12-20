@@ -2546,10 +2546,9 @@ class TestFinalAttemptExhaustion(unittest.TestCase):
                         "SEED_STAGE": "",
                         "SIGNING_KEY": "k",
                         "SKIP_SYSTEM": "false",
-                        "STORAGETO_KEY": "",
                         "SUDO_PRESERVE_ENV": (
                             "SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,"
-                            "STORAGETO_KEY,RESUME_ENCRYPTION_KEY,"
+                            "RESUME_ENCRYPTION_KEY,"
                             "CRIU_CPU_CLAMP,RESUME_STAGE_FILE,BINPKGS_HOST_DIR"
                         ),
                         "TARGET_PROFILE": (

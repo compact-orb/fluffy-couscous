@@ -51,9 +51,8 @@ triggers or input `choices`.
     `pre_packages`, `packages`, `usepkg_exclude`, `clean_binpkgs`,
     `fix_binhost`, `skip_system`), `github_hosted`, secret inputs
     (`signing_key`, `s3_secret_access_key`, `secureboot_key`,
-    `resume_encryption_key`, optional `storageto_key`), and optional
-    `allow_resume_save` (default `"true"`) and `resume_stage` (default
-    `stage3`).
+    `resume_encryption_key`), and optional `allow_resume_save` (default
+    `"true"`) and `resume_stage` (default `stage3`).
   - **Host prep**: records `JOB_START_TIME`, optimizes runner network/storage
     (passing the 14 host apt packages via `keep-packages` to preserve
     pre-installed ones during cleanup)/apt mirror when
@@ -98,7 +97,7 @@ triggers or input `choices`.
     `8`), `runner` (default `ubuntu-26.04`), `github_hosted` (default `true`),
     `timeout` (default `"330m"`), mode-specific inputs, and explicit
     `workflow_call` `secrets` (`SIGNING_KEY`, `S3_SECRET_ACCESS_KEY`,
-    `SECUREBOOT_KEY`, `RESUME_ENCRYPTION_KEY`, optional `STORAGETO_KEY`).
+    `SECUREBOOT_KEY`, `RESUME_ENCRYPTION_KEY`).
   - `setup` runs a sparse checkout of `config` and `lib` and builds `profiles`
     JSON (single `inputs.profile` for `bootstrap`, else `list_profiles` from
     `config/profiles`).
@@ -112,8 +111,8 @@ triggers or input `choices`.
 - **`_resumable-profile.yml` (`workflow_call`)**:
   - Requires `profile`, `mode`, `max_attempts`, `runner`, `github_hosted`,
     `config`, and explicit `workflow_call` `secrets` (`SIGNING_KEY`,
-    `S3_SECRET_ACCESS_KEY`, `SECUREBOOT_KEY`, `RESUME_ENCRYPTION_KEY`, optional
-    `STORAGETO_KEY`); sets `CRIU_CPU_CLAMP: "auto"`.
+    `S3_SECRET_ACCESS_KEY`, `SECUREBOOT_KEY`, `RESUME_ENCRYPTION_KEY`); sets
+    `CRIU_CPU_CLAMP: "auto"`.
   - Chains up to 8 static jobs (`attempt-1`..`attempt-8`), gating `attempt-N`
     on `inputs.github_hosted && inputs.max_attempts >= N &&
     needs.attempt-(N-1).outputs.has_resume == 'true'`, routing `arm64` profiles
@@ -230,7 +229,7 @@ triggers or input `choices`.
   cover it.
 - **Bumping pinned tools**: Updating `rclone` or `storageto` versions without
   caller-supplied SHA-256 inputs requires updating the `case` digest tables in
-  both `Resolve Tool Digests` and `Install Dependencies` in
+  both `Resolve Tool Digests` and `Install Verified Tools` in
   `.github/actions/setup-tools/action.yml`, as well as the pinned default
   assertions in `tests/test_setup_tools.py`.
 - **Adding a community overlay to `sync.yml`**: Update `REPOS` in `config/env`,

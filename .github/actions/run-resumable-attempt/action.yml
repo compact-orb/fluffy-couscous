@@ -31,10 +31,6 @@ inputs:
   secureboot_key:
     description: Secure Boot signing private key
     required: true
-  storageto_key:
-    description: Optional storage.to API key for artifact uploads
-    required: false
-    default: ""
   resume_encryption_key:
     description: Passphrase for symmetric GPG encryption of resume snapshots
     required: true
@@ -55,10 +51,12 @@ runs:
       run: |
         printf "JOB_START_TIME=%s\n" "$(date +%s)" >> "${GITHUB_ENV}"
 
-    - if: ${{ inputs.github_hosted == 'true' }}
+    - name: Optimize Runner Network
+      if: ${{ inputs.github_hosted == 'true' }}
       uses: compact-orb/optimize-runner-network@v1
 
-    - if: ${{ inputs.github_hosted == 'true' }}
+    - name: Maximize Runner Storage
+      if: ${{ inputs.github_hosted == 'true' }}
       uses: compact-orb/maximize-runner-storage@v4
       with:
         create-filesystem: 'false'
@@ -78,10 +76,12 @@ runs:
           xz-utils
           zstd
 
-    - if: ${{ inputs.github_hosted == 'true' }}
+    - name: Switch Runner Mirror
+      if: ${{ inputs.github_hosted == 'true' }}
       uses: compact-orb/switch-runner-mirror@v1
 
-    - uses: ./.github/actions/configure-apt-retries
+    - name: Configure APT Retries
+      uses: ./.github/actions/configure-apt-retries
 
     - name: Install Host Dependencies
       # eclipse-score/apt-install v2.0.0
@@ -132,7 +132,8 @@ runs:
       with:
         persist-credentials: false
 
-    - uses: ./.github/actions/setup-tools
+    - name: Setup Tools
+      uses: ./.github/actions/setup-tools
       with:
         storageto: "false"
 
@@ -342,7 +343,6 @@ runs:
         SIGNING_KEY: ${{ inputs.signing_key }}
         S3_SECRET_ACCESS_KEY: ${{ inputs.s3_secret_access_key }}
         SECUREBOOT_KEY: ${{ inputs.secureboot_key }}
-        STORAGETO_KEY: ${{ inputs.storageto_key }}
         RESUME_ENCRYPTION_KEY: ${{ inputs.resume_encryption_key }}
         MODE: ${{ fromJson(inputs.config).mode }}
         BUILD_TIMEOUT: ${{ fromJson(inputs.config).timeout }}
@@ -363,7 +363,7 @@ runs:
         GITHUB_HOSTED: ${{ inputs.github_hosted }}
         RESUME_STAGE_FILE: ${{ runner.temp }}/resume-stage
         SUDO_PRESERVE_ENV: "\
-          SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,STORAGETO_KEY,\
+          SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,\
           RESUME_ENCRYPTION_KEY,CRIU_CPU_CLAMP,RESUME_STAGE_FILE,\
           BINPKGS_HOST_DIR"
       run: |

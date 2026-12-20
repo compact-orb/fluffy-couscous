@@ -14,7 +14,8 @@ jobs:
     name: CI
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout Repository
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 

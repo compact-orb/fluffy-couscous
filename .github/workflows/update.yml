@@ -63,5 +63,4 @@ jobs:
       SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
       S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
       SECUREBOOT_KEY: ${{ secrets.SECUREBOOT_KEY }}
-      STORAGETO_KEY: ${{ secrets.STORAGETO_KEY }}
       RESUME_ENCRYPTION_KEY: ${{ secrets.RESUME_ENCRYPTION_KEY }}
