@@ -155,13 +155,13 @@ _collect_root_failure_logs() {
             out_log_files+=("${criu_restore_log}")
         elif [[ -e "${criu_restore_log}" || \
             -L "${criu_restore_log}" ]]; then
-            log_warn "Skipping unsafe chroot file: ${criu_restore_log}"
+            log_warn "Skipping unsafe CRIU log file: ${criu_restore_log}"
         fi
         local criu_dump_log="${criu_dir}/dump.log"
         if _is_safe_chroot_file "${criu_dir}" "${criu_dump_log}"; then
             out_log_files+=("${criu_dump_log}")
         elif [[ -e "${criu_dump_log}" || -L "${criu_dump_log}" ]]; then
-            log_warn "Skipping unsafe chroot file: ${criu_dump_log}"
+            log_warn "Skipping unsafe CRIU log file: ${criu_dump_log}"
         fi
     fi
 }

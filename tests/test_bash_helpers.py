@@ -303,6 +303,7 @@ class TestCriuTailAndParallelHandoffHelpers(unittest.TestCase):
 root="$1"
 _tail_safe_chroot_file "${root}" "${root}/ok.log" 1 "Header line:"
 _tail_safe_chroot_file "${root}" "${root}/evil.log" 5 "Should skip:"
+_tail_safe_chroot_file "${root}" "${root}/evil.log" 5 "" "CRIU log file"
 tail_pid=""
 _tail_safe_chroot_file --follow "--lines=0" "${root}" "${root}/ok.log" tail_pid
 if [[ -z "${tail_pid}" ]]; then
@@ -322,6 +323,7 @@ fi
             self.assertIn("lineB", res.stderr)
             self.assertNotIn("TOP_SECRET", res.stderr)
             self.assertIn("Skipping unsafe chroot file:", res.stderr)
+            self.assertIn("Skipping unsafe CRIU log file:", res.stderr)
 
     def test_upload_binpkgs_with_publish_success_and_cancellation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

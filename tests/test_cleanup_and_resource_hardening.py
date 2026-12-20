@@ -440,6 +440,44 @@ wait_for_partition_devices "{devs[0]}" "{missing_p1}" "{missing_p2}"
         )
         self.assertNotIn("partx --update", images_sh)
 
+    def test_managed_unmount_all_logs_remaining_mountpoints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, _ = prepare_isolated_workdir(root)
+            proc_mounts = root / "proc_mounts"
+            mnt_ok = root / "mnt-ok"
+            mnt_busy1 = root / "mnt-busy-1"
+            mnt_busy2 = root / "mnt-busy-2"
+            proc_mounts.write_text(
+                f"tmpfs {mnt_ok} tmpfs rw 0 0\n"
+                f"tmpfs {mnt_busy1} tmpfs rw 0 0\n"
+                f"tmpfs {mnt_busy2} tmpfs rw 0 0\n",
+                encoding="utf-8",
+            )
+
+            script = f"""
+required_commands=()
+source "{common_sh}"
+_PROC_MOUNTS_FILE="{proc_mounts}"
+umount() {{
+    local target="${{*: -1}}"
+    if [[ "${{target}}" == "{mnt_ok}" ]]; then
+        return 0
+    fi
+    return 32
+}}
+test_mounts=("{mnt_ok}" "{mnt_busy1}" "{mnt_busy2}")
+managed_unmount_all test_mounts
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertEqual(res.returncode, 32, msg=res.stderr)
+            expected_err = (
+                "Failed to unmount one or more filesystems: "
+                f"{mnt_busy2} {mnt_busy1}"
+            )
+            self.assertIn(expected_err, res.stderr)
+            self.assertNotIn(str(mnt_ok), res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

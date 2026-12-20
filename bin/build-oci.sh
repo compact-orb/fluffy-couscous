@@ -29,6 +29,9 @@ source "$(realpath \
 
 cli_define_option "PROFILE" "-p|--profile" \
     "Profile in repository:profile format" 1
+cli_define_env "IMAGE_USER" "Login username for the image" 1
+cli_define_env "IMAGE_SSH_PUBLIC_KEY" \
+    "SSH public key installed for IMAGE_USER" 1
 
 cli_parse "${@}"
 readonly PROFILE
@@ -38,8 +41,20 @@ readonly TARGET_ARCH
 check_root
 check_required_commands
 
-if [[ -z "${IMAGE_USER:-}" || -z "${IMAGE_SSH_PUBLIC_KEY:-}" ]]; then
-    log_error "IMAGE_USER and IMAGE_SSH_PUBLIC_KEY must both be set"
+missing_env_vars=()
+if [[ -z "${IMAGE_USER:-}" ]]; then
+    missing_env_vars+=("IMAGE_USER")
+fi
+if [[ -z "${IMAGE_SSH_PUBLIC_KEY:-}" ]]; then
+    missing_env_vars+=("IMAGE_SSH_PUBLIC_KEY")
+fi
+if (( ${#missing_env_vars[@]} == 1 )); then
+    log_error "Required environment variable is not set:" \
+        "${missing_env_vars[0]}"
+    exit 1
+elif (( ${#missing_env_vars[@]} > 1 )); then
+    log_error "Required environment variables are not set:" \
+        "${missing_env_vars[0]} and ${missing_env_vars[1]}"
     exit 1
 fi
 

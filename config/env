@@ -25,8 +25,10 @@ BINPKG_REPOS="automatic-journey https://lively-flower-f91a.compact-orb.workers.d
 # Post-Install Provisioning
 # ==============================================================================
 
-# Git repository URL passed to `ansible-pull --url=...` inside the target chroot
-# by install.sh and build-gce.sh (expected to configure sudoers and services).
+# Git repository URL cloned and GPG-verified on the host by
+# run_verified_ansible() (lib/common/ansible.sh) before read-only bind-mounting
+# into the chroot for bin/install.sh, bin/build-gce.sh, bin/build-oci.sh, and
+# bin/build-ps4.sh (expected to configure sudoers and services).
 ANSIBLE_PULL_URL="https://github.com/compact-orb/potential-memory.git"
 
 # ==============================================================================

@@ -65,8 +65,8 @@ prepare_chroot_filesystem() {
     create_symbolic_link "/proc/self/fd/2" "${target_root}/dev/stderr"
 }
 
-# Kills lingering background processes that would otherwise keep chroot
-# mounts busy during unmount.
+# Checks whether a /proc/<pid> directory belongs to a process rooted in
+# target_root.
 is_chroot_process() {
     local proc_dir="${1}"
     local target_root="${2}"
@@ -87,6 +87,8 @@ is_chroot_process() {
     return 1
 }
 
+# Kills lingering background processes that would otherwise keep chroot
+# mounts busy during unmount.
 kill_chroot_processes() {
     local target_root
     target_root="$(realpath "${1}")"

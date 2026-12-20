@@ -308,6 +308,7 @@ verify_git_commit() {
         return 1
     fi
 
+    local github_key_imported=0
     if _is_github_https_url "${repo_url}"; then
         if [[ ! -f "${GITHUB_PUBLIC_KEY_FILE}" ]]; then
             cleanup_isolated_gnupghome "${tmp_gnupg}"
@@ -332,6 +333,7 @@ verify_git_commit() {
             return 1
         fi
         expected_fprs="${expected_fprs}"$'\n'"${github_fprs}"
+        github_key_imported=1
     fi
 
     local raw_status=""
@@ -349,8 +351,12 @@ verify_git_commit() {
     fi
 
     if ! _check_validsig_fingerprint "${raw_status}" "${expected_fprs}"; then
+        local checked_keys="${key_file}"
+        if (( github_key_imported == 1 )); then
+            checked_keys="${key_file} or ${GITHUB_PUBLIC_KEY_FILE}"
+        fi
         log_error \
-            "Git commit ${commit} in ${repo_dir} did not match ${key_file}"
+            "Git commit ${commit} in ${repo_dir} did not match ${checked_keys}"
         _log_git_verify_failure_details "${raw_status}"
         return 1
     fi

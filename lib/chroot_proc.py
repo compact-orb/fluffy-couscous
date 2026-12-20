@@ -347,25 +347,88 @@ def _build_parser() -> argparse.ArgumentParser:
         "wait-safe-point",
         help="Wait for CRIU-safe point and terminate idle GPG daemons.",
     )
-    wait_parser.add_argument("--agent-attempts", type=int, default=20)
-    wait_parser.add_argument("--agent-poll-interval", type=float, default=0.2)
-    wait_parser.add_argument("--binpkgs-dir", default="")
-    wait_parser.add_argument("--gpg-dir", default="")
-    wait_parser.add_argument("--max-attempts", type=int, default=1200)
-    wait_parser.add_argument("--poll-interval", type=float, default=0.5)
-    wait_parser.add_argument("--proc-root", default="/proc")
-    wait_parser.add_argument("--secureboot-dir", default="")
-    wait_parser.add_argument("--target-root", required=True)
+    wait_parser.add_argument(
+        "--agent-attempts",
+        type=int,
+        default=20,
+        help="Max polling attempts while terminating GPG daemons.",
+    )
+    wait_parser.add_argument(
+        "--agent-poll-interval",
+        type=float,
+        default=0.2,
+        help="Seconds between GPG daemon termination polls.",
+    )
+    wait_parser.add_argument(
+        "--binpkgs-dir",
+        default="",
+        help="Host binary package directory treated as unsafe when open.",
+    )
+    wait_parser.add_argument(
+        "--gpg-dir",
+        default="",
+        help="GPG signing directory treated as unsafe when open.",
+    )
+    wait_parser.add_argument(
+        "--max-attempts",
+        type=int,
+        default=1200,
+        help="Max polling attempts while waiting for a safe point.",
+    )
+    wait_parser.add_argument(
+        "--poll-interval",
+        type=float,
+        default=0.5,
+        help="Seconds between safe-point /proc scans.",
+    )
+    wait_parser.add_argument(
+        "--proc-root",
+        default="/proc",
+        help="Path to the procfs mount to scan.",
+    )
+    wait_parser.add_argument(
+        "--secureboot-dir",
+        default="",
+        help="Secure Boot key directory treated as unsafe when open.",
+    )
+    wait_parser.add_argument(
+        "--target-root",
+        required=True,
+        help="Chroot root directory to monitor.",
+    )
 
     kill_parser = subparsers.add_parser(
         "kill",
         help="Terminate lingering processes inside target_root.",
     )
-    kill_parser.add_argument("--kill-attempts", type=int, default=10)
-    kill_parser.add_argument("--poll-interval", type=float, default=0.5)
-    kill_parser.add_argument("--proc-root", default="/proc")
-    kill_parser.add_argument("--target-root", required=True)
-    kill_parser.add_argument("--term-attempts", type=int, default=30)
+    kill_parser.add_argument(
+        "--kill-attempts",
+        type=int,
+        default=10,
+        help="Max polling attempts after sending SIGKILL.",
+    )
+    kill_parser.add_argument(
+        "--poll-interval",
+        type=float,
+        default=0.5,
+        help="Seconds between /proc scans while waiting for exit.",
+    )
+    kill_parser.add_argument(
+        "--proc-root",
+        default="/proc",
+        help="Path to the procfs mount to scan.",
+    )
+    kill_parser.add_argument(
+        "--target-root",
+        required=True,
+        help="Chroot root directory whose processes should be terminated.",
+    )
+    kill_parser.add_argument(
+        "--term-attempts",
+        type=int,
+        default=30,
+        help="Max polling attempts after sending SIGTERM.",
+    )
 
     return parser
 
