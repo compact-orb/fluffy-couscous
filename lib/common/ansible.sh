@@ -45,7 +45,8 @@ run_verified_ansible() {
     _active_ansible_tmp_dirs+=("${host_repo_dir}")
 
     log_info "Cloning Ansible repository ${repo_url} for verification"
-    if ! git clone --depth 1 --quiet "${repo_url}" "${host_repo_dir}"; then
+    if ! git_network_retry --clean-dir "${host_repo_dir}" -- \
+        clone --depth 1 --quiet "${repo_url}" "${host_repo_dir}"; then
         log_error "Failed to clone Ansible repository: ${repo_url}"
         cleanup_ansible_temp_dirs
         return 1

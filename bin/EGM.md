@@ -236,7 +236,9 @@ All four (`bin/build-install.sh`, `bin/build-gce.sh`, `bin/build-oci.sh`,
   (`parse_sensitive_prefixes`, stripping operators/slots/USE flags and always
   adding `eclass`, `metadata`, and `profiles` since shared
   eclasses/metadata/profiles affect unmasked packages). Diffs
-  `fork/<branch>..upstream/<branch>`: pushes `fork/<branch>` with
+  `fork/<branch>..upstream/<branch>` using `retry_git` (with per-call
+  `-c http.lowSpeedLimit` / `-c http.lowSpeedTime` stall timeouts and retries
+  across `ls-remote`, `fetch`, and `push`): pushes `fork/<branch>` with
   `--force-with-lease` when no allowlisted paths changed (creating a GPG-signed
   merge commit via `git commit-tree` when `--sign` is enabled), or pushes
   `sync/upstream-<branch>` and creates/updates a GitHub PR (`gh pr create` /
