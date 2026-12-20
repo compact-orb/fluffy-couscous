@@ -286,6 +286,12 @@ class TestFstabAndScriptValidation(unittest.TestCase):
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
+        if self.tmp.exists():
+            subprocess.run(
+                ["sudo", "-n", "rm", "--force", "--recursive", str(self.tmp)],
+                capture_output=True,
+                check=False,
+            )
 
     def _create_isolated_work_dir(self) -> Path:
         build_dir, _, _ = prepare_isolated_workdir(self.tmp)

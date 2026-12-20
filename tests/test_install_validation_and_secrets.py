@@ -115,6 +115,12 @@ class TestInstallerValidationAndSecrets(unittest.TestCase):
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
+        if self.tmp.exists():
+            subprocess.run(
+                ["sudo", "-n", "rm", "--force", "--recursive", str(self.tmp)],
+                capture_output=True,
+                check=False,
+            )
 
     def _write_mock(self, name: str, body: str) -> Path:
         return write_mock_executable(self.mock_bin, name, body)
