@@ -8,6 +8,9 @@ declare -A _cli_desc_map=()
 declare -A _cli_req_map=()
 declare -A _cli_def_map=()
 declare -A _cli_flag_map=()
+declare -a _cli_env_keys=()
+declare -A _cli_env_desc_map=()
+declare -A _cli_env_req_map=()
 
 cli_define_option() {
     local var_name="${1}"
@@ -45,10 +48,23 @@ cli_define_flag() {
     _cli_flag_map["${var_name}"]=1
 }
 
+cli_define_env() {
+    local var_name="${1}"
+    local desc="${2}"
+    local required="${3:-0}"
+
+    _cli_env_keys+=("${var_name}")
+    _cli_env_desc_map["${var_name}"]="${desc}"
+    _cli_env_req_map["${var_name}"]="${required}"
+}
+
 cli_show_help() {
     local script_name
     script_name="$(basename "${0}")"
     printf "Usage: %s [options]\n\nOptions:\n" "${script_name}"
+
+    local -a sw_combs=()
+    local max_width=24
     local key
     for key in "${_cli_keys[@]}"; do
         local sw_short="${_cli_short_map[${key}]:-}"
@@ -60,7 +76,16 @@ cli_show_help() {
         if (( _cli_flag_map[${key}] == 0 )); then
             sw_comb="${sw_comb} <val>"
         fi
+        sw_combs+=("${sw_comb}")
+        if (( ${#sw_comb} > max_width )); then
+            max_width="${#sw_comb}"
+        fi
+    done
 
+    local idx
+    for (( idx = 0; idx < ${#_cli_keys[@]}; idx++ )); do
+        key="${_cli_keys[idx]}"
+        local sw_comb="${sw_combs[idx]}"
         local suffix=""
         if (( _cli_flag_map[${key}] == 1 )); then
             if [[ -n "${_cli_def_map[${key}]}" && \
@@ -73,10 +98,30 @@ cli_show_help() {
             suffix=" (default: ${_cli_def_map[${key}]})"
         fi
 
-        printf "  %-24s %s%s\n" "${sw_comb}" \
+        printf "  %-*s %s%s\n" "${max_width}" "${sw_comb}" \
             "${_cli_desc_map[${key}]}" "${suffix}"
     done
-    printf "  %-24s %s\n" "-h, --help" "Show this help message and exit"
+    printf "  %-*s %s\n" "${max_width}" "-h, --help" \
+        "Show this help message and exit"
+
+    if (( ${#_cli_env_keys[@]} > 0 )); then
+        local env_width=24
+        local env_key
+        for env_key in "${_cli_env_keys[@]}"; do
+            if (( ${#env_key} > env_width )); then
+                env_width="${#env_key}"
+            fi
+        done
+        printf "\nEnvironment:\n"
+        for env_key in "${_cli_env_keys[@]}"; do
+            local env_suffix=""
+            if (( _cli_env_req_map[${env_key}] == 1 )); then
+                env_suffix=" (required)"
+            fi
+            printf "  %-*s %s%s\n" "${env_width}" "${env_key}" \
+                "${_cli_env_desc_map[${env_key}]}" "${env_suffix}"
+        done
+    fi
 }
 
 cli_parse() {

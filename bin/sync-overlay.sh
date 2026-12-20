@@ -26,14 +26,14 @@ SIGNING_EMAIL="compact-orb@compact-orb.ovh"
 
 usage() {
     cat << 'EOF'
-Usage: sync-overlay.sh --branch <branch> --fork <owner/repo> \
-    --overlay <name> --upstream <owner/repo> [options]
+Usage: sync-overlay.sh --fork <owner/repo> --overlay <name> \
+    --upstream <owner/repo> [options]
 
 Options:
   --branch <branch>          Branch name to sync (default: master)
   --fork <owner/repo>        Target fork repository on GitHub
   --fork-url <url>           Optional Git URL override for fork
-  --help                     Show this help message
+  -h, --help                 Show this help message
   --overlay <name>           Portage overlay name (e.g. guru)
   --sign                     Sign sync merge commits using SIGNING_KEY
   --unmask-file <path>       Path to package.unmask allowlist file
@@ -51,26 +51,26 @@ missing_option_value() {
 while (( ${#} > 0 )); do
     case "${1}" in
         --branch)
-            (( ${#} >= 2 )) || missing_option_value "${1}"
+            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
             BRANCH="${2}"
             shift 2
             ;;
         --fork)
-            (( ${#} >= 2 )) || missing_option_value "${1}"
+            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
             FORK_REPO="${2}"
             shift 2
             ;;
         --fork-url)
-            (( ${#} >= 2 )) || missing_option_value "${1}"
+            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
             FORK_URL="${2}"
             shift 2
             ;;
-        --help)
+        -h|--help)
             usage
             exit 0
             ;;
         --overlay)
-            (( ${#} >= 2 )) || missing_option_value "${1}"
+            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
             OVERLAY="${2}"
             shift 2
             ;;
@@ -79,17 +79,17 @@ while (( ${#} > 0 )); do
             shift
             ;;
         --unmask-file)
-            (( ${#} >= 2 )) || missing_option_value "${1}"
+            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
             UNMASK_FILE="${2}"
             shift 2
             ;;
         --upstream)
-            (( ${#} >= 2 )) || missing_option_value "${1}"
+            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
             UPSTREAM_REPO="${2}"
             shift 2
             ;;
         --upstream-url)
-            (( ${#} >= 2 )) || missing_option_value "${1}"
+            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
             UPSTREAM_URL="${2}"
             shift 2
             ;;
