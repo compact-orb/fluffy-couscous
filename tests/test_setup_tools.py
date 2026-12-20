@@ -81,7 +81,7 @@ class TestSetupToolsVerification(unittest.TestCase):
 
         self.install_script = self.tmp / "install_dependencies.sh"
         self.install_script.write_text(
-            extract_step_run_script(SETUP_TOOLS_YML, "Install Dependencies"),
+            extract_step_run_script(SETUP_TOOLS_YML, "Install Verified Tools"),
             encoding="utf-8",
         )
         self.resolve_script = self.tmp / "resolve_digests.sh"

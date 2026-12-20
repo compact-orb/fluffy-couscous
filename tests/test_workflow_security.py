@@ -230,14 +230,87 @@ class TestWorkflowSecurity(unittest.TestCase):
         self.assertNotIn("inputs.secureboot_key", download_part)
         self.assertNotIn("inputs.storageto_key", download_part)
 
+        self.assertNotIn("inputs.storageto_key", text)
+        self.assertNotIn("storageto_key", text)
+        self.assertNotIn("STORAGETO_KEY", text)
+
         for secret_input in (
             "inputs.signing_key",
             "inputs.s3_secret_access_key",
             "inputs.secureboot_key",
-            "inputs.storageto_key",
             "inputs.resume_encryption_key",
         ):
             self.assertIn(secret_input, run_part)
+
+    def test_resumable_workflows_omit_unused_storageto_key(self) -> None:
+        resumable_files = [
+            *(WORKFLOWS_DIR / name for name in PIPELINE_WORKFLOWS),
+            *(WORKFLOWS_DIR / name for name in REUSABLE_WORKFLOWS),
+            ATTEMPT_ACTION_YML,
+        ]
+        for path in resumable_files:
+            with self.subTest(file=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotIn("STORAGETO_KEY", text)
+                self.assertNotIn("storageto_key", text)
+
+        for name in IMAGE_WORKFLOWS:
+            with self.subTest(image_workflow=name):
+                text = (WORKFLOWS_DIR / name).read_text(encoding="utf-8")
+                self.assertIn("STORAGETO_KEY", text)
+                self.assertIn("config/profiles", text)
+
+    def test_all_uses_steps_have_explicit_names(self) -> None:
+        for path in _all_yaml_files():
+            lines = path.read_text(encoding="utf-8").splitlines()
+            in_steps = False
+            steps_indent = -1
+            cur_step: dict[str, object] | None = None
+
+            def check_step(step: dict[str, object] | None) -> None:
+                if step and step["uses"] and not step["name"]:
+                    self.fail(
+                        f"{path.name}:{step['line']} omits name: "
+                        f"on {step['uses']}"
+                    )
+
+            for idx, line in enumerate(lines, start=1):
+                stripped = line.lstrip(" ")
+                if not stripped or stripped.startswith("#"):
+                    continue
+                indent = len(line) - len(stripped)
+                if re.match(r"^steps:\s*$", stripped):
+                    check_step(cur_step)
+                    cur_step = None
+                    in_steps = True
+                    steps_indent = indent
+                    continue
+                if not in_steps:
+                    continue
+                if indent <= steps_indent and not stripped.startswith("- "):
+                    check_step(cur_step)
+                    cur_step = None
+                    in_steps = False
+                    continue
+                if stripped.startswith("- ") and (
+                    cur_step is None or indent == cur_step["indent"]
+                ):
+                    check_step(cur_step)
+                    rest = stripped[2:].strip()
+                    cur_step = {
+                        "line": idx,
+                        "indent": indent,
+                        "name": rest if rest.startswith("name:") else None,
+                        "uses": rest if rest.startswith("uses:") else None,
+                    }
+                elif cur_step is not None and (
+                    indent == int(cur_step["indent"]) + 2
+                ):
+                    if stripped.startswith("name:"):
+                        cur_step["name"] = stripped
+                    elif stripped.startswith("uses:"):
+                        cur_step["uses"] = stripped
+            check_step(cur_step)
 
     def test_dispatch_workflows_declare_queued_concurrency(self) -> None:
         pipeline_groups: set[str] = set()

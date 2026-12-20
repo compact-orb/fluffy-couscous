@@ -55,7 +55,7 @@ on:
         type: string
         default: ""
       pre_packages:
-        description: Package atoms to emerge before --packages (build)
+        description: Package atoms to emerge before packages (build)
         required: false
         type: string
         default: ""
@@ -99,9 +99,6 @@ on:
       SECUREBOOT_KEY:
         description: Secure Boot signing private key
         required: true
-      STORAGETO_KEY:
-        description: Optional storage.to API key for artifact uploads
-        required: false
       RESUME_ENCRYPTION_KEY:
         description: Passphrase for symmetric GPG encryption of resume snapshots
         required: true
@@ -116,7 +113,8 @@ jobs:
     outputs:
       profiles: ${{ steps.matrix.outputs.profiles }}
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout Profile Config
+        uses: actions/checkout@v7
         with:
           sparse-checkout: |
             config
@@ -145,9 +143,11 @@ jobs:
     if: ${{ inputs.github_hosted }}
     runs-on: ${{ inputs.runner }}
     steps:
-      - uses: compact-orb/optimize-runner-network@v1
+      - name: Optimize Runner Network
+        uses: compact-orb/optimize-runner-network@v1
 
-      - uses: actions/checkout@v7
+      - name: Checkout Prune Helpers
+        uses: actions/checkout@v7
         with:
           sparse-checkout: |
             .github/actions
@@ -155,7 +155,8 @@ jobs:
             lib
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-tools
+      - name: Setup Tools
+        uses: ./.github/actions/setup-tools
         with:
           storageto: "false"
 
@@ -189,5 +190,4 @@ jobs:
       SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
       S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
       SECUREBOOT_KEY: ${{ secrets.SECUREBOOT_KEY }}
-      STORAGETO_KEY: ${{ secrets.STORAGETO_KEY }}
       RESUME_ENCRYPTION_KEY: ${{ secrets.RESUME_ENCRYPTION_KEY }}

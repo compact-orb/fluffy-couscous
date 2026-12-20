@@ -4,7 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: "Profile in repository:profile format"
+        description: >-
+          Profile in repository:profile format (must appear in config/profiles)
         required: true
         type: string
 
@@ -27,17 +28,22 @@ jobs:
       ${{ contains(inputs.profile, 'arm64') && 'ubuntu-26.04-arm' ||
       'ubuntu-26.04' }}
     steps:
-      - uses: compact-orb/optimize-runner-network@v1
+      - name: Optimize Runner Network
+        uses: compact-orb/optimize-runner-network@v1
 
-      - uses: compact-orb/switch-runner-mirror@v1
+      - name: Switch Runner Mirror
+        uses: compact-orb/switch-runner-mirror@v1
 
-      - uses: actions/checkout@v7
+      - name: Checkout Repository
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-tools
+      - name: Setup Tools
+        uses: ./.github/actions/setup-tools
 
-      - uses: ./.github/actions/configure-apt-retries
+      - name: Configure APT Retries
+        uses: ./.github/actions/configure-apt-retries
 
       - name: Install Host Dependencies
         # eclipse-score/apt-install v2.0.0

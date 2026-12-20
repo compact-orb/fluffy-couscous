@@ -134,7 +134,7 @@ runs:
           inputs.storageto-version }}-${{
           steps.digests.outputs.storageto-prefix }}
 
-    - name: Install Dependencies
+    - name: Install Verified Tools
       shell: bash
       env:
         TOOL_RCLONE_VERSION: ${{ inputs.rclone-version }}
