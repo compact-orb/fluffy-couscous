@@ -13,9 +13,19 @@ import unittest
 from pathlib import Path
 
 try:
-    from tests.helpers import REPO_ROOT, run_bash, write_mock_executable
+    from tests.helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        run_bash,
+        write_mock_executable,
+    )
 except ModuleNotFoundError:
-    from helpers import REPO_ROOT, run_bash, write_mock_executable
+    from helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        run_bash,
+        write_mock_executable,
+    )
 
 PACKAGES_DIR = REPO_ROOT / "config" / "packages"
 ATTEMPT_ACTION_YML = (
@@ -52,12 +62,7 @@ class TestPackageAtomValidation(unittest.TestCase):
         )
 
     def _source_common(self) -> str:
-        return (
-            "set -euo pipefail\n"
-            "IFS=$'\\n\\t'\n"
-            "required_commands=()\n"
-            f'source "{REPO_ROOT}/lib/common.sh"\n'
-        )
+        return bash_prelude(strict=True, ifs=True)
 
     def test_all_config_package_lists_pass_validation(self) -> None:
         pkg_files = sorted(PACKAGES_DIR.iterdir())

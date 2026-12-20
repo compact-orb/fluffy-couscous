@@ -16,6 +16,7 @@ try:
     from tests.helpers import (
         COMMON_SH,
         REPO_ROOT,
+        bash_prelude,
         prepare_isolated_workdir,
         write_mock_executable,
     )
@@ -23,6 +24,7 @@ except ModuleNotFoundError:
     from helpers import (
         COMMON_SH,
         REPO_ROOT,
+        bash_prelude,
         prepare_isolated_workdir,
         write_mock_executable,
     )
@@ -377,8 +379,8 @@ class TestFstabAndScriptValidation(unittest.TestCase):
         self, root_uuid: str, boot_uuid: str, swap_gib: str = "0"
     ) -> subprocess.CompletedProcess[str]:
         script = (
-            f'required_commands=()\nsource "{COMMON_SH}"\n'
-            'generate_target_fstab "$1" "$2" "$3" "$4"\n'
+            bash_prelude()
+            + 'generate_target_fstab "$1" "$2" "$3" "$4"\n'
         )
         return subprocess.run(
             [

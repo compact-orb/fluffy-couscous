@@ -11,7 +11,16 @@ import subprocess
 import tempfile
 import unittest
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import (
+        REPO_ROOT,
+        bash_prelude,
+    )
+except ModuleNotFoundError:
+    from helpers import (
+        REPO_ROOT,
+        bash_prelude,
+    )
 BOOTSTRAP_SH = REPO_ROOT / "bin" / "bootstrap.sh"
 SYNC_OVERLAY_SH = REPO_ROOT / "bin" / "sync-overlay.sh"
 
@@ -105,10 +114,7 @@ class TeardownGuardsTests(unittest.TestCase):
             events_log = root / "events.log"
 
             script = f"""
-required_commands=()
-source "{common_sh}"
-source "{build_sh}"
-
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 register_secret_temp_file "{secret_file}"
 register_secret_temp_dir "{secret_dir}"
 _ephemeral_gnupghome="{gpg_dir}"
@@ -170,9 +176,7 @@ exit 53
             events_log = root / "events.log"
 
             script = f"""
-required_commands=()
-source "{common_sh}"
-
+{bash_prelude(common_sh=common_sh)}
 register_secret_temp_file "{secret_file}"
 _active_loop_devices=("{loop_dev}")
 
@@ -206,10 +210,7 @@ exit 29
             events_log = root / "events.log"
 
             script = f"""
-required_commands=()
-source "{common_sh}"
-source "{build_sh}"
-
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 s3_rclone() {{
     printf "s3_rclone %s\\n" "$*" >> "{events_log}"
     return 1
@@ -292,10 +293,7 @@ done
 export PATH="{mock_bin}:${{PATH}}"
 export PARENT_SHELL_PID="$$"
 trap 'exit 143' TERM
-required_commands=()
-source "{common_sh}"
-source "{build_sh}"
-
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 upload_to_storageto "{dummy}"
 """
             res = _run_bash(
@@ -349,10 +347,7 @@ done
 
             script = f"""
 export PATH="{mock_bin}:${{PATH}}"
-required_commands=()
-source "{common_sh}"
-source "{build_sh}"
-
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 force_remove() {{
     return 1
 }}
@@ -378,9 +373,7 @@ upload_to_storageto "{dummy}"
             stage_dir.mkdir(parents=True)
 
             script = f"""
-required_commands=()
-source "{common_sh}"
-
+{bash_prelude(common_sh=common_sh)}
 prepare_chroot_filesystem() {{ return 0; }}
 env() {{ return 23; }}
 kill_chroot_processes() {{ return 1; }}
@@ -416,10 +409,7 @@ exit 19
 
             script = f"""
 export PATH="{mock_bin}:${{PATH}}"
-required_commands=()
-source "{common_sh}"
-source "{build_sh}"
-
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 prepare_criu_chroot_filesystem() {{ return 0; }}
 collect_criu_ext_mount_maps() {{ return 0; }}
 dmesg() {{ return 0; }}
@@ -479,10 +469,7 @@ exit {"0" if dump_succeeds else "1"}
 
                     script = f"""
 export PATH="{mock_bin}:${{PATH}}"
-required_commands=()
-source "{common_sh}"
-source "{build_sh}"
-
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 prepare_criu_chroot_filesystem() {{ return 0; }}
 collect_criu_ext_mount_maps() {{ return 0; }}
 is_chroot_process() {{ return 0; }}

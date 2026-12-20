@@ -4,25 +4,6 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "${REPO_ROOT}"
-
-LINT_ONLY=0
-while (( ${#} > 0 )); do
-    case "${1}" in
-        --lint-only)
-            LINT_ONLY=1
-            shift
-            ;;
-        --help)
-            echo "Usage: ./lint.sh [--lint-only]"
-            exit 0
-            ;;
-        *)
-            echo "ERROR: Unknown option: ${1}" >&2
-            exit 1
-            ;;
-    esac
-done
 
 find_yaml_python() {
     local candidate
@@ -173,17 +154,43 @@ EOF
 }
 
 run_offline_tests() {
-    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py
     ./tests/test_binpkg_upload.sh
     ./tests/test_sparse_packaging.sh
 }
 
-check_shell_syntax_and_lint
-check_style_rules
-check_workflow_yaml
+main() {
+    cd "${REPO_ROOT}"
 
-if (( LINT_ONLY == 0 )); then
-    run_offline_tests
+    local lint_only=0
+    while (( ${#} > 0 )); do
+        case "${1}" in
+            --lint-only)
+                lint_only=1
+                shift
+                ;;
+            --help)
+                echo "Usage: ./lint.sh [--lint-only]"
+                exit 0
+                ;;
+            *)
+                echo "ERROR: Unknown option: ${1}" >&2
+                exit 1
+                ;;
+        esac
+    done
+
+    check_shell_syntax_and_lint
+    check_style_rules
+    check_workflow_yaml
+
+    if (( lint_only == 0 )); then
+        run_offline_tests
+    fi
+
+    echo "All checks passed."
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
 fi
-
-echo "All checks passed."

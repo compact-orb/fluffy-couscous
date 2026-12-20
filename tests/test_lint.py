@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Unit tests for check_style_rules in lint.sh."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+try:
+    from tests.helpers import REPO_ROOT, run_bash
+except ModuleNotFoundError:
+    from helpers import REPO_ROOT, run_bash
+
+LINT_SH = REPO_ROOT / "lint.sh"
+
+
+class TestLintStyleRules(unittest.TestCase):
+    """Exercise every branch of check_style_rules in lint.sh."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="lint-style-test-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_fixture(self, rel_path: str, content: str) -> Path:
+        path = self.tmp / rel_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def _run_style_rules(self) -> subprocess.CompletedProcess[str]:
+        script = (
+            f'cd "{self.tmp}"\n'
+            f'source "{LINT_SH}"\n'
+            "check_style_rules\n"
+        )
+        return run_bash(script, strict=True)
+
+    def test_passing_shell_and_python_fixtures(self) -> None:
+        exact_80 = "#" + ("x" * 79)
+        self._write_fixture(
+            "ok.sh",
+            f"#!/usr/bin/env bash\n"
+            f"{exact_80}\n"
+            "foo() {\n"
+            "    echo ok\n"
+            "}\n",
+        )
+        self._write_fixture(
+            "ok.py",
+            f"{exact_80}\n"
+            "x = (\n"
+            "  1,\n"
+            "      2,\n"
+            ")\n",
+        )
+        res = self._run_style_rules()
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Style checks passed for 2 files.", res.stdout)
+
+    def test_empty_or_git_only_directory_errors(self) -> None:
+        self._write_fixture(".git/hooks/pre-commit.sh", "\tbad\n")
+        self._write_fixture("notes.txt", "\tignored\n")
+        res = self._run_style_rules()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("ERROR: No .sh or .py files found", res.stderr)
+
+    def test_git_directory_files_are_ignored(self) -> None:
+        self._write_fixture(".git/bad.sh", "\t" + ("a" * 90) + "\n")
+        self._write_fixture("clean.sh", "echo ok\n")
+        res = self._run_style_rules()
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Style checks passed for 1 files.", res.stdout)
+
+    def test_tab_characters_rejected_in_shell_and_python(self) -> None:
+        self._write_fixture("tab.sh", "if true; then\n\techo hi\nfi\n")
+        self._write_fixture("tab.py", "def f():\n\treturn 1\n")
+        res = self._run_style_rules()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("tab.sh:2: tab character not allowed", res.stderr)
+        self.assertIn("tab.py:2: tab character not allowed", res.stderr)
+
+    def test_lines_over_80_columns_rejected_in_shell_and_python(self) -> None:
+        over_80 = "#" + ("x" * 80)
+        self._write_fixture("wide.sh", f"echo ok\n{over_80}\n")
+        self._write_fixture("wide.py", f"x = 1\n{over_80}\n")
+        res = self._run_style_rules()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("wide.sh:2: exceeds 80 columns (81)", res.stderr)
+        self.assertIn("wide.py:2: exceeds 80 columns (81)", res.stderr)
+
+    def test_non_4_space_shell_indentation_rejected(self) -> None:
+        self._write_fixture(
+            "indent.sh",
+            "if true; then\n"
+            "  echo two\n"
+            "      echo six\n"
+            "    echo four\n"
+            "fi\n",
+        )
+        res = self._run_style_rules()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "indent.sh:2: indentation 2 is not a multiple of 4 spaces",
+            res.stderr,
+        )
+        self.assertIn(
+            "indent.sh:3: indentation 6 is not a multiple of 4 spaces",
+            res.stderr,
+        )
+        self.assertNotIn("indent.sh:4:", res.stderr)
+
+    def test_blank_and_comment_lines_skipped_and_reset_continuation(
+        self,
+    ) -> None:
+        self._write_fixture(
+            "comments.sh",
+            "echo a && \\\n"
+            "  # comment indented by 2 spaces is skipped\n"
+            "  echo should_fail_after_comment\n"
+            "echo b ||\n"
+            "\n"
+            "  echo should_fail_after_blank\n",
+        )
+        res = self._run_style_rules()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertNotIn("comments.sh:2:", res.stderr)
+        self.assertIn(
+            "comments.sh:3: indentation 2 is not a multiple of 4 spaces",
+            res.stderr,
+        )
+        self.assertIn(
+            "comments.sh:6: indentation 2 is not a multiple of 4 spaces",
+            res.stderr,
+        )
+
+    def test_heredocs_skip_indentation_until_delimiter(self) -> None:
+        self._write_fixture(
+            "heredoc.sh",
+            "cat <<'EOF'\n"
+            "  two spaces inside single-quoted heredoc\n"
+            "EOF\n"
+            'cat <<"END_2"\n'
+            "   three spaces inside double-quoted heredoc\n"
+            "END_2\n"
+            "cat <<-MARKER\n"
+            "  two spaces inside dash heredoc\n"
+            "    MARKER\n"
+            "  echo bad_after_heredoc\n",
+        )
+        res = self._run_style_rules()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertNotIn("heredoc.sh:2:", res.stderr)
+        self.assertNotIn("heredoc.sh:5:", res.stderr)
+        self.assertNotIn("heredoc.sh:8:", res.stderr)
+        self.assertIn(
+            "heredoc.sh:10: indentation 2 is not a multiple of 4 spaces",
+            res.stderr,
+        )
+
+    def test_single_quoted_strings_skip_indentation_and_heredoc_tokens(
+        self,
+    ) -> None:
+        self._write_fixture(
+            "quotes.sh",
+            "msg='start <<FAKE\n"
+            "  two spaces inside single quotes\n"
+            "  still inside'\n"
+            "  echo bad_after_quote\n",
+        )
+        res = self._run_style_rules()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertNotIn("quotes.sh:2:", res.stderr)
+        self.assertNotIn("quotes.sh:3:", res.stderr)
+        self.assertIn(
+            "quotes.sh:4: indentation 2 is not a multiple of 4 spaces",
+            res.stderr,
+        )
+
+    def test_line_continuations_allow_next_line_indentation(self) -> None:
+        self._write_fixture(
+            "cont.sh",
+            "echo a \\\n"
+            "  b\n"
+            "echo c &&\n"
+            "  echo d\n"
+            "echo e ||\n"
+            "  echo f\n"
+            "echo g |\n"
+            "  cat\n"
+            "  echo bad_no_continuation\n",
+        )
+        res = self._run_style_rules()
+        self.assertNotEqual(res.returncode, 0)
+        for ok_line in (2, 4, 6, 8):
+            self.assertNotIn(f"cont.sh:{ok_line}:", res.stderr)
+        self.assertIn(
+            "cont.sh:9: indentation 2 is not a multiple of 4 spaces",
+            res.stderr,
+        )
+
+    def test_more_than_50_violations_are_truncated(self) -> None:
+        bad_lines = "\n".join("  echo bad" for _ in range(55)) + "\n"
+        self._write_fixture("many.sh", bad_lines)
+        res = self._run_style_rules()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("many.sh:1: indentation 2", res.stderr)
+        self.assertIn("many.sh:50: indentation 2", res.stderr)
+        self.assertNotIn("many.sh:51:", res.stderr)
+        self.assertIn("ERROR: ... and 5 more style violations", res.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

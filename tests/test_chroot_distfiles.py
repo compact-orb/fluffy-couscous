@@ -14,12 +14,14 @@ from pathlib import Path
 try:
     from tests.helpers import (
         REPO_ROOT,
+        bash_prelude,
         prepare_isolated_workdir,
         run_bash,
     )
 except ModuleNotFoundError:
     from helpers import (
         REPO_ROOT,
+        bash_prelude,
         prepare_isolated_workdir,
         run_bash,
     )
@@ -44,11 +46,7 @@ class TestChrootDistfilesDirectory(unittest.TestCase):
         distfiles_dir = self.target_root / "var" / "cache" / "distfiles"
         portage_tmp = self.target_root / "var" / "tmp" / "portage"
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 chown() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chown_log}"; }}
 mknod() {{ :; }}
 prepare_criu_chroot_filesystem "{self.target_root}"
@@ -78,10 +76,7 @@ prepare_criu_chroot_filesystem "{self.target_root}"
         distfiles_dir = self.target_root / "var" / "cache" / "distfiles"
         portage_tmp = self.target_root / "var" / "tmp" / "portage"
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 chown() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chown_log}"; }}
 mknod() {{ :; }}
 prepare_chroot_filesystem "{self.target_root}"
@@ -112,10 +107,7 @@ prepare_chroot_filesystem "{self.target_root}"
         distfiles_dir = self.target_root / "var" / "cache" / "distfiles"
         portage_tmp = self.target_root / "var" / "tmp" / "portage"
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 chown() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chown_log}"; }}
 configure_ebuild_repositories() {{ :; }}
 chroot_run() {{ :; }}
@@ -150,10 +142,7 @@ configure_portage "{self.target_root}" \\
         existing_dir = self.tmp / "existing-empty"
         existing_dir.mkdir()
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 chattr() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chattr_log}"; }}
 create_nocow_directory "{new_dir}"
 create_nocow_directory "{existing_dir}"
@@ -175,10 +164,7 @@ create_nocow_directory "{existing_dir}"
         dotfile_dir.mkdir()
         (dotfile_dir / ".keep").write_text("", encoding="utf-8")
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 chattr() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chattr_log}"; }}
 create_nocow_directory "{regular_dir}"
 create_nocow_directory "{dotfile_dir}"
@@ -190,10 +176,7 @@ create_nocow_directory "{dotfile_dir}"
     def test_create_nocow_directory_ignores_chattr_failures(self) -> None:
         target_dir = self.tmp / "non-btrfs"
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 chattr() {{
     echo "chattr: Operation not supported" >&2
     return 1
@@ -211,11 +194,7 @@ create_nocow_directory "{target_dir}"
         chattr_log = self.tmp / "chattr.log"
         distfiles_dir = self.target_root / "var" / "cache" / "distfiles"
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
+{bash_prelude(strict=True, ifs=True, include_build=True)}
 chown() {{ :; }}
 mknod() {{ :; }}
 chattr() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chattr_log}"; }}
@@ -234,10 +213,7 @@ prepare_criu_chroot_filesystem "{self.target_root}"
         chattr_log = self.tmp / "chattr.log"
         distfiles_dir = self.target_root / "var" / "cache" / "distfiles"
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 chown() {{ :; }}
 mknod() {{ :; }}
 chattr() {{ printf '%s %s\\n' "${{1}}" "${{2}}" >> "{chattr_log}"; }}
@@ -254,10 +230,7 @@ prepare_chroot_filesystem "{self.target_root}"
         chattr_log = self.tmp / "chattr.log"
         distfiles_dir = self.target_root / "var" / "cache" / "distfiles"
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
+{bash_prelude(strict=True, ifs=True)}
 chown() {{ :; }}
 configure_ebuild_repositories() {{ :; }}
 chroot_run() {{ :; }}
@@ -289,14 +262,15 @@ configure_portage "{self.target_root}" \\
             f"s3 {lowerdir} fuse.rclone ro 0 0\n",
             encoding="utf-8",
         )
+        prelude = bash_prelude(
+            strict=True,
+            ifs=True,
+            common_sh=work / "lib" / "common.sh",
+            build_sh=work / "lib" / "build.sh",
+            pre_source=f'BINPKGS_HOST_DIR="{binpkgs_base}"',
+        )
         script = f"""
-set -euo pipefail
-IFS=$'\\n\\t'
-required_commands=()
-BINPKGS_HOST_DIR="{binpkgs_base}"
-source "{work}/lib/common.sh"
-source "{work}/lib/build.sh"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 s3_rclone() {{ :; }}
 rclone() {{ :; }}
 managed_unmount_all() {{

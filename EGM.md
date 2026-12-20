@@ -191,12 +191,17 @@ flowchart TD
 
 - Local entrypoint (`./lint.sh`): enforces `bash -n`, `shellcheck`, zero tabs,
   `<=80` columns, 4-space indentation, workflow/action YAML parsing, and runs
-  the full offline Python and Bash test suites (`./lint.sh --lint-only` runs
-  static checks only).
+  the full offline Python (via `tests/run_tests.py`) and Bash test suites
+  (`./lint.sh --lint-only` runs static checks only; `tests/test_lint.py`
+  covers `lint.sh` style rules).
 - Automated CI (`.github/workflows/ci.yml`): runs on every `pull_request` and
   `push` to `main` on `ubuntu-26.04` without secrets, executing
-  `./lint.sh --lint-only` and the offline Python and Bash suites below.
+  `./lint.sh --lint-only`, the parallel offline Python runner
+  (`PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py`), and the Bash suites
+  below.
 - Offline Python unit suite:
+  `PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py` (parallel stdlib
+  runner with per-module temp/GPG isolation) or
   `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests` (shared
   stdlib harness helpers live in `tests/helpers.py`).
 - Offline Bash suites: `./tests/test_binpkg_upload.sh` and

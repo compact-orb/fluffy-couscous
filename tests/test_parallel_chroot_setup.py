@@ -13,6 +13,8 @@ try:
     from tests.helpers import (
         COMMON_SH,
         REPO_ROOT,
+        base_s3_prelude,
+        bash_prelude,
         prepare_isolated_workdir,
         run_bash,
     )
@@ -20,6 +22,8 @@ except ModuleNotFoundError:
     from helpers import (
         COMMON_SH,
         REPO_ROOT,
+        base_s3_prelude,
+        bash_prelude,
         prepare_isolated_workdir,
         run_bash,
     )
@@ -49,17 +53,13 @@ class TestParallelChrootSetupBehavior(unittest.TestCase):
             state_log = root / "state.log"
 
             phase_sleep = 0.35
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
 readonly _ebuild_repositories_loaded=1
 
@@ -210,17 +210,13 @@ printf "registered=%s\\n" "${{_registered_mount_arrays[*]}}" >> "{state_log}"
             pid_log = root / "pids.log"
             unmount_log = root / "unmounts.log"
 
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
 readonly _ebuild_repositories_loaded=1
 
@@ -291,8 +287,7 @@ prepare_chroot_environment \\
             worker_gpg_record = root / "worker_gpg.txt"
 
             script = f"""
-required_commands=()
-source "{COMMON_SH}"
+{bash_prelude()}
 _repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
 readonly _ebuild_repositories_loaded=1
 _ephemeral_gnupghome="{parent_gpg}"
@@ -336,14 +331,7 @@ fi
             events_log = root / "events.log"
 
             script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-source "{common_sh}"
-source "{build_sh}"
+{base_s3_prelude(common_sh, build_sh)}
 _PROC_MOUNTS_FILE="{proc_mounts}"
 _repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
 readonly _ebuild_repositories_loaded=1
@@ -424,17 +412,13 @@ finish_binary_packages_mount "{stage_dir}"
             events_log = root / "events.log"
 
             phase_sleep = 0.6
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _BINPKG_REFRESH_POLL_INTERVAL="0.05"
 
 rclone() {{
@@ -534,14 +518,7 @@ prepare_stage_environment \\
             state_log = root / "state.log"
 
             script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-source "{common_sh}"
-source "{build_sh}"
+{base_s3_prelude(common_sh, build_sh)}
 _PROC_MOUNTS_FILE="{proc_mounts}"
 
 rclone() {{
@@ -603,9 +580,7 @@ printf "refresh_pid=%s\\n" "${{_binpkg_refresh_pid}}" >> "{state_log}"
             criu_dir.mkdir(mode=0o700)
 
             script = f"""
-required_commands=()
-source "{common_sh}"
-source "{build_sh}"
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 start_binary_packages_mount() {{ exit 99; }}
 prepare_stage_environment \\
     "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "../escape"
@@ -622,17 +597,13 @@ prepare_stage_environment \\
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
 
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 
 rclone() {{
     printf "ERROR : mount failed: fusermount3: permission denied\\n" >&2
@@ -661,17 +632,13 @@ start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
             proc_mounts.write_text("", encoding="utf-8")
             pid_file = root / "rclone.pid"
 
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _BINPKG_MOUNT_TIMEOUT_TICKS=2
 
 rclone() {{
@@ -707,17 +674,13 @@ start_binary_packages_mount "automatic-journey:amd64/x86-64-v3/gnome"
             proc_mounts.write_text("", encoding="utf-8")
             log_snapshot = root / "mount-log-copy.txt"
 
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 
 rclone() {{
     if [[ "${{1:-}}" == "rc" ]]; then
@@ -758,17 +721,13 @@ cp "{host_binpkgs}/rclone-mount.log" "{log_snapshot}"
             host_dir_file = root / "host_dir.txt"
             mount_target_file = root / "mount_target.txt"
 
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'unset BINPKGS_HOST_DIR',
+            )
             script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-unset BINPKGS_HOST_DIR
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 
 rclone() {{
     if [[ "${{1:-}}" == "rc" ]]; then
@@ -827,17 +786,13 @@ get_host_binpkgs_dir > "{host_dir_file}"
             poll_count_file = root / "polls.txt"
             poll_count_file.write_text("0\n", encoding="utf-8")
 
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _BINPKG_REFRESH_POLL_INTERVAL="0.05"
 
 rclone() {{
@@ -925,12 +880,13 @@ unmount_binary_packages
             )
             unmount_log = root / "unmounts.log"
 
+            prelude = bash_prelude(
+                common_sh=common_sh,
+                build_sh=build_sh,
+                pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
-required_commands=()
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _BINPKG_REFRESH_POLL_INTERVAL="0.05"
 
 rclone() {{
@@ -984,12 +940,13 @@ finish_binary_packages_mount "{stage_dir}"
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.bind(str(rc_sock))
             try:
+                prelude = bash_prelude(
+                    common_sh=common_sh,
+                    build_sh=build_sh,
+                    pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+                )
                 script = f"""
-required_commands=()
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 
 rclone() {{
     printf "%s\\n" "$*" >> "{rc_log}"
@@ -1038,12 +995,13 @@ prepare_stage_environment \\
             done_marker = root / "refresh.done"
             phase_sleep = 0.35
 
+            prelude = bash_prelude(
+                common_sh=common_sh,
+                build_sh=build_sh,
+                pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
-required_commands=()
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _BINPKG_REFRESH_POLL_INTERVAL="0.05"
 
 # Simulate async vfs/refresh running in background during snapshot restore.
@@ -1106,17 +1064,13 @@ wait "${{bg_refresh_pid}}"
             events_log = root / "events.log"
             state_log = root / "state.log"
 
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 
 rclone() {{
     if [[ "${{1:-}}" == "rc" ]]; then
@@ -1210,17 +1164,13 @@ printf "profile_after_remount=%s\\n" "${{_binpkg_mount_profile}}" \\
                     if early_start
                     else ""
                 )
+                prelude = base_s3_prelude(
+                    common_sh,
+                    build_sh,
+                    extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+                )
                 script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
 readonly _ebuild_repositories_loaded=1
 
@@ -1344,17 +1294,13 @@ prepare_chroot_environment \\
             pid_log = root / "pids.log"
             events_log = root / "events.log"
 
+            prelude = base_s3_prelude(
+                common_sh,
+                build_sh,
+                extra_pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+            )
             script = f"""
-required_commands=()
-S3_ACCESS_KEY_ID="test-key"
-S3_BUCKET_NAME="test-bucket"
-S3_ENDPOINT="https://s3.example.invalid"
-S3_REGION="us-east-1"
-S3_RO_SECRET_ACCESS_KEY="test-secret"
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{common_sh}"
-source "{build_sh}"
-_PROC_MOUNTS_FILE="{proc_mounts}"
+{prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 
 rclone() {{
     if [[ "${{1:-}}" == "rc" ]]; then

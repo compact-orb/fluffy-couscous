@@ -171,8 +171,9 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
   `./lint.sh --lint-only` (`bash -n`, `shellcheck`, zero tabs, `<=80` columns,
   4-space indentation, and YAML parsing on `.github/workflows/*.yml` and
   `.github/actions/*/action.yml`),
-  `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`,
-  `./tests/test_binpkg_upload.sh`, and `./tests/test_sparse_packaging.sh`.
+  `PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py` (parallel stdlib
+  runner over `tests/test_*.py`), `./tests/test_binpkg_upload.sh`, and
+  `./tests/test_sparse_packaging.sh`.
 
 ## Invariants
 

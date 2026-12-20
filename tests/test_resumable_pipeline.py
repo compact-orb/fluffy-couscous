@@ -14,9 +14,19 @@ import unittest
 from pathlib import Path
 
 try:
-    from tests.helpers import REPO_ROOT, generate_gpg_keypair, kill_gpg
+    from tests.helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        generate_gpg_keypair,
+        kill_gpg,
+    )
 except ModuleNotFoundError:
-    from helpers import REPO_ROOT, generate_gpg_keypair, kill_gpg
+    from helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        generate_gpg_keypair,
+        kill_gpg,
+    )
 
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
@@ -1572,31 +1582,43 @@ s3_rclone() {{
 
 
 class TestStreamingResumeRestore(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._gpg_tmp = Path(tempfile.mkdtemp(prefix="stream-restore-gpg-"))
+        cls.gnupg = cls._gpg_tmp / "gnupg"
+        cls.gnupg.mkdir(mode=0o700)
+        cls.other_gnupg = cls._gpg_tmp / "other-gnupg"
+        cls.other_gnupg.mkdir(mode=0o700)
+        cls.pub_key = cls._gpg_tmp / "signing.asc"
+        cls.other_pub_key = cls._gpg_tmp / "other.asc"
+        try:
+            generate_gpg_keypair(
+                cls.gnupg,
+                "Test Signer <signer@example.invalid>",
+                pub_path=cls.pub_key,
+            )
+            generate_gpg_keypair(
+                cls.other_gnupg,
+                "Other Signer <other@example.invalid>",
+                pub_path=cls.other_pub_key,
+            )
+        except Exception:
+            kill_gpg(cls.gnupg)
+            kill_gpg(cls.other_gnupg)
+            shutil.rmtree(cls._gpg_tmp, ignore_errors=True)
+            raise
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        kill_gpg(cls.gnupg)
+        kill_gpg(cls.other_gnupg)
+        shutil.rmtree(cls._gpg_tmp, ignore_errors=True)
+
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="stream-restore-test-"))
-        self.gnupg = self.tmp / "gnupg"
-        self.gnupg.mkdir(mode=0o700)
-        self.other_gnupg = self.tmp / "other-gnupg"
-        self.other_gnupg.mkdir(mode=0o700)
-        self.pub_key = self.tmp / "signing.asc"
-        self.other_pub_key = self.tmp / "other.asc"
-        self._init_key(
-            self.gnupg, "Test Signer <signer@example.invalid>", self.pub_key
-        )
-        self._init_key(
-            self.other_gnupg,
-            "Other Signer <other@example.invalid>",
-            self.other_pub_key,
-        )
 
     def tearDown(self) -> None:
-        kill_gpg(self.gnupg)
-        kill_gpg(self.other_gnupg)
         shutil.rmtree(self.tmp, ignore_errors=True)
-
-    @staticmethod
-    def _init_key(homedir: Path, uid: str, pub_out: Path) -> None:
-        generate_gpg_keypair(homedir, uid, pub_path=pub_out)
 
     @staticmethod
     def _extract_download_step_script() -> str:
@@ -2236,11 +2258,9 @@ class TestScopedCriuRequirement(unittest.TestCase):
         resume: str = "0",
         env_extra: dict[str, str] | None = None,
     ) -> list[str]:
-        script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT / "lib" / "common.sh"}"
-source "{REPO_ROOT / "lib" / "build.sh"}"
+        script = (
+            bash_prelude(strict=True, include_build=True)
+            + f"""
 check_root() {{ :; }}
 init_timeout_deadline() {{ :; }}
 init_build_parallelism() {{ :; }}
@@ -2248,9 +2268,10 @@ prepare_stage_environment() {{ :; }}
 check_required_commands() {{
     printf '%s\\n' "${{required_commands[@]}}"
 }}
-init_stage_build 0 "{timeout}" "" "gentoo:default/linux/amd64/23.0" \
+init_stage_build 0 "{timeout}" "" "gentoo:default/linux/amd64/23.0" \\
     "{resume}" ""
 """
+        )
         env = os.environ.copy()
         env.pop("CHROOT_TIMEOUT", None)
         env.pop("CRIU_DIR", None)

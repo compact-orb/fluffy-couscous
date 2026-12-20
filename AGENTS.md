@@ -108,10 +108,11 @@ Sibling checkouts may exist alongside this repo at `../<repo>`:
 ## Verification
 
 - Run lint checks and the full offline mocked test suite from the repo root via
-  `./lint.sh` (or run individual suites with `PYTHONDONTWRITEBYTECODE=1` to
-  avoid untracked `__pycache__/`):
+  `./lint.sh` (runs `tests/run_tests.py` in parallel), or run individual suites
+  with `PYTHONDONTWRITEBYTECODE=1` to avoid untracked `__pycache__/`:
   ```bash
   ./lint.sh
+  PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py
   PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
   ./tests/test_binpkg_upload.sh
   ./tests/test_sparse_packaging.sh

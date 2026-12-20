@@ -15,7 +15,16 @@ import unittest
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import (
+        REPO_ROOT,
+        bash_prelude,
+    )
+except ModuleNotFoundError:
+    from helpers import (
+        REPO_ROOT,
+        bash_prelude,
+    )
 sys.path.insert(0, str(REPO_ROOT / "lib"))
 
 import chroot_proc  # noqa: E402
@@ -690,10 +699,7 @@ class TestCLIIntegration(unittest.TestCase):
         # through log_warn/log_error and preserves non-zero exit codes under
         # set -euo pipefail.
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-
+{bash_prelude(strict=True)}
 # Verify python3 was added to required_commands
 found_py=0
 for cmd in "${{required_commands[@]}}"; do
@@ -749,13 +755,13 @@ printf 'RC=%s\\n' "${{rc}}"
 
         args_log = self.tmp / "py-args.txt"
         host_binpkgs = self.tmp / "host-binpkgs"
+        prelude = bash_prelude(
+            strict=True,
+            include_build=True,
+            pre_source=f'BINPKGS_HOST_DIR="{host_binpkgs}"',
+        )
         script = f"""
-set -euo pipefail
-required_commands=()
-BINPKGS_HOST_DIR="{host_binpkgs}"
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{prelude}
 python3() {{
     printf '%s\\n' "${{@}}" > "{args_log}"
     return 0
@@ -796,11 +802,7 @@ wait_for_criu_safe_point "{self.chroot_dir}"
         stale_sock.write_text("", encoding="utf-8")
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 python3() {{
     return 1
 }}
@@ -833,11 +835,7 @@ printf 'RC=%s\\n' "${{rc}}"
         )
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 prepare_criu_chroot_filesystem() {{ :; }}
 collect_criu_ext_mount_maps() {{
     local -n _d="$2"
@@ -920,11 +918,7 @@ printf 'RC=%s\\n' "${{rc}}"
             env_line = f'CRIU_VERBOSITY="{criu_verbosity}"'
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 prepare_criu_chroot_filesystem() {{ :; }}
 collect_criu_ext_mount_maps() {{
     local -n _d="$2"
@@ -1060,13 +1054,13 @@ printf 'RC=%s\\n' "${{rc}}"
         )
         tail_shim.chmod(0o755)
 
+        prelude = bash_prelude(
+            strict=True,
+            include_build=True,
+            pre_source=f'export PATH="{bin_dir}:${{PATH}}"',
+        )
         script = f"""
-set -euo pipefail
-export PATH="{bin_dir}:${{PATH}}"
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{prelude}
 prepare_criu_chroot_filesystem() {{ :; }}
 collect_criu_ext_mount_maps() {{
     local -n _d="$2"
@@ -1126,11 +1120,7 @@ printf 'RC=%s\\n' "${{rc}}"
 
         tar_args_log = self.tmp / "tar-args.txt"
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 STAGE_DIR="{self.chroot_dir}"
 tar() {{
     printf '%s\\n' "${{@}}" > "{tar_args_log}"

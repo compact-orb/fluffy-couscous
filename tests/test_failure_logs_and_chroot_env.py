@@ -12,9 +12,17 @@ import unittest
 from pathlib import Path
 
 try:
-    from tests.helpers import REPO_ROOT, write_mock_executable
+    from tests.helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        write_mock_executable,
+    )
 except ModuleNotFoundError:
-    from helpers import REPO_ROOT, write_mock_executable
+    from helpers import (
+        REPO_ROOT,
+        bash_prelude,
+        write_mock_executable,
+    )
 
 SECRET_ENV_VARS = (
     "SIGNING_KEY",
@@ -101,11 +109,7 @@ done
         )
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
 """
         res = subprocess.run(
@@ -209,11 +213,7 @@ done
         )
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
 """
         res = subprocess.run(
@@ -262,11 +262,7 @@ STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
         )
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
 """
         res = subprocess.run(
@@ -297,10 +293,7 @@ STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
         }
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-
+{bash_prelude(strict=True)}
 prepare_chroot_filesystem() {{ :; }}
 kill_chroot_processes() {{ :; }}
 
@@ -357,11 +350,7 @@ printf '0\\n' > "{exit_file}"
         }
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 prepare_criu_chroot_filesystem() {{ :; }}
 collect_criu_ext_mount_maps() {{
     local -n _d="$2"
@@ -427,11 +416,7 @@ chroot_run_criu "{self.fake_stage}" "echo criu-ok"
         )
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
 """
         res = subprocess.run(
@@ -489,11 +474,7 @@ STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
         )
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
 """
         res = subprocess.run(
@@ -545,11 +526,7 @@ wait "${{child_pid}}"
         )
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 prepare_criu_chroot_filesystem() {{ :; }}
 collect_criu_ext_mount_maps() {{
     local -n _d="$2"
@@ -589,11 +566,7 @@ printf 'a[$(touch "{pwn_marker}")]\\n' > "{exit_file}"
         )
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 prepare_criu_chroot_filesystem() {{ :; }}
 collect_criu_ext_mount_maps() {{
     local -n _d="$2"
@@ -641,11 +614,7 @@ done
         )
 
         script = f"""
-set -euo pipefail
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{bash_prelude(strict=True, include_build=True)}
 STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
 """
         res = subprocess.run(
@@ -726,13 +695,13 @@ done
                 unset_line = (
                     "unset TAR_COMPRESS_PROGRAM" if not extra_env else ""
                 )
+                prelude = bash_prelude(
+                    strict=True,
+                    include_build=True,
+                    pre_source=unset_line,
+                )
                 script = f"""
-set -euo pipefail
-{unset_line}
-required_commands=()
-source "{REPO_ROOT}/lib/common.sh"
-source "{REPO_ROOT}/lib/build.sh"
-
+{prelude}
 STAGE_DIR="{self.fake_stage}" upload_portage_failure_logs 1
 """
                 run_env = {"S3_SECRET_ACCESS_KEY": "INERT_S3_TEST_KEY"}

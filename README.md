@@ -327,3 +327,10 @@ Shared shell runtime libraries are split into pure domain modules under
 and `lib/binpkg_upperdir.py`). For component contracts, invariants, side
 effects, and verification workflows, see [EGM.md](./EGM.md) and
 [lib/EGM.md](./lib/EGM.md).
+
+Run `./lint.sh` to execute static checks (`bash -n`, `shellcheck`, style rules,
+and workflow YAML validation), the parallel offline Python unit suite
+(`PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py`, also compatible with
+`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`), and the
+offline Bash suites (`./tests/test_binpkg_upload.sh`,
+`./tests/test_sparse_packaging.sh`).
