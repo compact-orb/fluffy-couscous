@@ -130,6 +130,95 @@ print(f"Style checks passed for {len(code_files)} files.")
 EOF
 }
 
+check_shell_invariants() {
+    PYTHONDONTWRITEBYTECODE=1 python3 - <<'EOF'
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(".")
+shell_files = sorted(
+    p for p in root.rglob("*.sh")
+    if ".git" not in p.parts
+    and "tests" not in p.parts
+    and p.is_file()
+)
+if not shell_files:
+    sys.exit("ERROR: No .sh files found")
+
+errors = []
+heredoc_re = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+req_decl_re = re.compile(r"^\s*required_commands=\(")
+req_call_re = re.compile(
+    r"\b(?:check_required_commands|init_stage_build)\b"
+)
+source_common_re = re.compile(
+    r"(?:^|\s)(?:source|\.)\s+.*lib/common\.sh"
+)
+top_trap_exit_re = re.compile(
+    r"^trap\s+.*(?:^|[\s\"'])EXIT(?:[\s\"']|$)"
+)
+
+for path in shell_files:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    heredoc_end = None
+    in_single_quote = False
+    declares_req_line = None
+    calls_req_check = False
+    sources_common = False
+    trap_exit_lines = []
+
+    for lineno, line in enumerate(lines, start=1):
+        if heredoc_end is not None:
+            if line.strip() == heredoc_end:
+                heredoc_end = None
+            continue
+
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        if not in_single_quote:
+            if declares_req_line is None and req_decl_re.search(line):
+                declares_req_line = lineno
+            if req_call_re.search(line):
+                calls_req_check = True
+            if source_common_re.search(line):
+                sources_common = True
+            if top_trap_exit_re.search(line):
+                trap_exit_lines.append(lineno)
+
+        if line.count("'") % 2 == 1:
+            in_single_quote = not in_single_quote
+
+        if not in_single_quote:
+            match = heredoc_re.search(line)
+            if match:
+                heredoc_end = match.group(1)
+
+    if declares_req_line is not None and not calls_req_check:
+        errors.append(
+            f"{path}:{declares_req_line}: declares required_commands=("
+            " without calling check_required_commands"
+        )
+
+    is_common_sh = path.as_posix().lstrip("./") == "lib/common.sh"
+    if sources_common and not is_common_sh:
+        for lineno in trap_exit_lines:
+            errors.append(
+                f"{path}:{lineno}: top-level EXIT trap overwrites"
+                " lib/common.sh; use register_exit_hook"
+            )
+
+if errors:
+    for err in errors[:50]:
+        print(f"ERROR: {err}", file=sys.stderr)
+    sys.exit(1)
+
+print(f"Shell invariant checks passed for {len(shell_files)} files.")
+EOF
+}
+
 check_workflow_yaml() {
     local py_bin
     py_bin="$(find_yaml_python)"
@@ -238,6 +327,7 @@ main() {
 
     check_shell_syntax_and_lint
     check_style_rules
+    check_shell_invariants
     check_workflow_yaml
 
     if (( lint_only == 0 )); then

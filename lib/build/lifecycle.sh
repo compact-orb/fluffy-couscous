@@ -281,6 +281,7 @@ _upload_binpkgs_with_publish() {
     local publish_rc=0
     local upload_rc=0
     (
+        _active_temp_paths=()
         trap '_cleanup_background_worker' EXIT
         trap 'exit 143' INT TERM
         upload_mounted_binary_packages "${stage_dir}" "${profile}"
@@ -435,6 +436,7 @@ finish_stage_build() {
     local clear_pid=""
     if [[ -n "${resume_id}" ]]; then
         (
+            _active_temp_paths=()
             trap '_cleanup_background_worker' EXIT
             trap 'exit 143' INT TERM
             clear_resume_stage "${profile}" "${resume_id}" \

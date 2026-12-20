@@ -586,13 +586,17 @@ upload_mounted_binary_packages() {
 
     local upload_list delete_list
     upload_list="$(mktemp)"
+    register_temp_path "${upload_list}"
     delete_list="$(mktemp)"
+    register_temp_path "${delete_list}"
 
     local upload_mode
     if ! upload_mode="$(_inspect_binpkg_upperdir "${upperdir}" "${lowerdir}" \
         "${upload_list}" "${delete_list}")"; then
         force_remove "${upload_list}"
+        unregister_temp_path "${upload_list}"
         force_remove "${delete_list}"
+        unregister_temp_path "${delete_list}"
         return 1
     fi
 
@@ -665,6 +669,8 @@ upload_mounted_binary_packages() {
     esac
 
     force_remove "${upload_list}"
+    unregister_temp_path "${upload_list}"
     force_remove "${delete_list}"
+    unregister_temp_path "${delete_list}"
     return "${exit_code}"
 }

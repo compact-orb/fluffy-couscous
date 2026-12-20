@@ -253,6 +253,7 @@ _cleanup_failed_stage_publish() {
             "${remote_version_dir}"
     fi
     force_remove "${archive_dir}"
+    unregister_temp_path "${archive_dir}"
 }
 
 _publish_stage_pointer() {
@@ -305,6 +306,7 @@ publish_stage_archive() {
 
     local archive_dir
     archive_dir="$(mktemp --directory)"
+    register_temp_path "${archive_dir}"
     local sig_file="${archive_dir}/${sig_filename}"
     local pointer_file="${archive_dir}/${pointer_filename}"
 
@@ -337,6 +339,7 @@ publish_stage_archive() {
         fi
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
+        unregister_temp_path "${archive_dir}"
         return 1
     fi
 
@@ -355,6 +358,7 @@ publish_stage_archive() {
     force_remove "${sig_file}"
     force_remove "${pointer_file}"
     force_remove "${archive_dir}"
+    unregister_temp_path "${archive_dir}"
 
     _prune_old_stage_versions "${profile_slug}" "${stage_filename}" "${version}"
 }
@@ -415,6 +419,7 @@ publish_resume_stage() {
 
     local archive_dir
     archive_dir="$(mktemp --directory)"
+    register_temp_path "${archive_dir}"
     local sig_file="${archive_dir}/${sig_filename}"
 
     log_info "Streaming resume filesystem image to ${remote_object}"
@@ -429,6 +434,7 @@ publish_resume_stage() {
         fi
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
+        unregister_temp_path "${archive_dir}"
         return 1
     fi
 
@@ -442,6 +448,7 @@ publish_resume_stage() {
         fi
         force_remove "${sig_file}"
         force_remove "${archive_dir}"
+        unregister_temp_path "${archive_dir}"
         return 1
     fi
 
@@ -452,6 +459,7 @@ publish_resume_stage() {
 
     force_remove "${sig_file}"
     force_remove "${archive_dir}"
+    unregister_temp_path "${archive_dir}"
 }
 
 finalize_target_image() {
