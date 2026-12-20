@@ -458,7 +458,10 @@ finish_stage_build() {
             _terminate_background_worker "${clear_pid}"
             return "${remove_rc}"
         fi
-        wait "${clear_pid}"
+        if ! wait "${clear_pid}"; then
+            log_warn "Failed to clear resume snapshots for" \
+                "${profile} (${resume_id}); build already published"
+        fi
     elif (( remove_rc != 0 )); then
         return "${remove_rc}"
     fi

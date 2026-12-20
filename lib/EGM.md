@@ -395,7 +395,8 @@ individually with no load-time traps or `readonly` mutations.
     repos/Portage/signing keys first, overlaps background
     `upload_mounted_binary_packages` with parent-shell `publish_stage_archive`
     via `_upload_binpkgs_with_publish`, unmounts binpkgs after both stop, and
-    overlaps batched `clear_resume_stage` with local directory cleanup).
+    overlaps batched `clear_resume_stage` with local directory cleanup, logging
+    a warning if resume cleanup fails without failing the completed build).
 
 ### Standalone Python Helpers & Workaround
 

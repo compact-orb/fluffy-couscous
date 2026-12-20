@@ -338,6 +338,81 @@ finish_stage_build "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
                     self.assertNotIn("clear_resume_stage", events)
                     self.assertNotIn("force_remove", events)
 
+    def test_clear_resume_stage_failure_warns_and_returns_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            events_log = root / "events.log"
+
+            script = base_s3_prelude(common_sh, build_sh) + f"""
+unmount_repos() {{ :; }}
+remove_portage_configuration() {{ :; }}
+unmount_signing_keys() {{ :; }}
+upload_mounted_binary_packages() {{ :; }}
+publish_stage_archive() {{ :; }}
+unmount_binary_packages() {{ :; }}
+clear_resume_stage() {{
+    printf "clear_fail\\n" >> "{events_log}"
+    return 1
+}}
+force_remove() {{
+    printf "remove %s\\n" "$1" >> "{events_log}"
+}}
+
+finish_stage_build "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "12345" "stage3"
+"""
+            res = run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("Failed to clear resume snapshots", res.stderr)
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            self.assertIn("clear_fail", events)
+            self.assertIn(f"remove {stage_dir}", events)
+
+    def test_force_remove_failure_terminates_clear_worker_and_returns_rc(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            pids_log = root / "pids.log"
+
+            script = base_s3_prelude(common_sh, build_sh) + f"""
+unmount_repos() {{ :; }}
+remove_portage_configuration() {{ :; }}
+unmount_signing_keys() {{ :; }}
+upload_mounted_binary_packages() {{ :; }}
+publish_stage_archive() {{ :; }}
+unmount_binary_packages() {{ :; }}
+clear_resume_stage() {{
+    printf "worker=%s\\n" "${{BASHPID}}" >> "{pids_log}"
+    sleep 30 &
+    printf "child=%s\\n" "$!" >> "{pids_log}"
+    wait
+}}
+force_remove() {{
+    sleep 0.15
+    return 23
+}}
+
+finish_stage_build "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "12345" "stage3"
+"""
+            start = time.monotonic()
+            res = run_bash(script)
+            elapsed = time.monotonic() - start
+
+            self.assertEqual(res.returncode, 23, msg=res.stderr)
+            self.assertLess(elapsed, 5.0)
+            pids = dict(
+                line.split("=", 1)
+                for line in pids_log.read_text(encoding="utf-8").splitlines()
+            )
+            assert_pid_exited(self, int(pids["worker"]))
+            assert_pid_exited(self, int(pids["child"]))
+
 
 class TestBootstrapSingleBatchedResumeDelete(unittest.TestCase):
     def test_bootstrap_clears_all_five_resume_stages_in_one_delete(

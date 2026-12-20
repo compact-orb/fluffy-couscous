@@ -246,7 +246,11 @@ if [[ "${resume_phase}" != "stage3" && \
             unmount_repos
             publish_resume_stage "${SEED_DIR}" "${PROFILE}" \
                 "${RESUME_ID}" "seed-ready" || exit 1
-            clear_resume_stage "${PROFILE}" "${RESUME_ID}" "seed-update"
+            if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
+                "seed-update"; then
+                log_warn "Failed to clear seed-update resume snapshot;" \
+                    "continuing seed-ready handoff"
+            fi
             exit 0
         fi
     fi
@@ -287,8 +291,11 @@ if [[ "${resume_phase}" != "stage3" && \
         if [[ -n "${RESUME_ID}" ]] && (( NO_RESUME_SAVE == 0 )); then
             publish_resume_stage "${SEED_DIR}" "${PROFILE}" \
                 "${RESUME_ID}" "stage1" || exit 1
-            clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-                "seed-ready" "seed-update"
+            if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
+                "seed-ready" "seed-update"; then
+                log_warn "Failed to clear prior seed resume snapshots;" \
+                    "continuing stage1 handoff"
+            fi
             exit 0
         fi
         if (( NO_RESUME_SAVE == 1 )); then
@@ -335,8 +342,11 @@ if [[ "${resume_phase}" != "stage3" && \
             "uploading stage3-init snapshot and stopping."
         publish_resume_stage "${STAGE_DIR}" "${PROFILE}" \
             "${RESUME_ID}" "stage3-init" || exit 1
-        clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-            "stage1" "seed-ready" "seed-update"
+        if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
+            "stage1" "seed-ready" "seed-update"; then
+            log_warn "Failed to clear prior stage1 resume snapshots;" \
+                "continuing stage3-init handoff"
+        fi
         exit 0
     fi
 fi
