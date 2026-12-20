@@ -145,7 +145,7 @@ Request (PR)-gated upstream overlay syncing
     `systemd-boot` (`bootctl --no-variables install`).
   - **Provisioning**: Runs `run_verified_ansible`, locks `root`, creates
     `USERNAME` in `wheel`, and flushes target storage (`btrfs filesystem sync`
-    + `sync`) before unmounting and closing LUKS.
+    + `sync`) before unmounting and, when `--encrypt` is set, closing LUKS.
 
 ### Image Builders
 

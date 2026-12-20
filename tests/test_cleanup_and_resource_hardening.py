@@ -478,6 +478,141 @@ managed_unmount_all test_mounts
             self.assertIn(expected_err, res.stderr)
             self.assertNotIn(str(mnt_ok), res.stderr)
 
+    def test_managed_cryptsetup_close_skips_untracked_block_device(
+        self,
+    ) -> None:
+        devs = _find_block_devices(1)
+        if not devs:
+            self.skipTest("No block device available in /dev")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, _ = prepare_isolated_workdir(root)
+            mapper_dir = root / "mapper"
+            mapper_dir.mkdir()
+            (mapper_dir / "root").symlink_to(devs[0])
+            events_log = root / "events.log"
+
+            script = f"""
+required_commands=()
+source "{common_sh}"
+_CRYPTSETUP_MAPPER_DIR="{mapper_dir}"
+
+udevadm() {{
+    printf "udevadm %s\\n" "$*" >> "{events_log}"
+}}
+cryptsetup() {{
+    printf "cryptsetup %s\\n" "$*" >> "{events_log}"
+}}
+
+managed_cryptsetup close "root"
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertFalse(events_log.exists())
+
+    def test_managed_cryptsetup_open_close_untracks_and_is_idempotent(
+        self,
+    ) -> None:
+        devs = _find_block_devices(1)
+        if not devs:
+            self.skipTest("No block device available in /dev")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, _ = prepare_isolated_workdir(root)
+            mapper_dir = root / "mapper"
+            mapper_dir.mkdir()
+            (mapper_dir / "root").symlink_to(devs[0])
+            events_log = root / "events.log"
+
+            script = f"""
+required_commands=()
+source "{common_sh}"
+_CRYPTSETUP_MAPPER_DIR="{mapper_dir}"
+
+udevadm() {{
+    printf "udevadm %s\\n" "$*" >> "{events_log}"
+}}
+cryptsetup() {{
+    printf "cryptsetup %s\\n" "$*" >> "{events_log}"
+}}
+
+managed_cryptsetup open --key-file "{root}/key" "{devs[0]}" "root"
+printf "after_open=%s\\n" "${{_active_crypt_devices[*]}}"
+managed_cryptsetup close "root"
+printf "after_close=%s\\n" "${{_active_crypt_devices[*]}}"
+managed_cryptsetup close "root"
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("after_open=root", res.stdout)
+            self.assertIn("after_close=\n", res.stdout)
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                events,
+                [
+                    f"cryptsetup open --key-file {root}/key {devs[0]} root",
+                    "udevadm settle",
+                    "cryptsetup close root",
+                ],
+            )
+
+    def test_managed_cryptsetup_close_failure_retains_tracking_for_cleanup(
+        self,
+    ) -> None:
+        devs = _find_block_devices(1)
+        if not devs:
+            self.skipTest("No block device available in /dev")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, _ = prepare_isolated_workdir(root)
+            mapper_dir = root / "mapper"
+            mapper_dir.mkdir()
+            (mapper_dir / "root").symlink_to(devs[0])
+            events_log = root / "events.log"
+
+            script = f"""
+required_commands=()
+source "{common_sh}"
+_CRYPTSETUP_MAPPER_DIR="{mapper_dir}"
+
+udevadm() {{
+    printf "udevadm %s\\n" "$*" >> "{events_log}"
+}}
+cryptsetup() {{
+    printf "cryptsetup %s\\n" "$*" >> "{events_log}"
+    if [[ "$1" == "close" ]]; then
+        return 5
+    fi
+    return 0
+}}
+
+managed_cryptsetup open --key-file "{root}/key" "{devs[0]}" "root"
+rc=0
+managed_cryptsetup close "root" || rc="${{?}}"
+printf "close_rc=%s\\n" "${{rc}}"
+printf "tracked=%s\\n" "${{_active_crypt_devices[*]}}"
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("close_rc=5", res.stdout)
+            self.assertIn("tracked=root", res.stdout)
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            # Explicit close fails once, then EXIT trap retries via close_all.
+            self.assertEqual(
+                events,
+                [
+                    f"cryptsetup open --key-file {root}/key {devs[0]} root",
+                    "udevadm settle",
+                    "cryptsetup close root",
+                    "udevadm settle",
+                    "cryptsetup close root",
+                ],
+            )
+            self.assertIn("Failed to close encrypted device root", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

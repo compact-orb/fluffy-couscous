@@ -137,6 +137,22 @@ class TestInstallPreUnmountSync(unittest.TestCase):
         self.assertLess(sync_idx, unmount_idx)
         self.assertLess(unmount_idx, crypt_close_idx)
 
+    def test_install_script_gates_cryptsetup_close_on_encrypt(self) -> None:
+        unmount_marker = 'managed_unmount_all "_active_install_mounts"'
+        unmount_pos = self.script_text.index(unmount_marker)
+        tail = self.script_text[unmount_pos + len(unmount_marker) :]
+        pattern = re.compile(
+            r'if \(\( ENCRYPT \)\); then\n'
+            r'    managed_cryptsetup close "root"\n'
+            r'fi',
+            flags=re.MULTILINE,
+        )
+        self.assertRegex(
+            tail,
+            pattern,
+            'managed_cryptsetup close "root" must be gated by if (( ENCRYPT ))',
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
