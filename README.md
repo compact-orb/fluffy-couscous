@@ -3,7 +3,7 @@
 [![CodeFactor](https://www.codefactor.io/repository/github/compact-orb/fluffy-couscous/badge)](https://www.codefactor.io/repository/github/compact-orb/fluffy-couscous)
 
 Automated Gentoo `stage3` builder, binary package host, UEFI Secure Boot live
-ISO generator, and system installer.
+ISO generator, GCE/OCI/PS4 disk image builder, and system installer.
 
 ## Overview
 
@@ -44,8 +44,8 @@ This project uses four external services or repositories:
    custom ebuilds (`HEAD` commits must be GPG-signed unless marked with
    `no-verify`).
 2. **Ansible Repository**: Run with `ansible-pull` by `bin/install.sh`,
-   `bin/build-gce.sh`, `bin/build-oci.sh`, and `bin/build-ps4.sh` to finish system
-   setup.
+   `bin/build-gce.sh`, `bin/build-oci.sh`, and `bin/build-ps4.sh` to finish
+   system setup.
 3. **S3 Object Storage**: Hosts binary packages (`binpkgs/<profile>/`),
    published `stage3` archives, resumable build snapshots (`resumes/`), and
    Portage build failure logs (`logs/`).
@@ -165,7 +165,8 @@ updates your forks on demand in GitHub Actions:
 
 ## CI/CD Workflows (GitHub Actions Only)
 
-The `Bootstrap` ([`.github/workflows/bootstrap.yml`](.github/workflows/bootstrap.yml)),
+The `Bootstrap`
+([`.github/workflows/bootstrap.yml`](.github/workflows/bootstrap.yml)),
 `Build` ([`.github/workflows/build.yml`](.github/workflows/build.yml)), and
 `Update` ([`.github/workflows/update.yml`](.github/workflows/update.yml))
 workflows run on GitHub-hosted runners using the profiles in `config/profiles`
@@ -175,12 +176,12 @@ relies only on repository secrets (`SIGNING_KEY`, `SECUREBOOT_KEY`,
 `S3_SECRET_ACCESS_KEY`, `S3_RO_SECRET_ACCESS_KEY`, `RESUME_ENCRYPTION_KEY`,
 `STORAGETO_KEY`, `IMAGE_SSH_PUBLIC_KEY`, and `SYNC_FORK_PAT`).
 
-Those resumable workflows set a 5.5-hour timer (`--timeout="330m"`) by default. When a build
-times out, CRIU (`criu dump` / `criu restore`) saves the running `emerge`
-processes, uploads the intermediate Btrfs image to S3, and resumes on the next
-job (up to 8 attempts for `Build` and `Bootstrap`, and up to 4 attempts for
-`Update`). Old snapshots are deleted automatically, though setting a 1-2 day
-expiration rule on `resumes/` in S3 is recommended.
+Those resumable workflows set a 5.5-hour timer (`--timeout="330m"`) by default.
+When a build times out, CRIU (`criu dump` / `criu restore`) saves the running
+`emerge` processes, uploads the intermediate Btrfs image to S3, and resumes on
+the next job (up to 8 attempts for `Build` and `Bootstrap`, and up to 4
+attempts for `Update`). Old snapshots are deleted automatically, though setting
+a 1-2 day expiration rule on `resumes/` in S3 is recommended.
 
 ## Google Cloud Custom Images (Secure Boot)
 
@@ -204,7 +205,8 @@ To import the image into Google Cloud and run it with Shielded VM Secure Boot:
      -out "Secure Boot Certificate.der"
    ```
 
-   Then create the custom image with UEFI and Shielded VM custom Secure Boot (add `--architecture=ARM64` when importing ARM64 images):
+   Then create the custom image with UEFI and Shielded VM custom Secure Boot
+   (add `--architecture=ARM64` when importing ARM64 images):
 
    ```bash
    # For x86_64:
@@ -311,7 +313,11 @@ remove it unless your display needs a forced 1080p60 mode.
 
 ## Attribution
 
-- Repository code is dedicated to the public domain under [LICENSE](LICENSE) (The Unlicense), except `bin/build.py`, which is derived from `targets/stage1/build.py` in [Gentoo Catalyst](https://gitweb.gentoo.org/proj/catalyst.git/) (Copyright 1999-2024 Gentoo Authors) and licensed under `GPL-2.0-or-later`.
+- Repository code is dedicated to the public domain under [LICENSE](LICENSE)
+  (The Unlicense), except `bin/build.py`, which is derived from
+  `targets/stage1/build.py` in
+  [Gentoo Catalyst](https://gitweb.gentoo.org/proj/catalyst.git/) (Copyright
+  1999-2024 Gentoo Authors) and licensed under `GPL-2.0-or-later`.
 
 ## Architecture & Development
 
