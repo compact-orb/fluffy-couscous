@@ -16,7 +16,8 @@
 - [`storageto.sh`](./storageto.sh): thin opt-in facade loader over
   `lib/build/storageto.sh` (`storage.to` uploads).
 - [`image.sh`](./image.sh): thin opt-in facade loader over `lib/build/image.sh`
-  (shared target image namespace/scrubbing helpers and `IMAGE_BASE_PACKAGES`).
+  (target image scrubbing helper `scrub_target_machine_id` and
+  `IMAGE_BASE_PACKAGES`).
 - [`cloud-image.sh`](./cloud-image.sh): thin opt-in facade loader over
   `lib/build/cloud-image.sh` (GPT/Btrfs cloud disk image builder).
 - [`chroot_proc.py`](./chroot_proc.py): `/proc` chroot scanner for CRIU safe
@@ -651,10 +652,14 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
 
 ## Verification
 
-- Full offline Python suite:
-  `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`
-- Standalone shell suites: `./tests/test_binpkg_upload.sh` and
-  `./tests/test_sparse_packaging.sh`.
+- Full local verification from repo root: `./lint.sh` (runs static checks,
+  the parallel offline Python runner
+  `PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py`, and the standalone
+  shell suites).
+- Standalone runners: `PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py`
+  (also compatible with
+  `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`),
+  `./tests/test_binpkg_upload.sh`, and `./tests/test_sparse_packaging.sh`.
 - Module coverage spans all `tests/test_*.py` (sharing stdlib harness helpers
   in `tests/helpers.py`) and `tests/test_*.sh` files (requiring `python3`,
   `bash` 4+, `gpg`/`gpgconf`, `git`, `tar`, `sha256sum`, `unzip`, and GNU
