@@ -45,7 +45,8 @@ on:
         default: ""
       workaround:
         description: >-
-          Apply bootstrap workaround instead of full rebuild (bootstrap)
+          Install clang/lld/aria2 on non-LLVM seed (conflicts with
+          seed_stage) (bootstrap)
         required: false
         type: boolean
         default: false
