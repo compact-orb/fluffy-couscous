@@ -20,7 +20,7 @@ map_runner_arch() {
             printf "arm64\n"
             ;;
         *)
-            printf "ERROR: Unsupported runner arch: %s\n" "${1:-}" >&2
+            printf "ERROR: Unsupported runner arch: %s\n" "${raw_arch}" >&2
             exit 1
             ;;
     esac

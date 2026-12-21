@@ -760,7 +760,52 @@ cp "${{fixture}}" "${{out_dir}}/${{pkg}}"
             env_overrides={"RUNNER_ARCH": "MIPS"},
         )
         self.assertNotEqual(bad_arch.returncode, 0)
-        self.assertIn("Unsupported runner arch", bad_arch.stderr)
+        self.assertIn("ERROR: Unsupported runner arch: MIPS", bad_arch.stderr)
+
+    def test_unset_runner_arch_reports_uname_machine_on_error(self) -> None:
+        empty_home = self.tmp / "unset-arch-home"
+        empty_home.mkdir()
+        uname_dir = self.tmp / "uname-shim"
+        uname_dir.mkdir()
+        self._write_executable(
+            uname_dir / "uname",
+            "#!/usr/bin/env bash\nprintf 'riscv64\\n'\n",
+        )
+        base_env = os.environ.copy()
+        base_env.pop("RUNNER_ARCH", None)
+        base_env["PATH"] = (
+            f"{uname_dir}:{self.shim_bin}:{base_env.get('PATH', '')}"
+        )
+        base_env["HOME"] = str(empty_home)
+        base_env["TOOL_RCLONE_VERSION"] = "v1.75.2"
+        base_env["TOOL_STORAGETO_VERSION"] = "v0.5.0"
+        base_env["INSTALL_STORAGETO"] = "true"
+
+        install_res = subprocess.run(
+            [str(self.install_script)],
+            capture_output=True,
+            check=False,
+            env=base_env,
+            text=True,
+        )
+        self.assertNotEqual(install_res.returncode, 0)
+        self.assertIn(
+            "ERROR: Unsupported runner arch: riscv64", install_res.stderr
+        )
+
+        resolve_env = base_env.copy()
+        resolve_env["GITHUB_OUTPUT"] = str(self.tmp / "gh-output-riscv64")
+        resolve_res = subprocess.run(
+            [str(self.resolve_script)],
+            capture_output=True,
+            check=False,
+            env=resolve_env,
+            text=True,
+        )
+        self.assertNotEqual(resolve_res.returncode, 0)
+        self.assertIn(
+            "ERROR: Unsupported runner arch: riscv64", resolve_res.stderr
+        )
 
     def test_resolve_digests_step_outputs_pinned_prefixes(self) -> None:
         for arch, expected_rclone, expected_sg in [
