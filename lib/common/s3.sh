@@ -35,12 +35,14 @@ s3_rclone_copy_files() {
 
     local files_list
     files_list="$(mktemp)"
+    register_temp_path "${files_list}"
     printf '%s\n' "${@}" > "${files_list}"
 
     local exit_code=0
     s3_rclone copy --files-from-raw "${files_list}" --no-traverse \
         "${src}" "${dst}" || exit_code="${?}"
     force_remove "${files_list}"
+    unregister_temp_path "${files_list}"
     return "${exit_code}"
 }
 
@@ -54,12 +56,14 @@ s3_rclone_delete_files() {
 
     local files_list
     files_list="$(mktemp)"
+    register_temp_path "${files_list}"
     printf '%s\n' "${@}" > "${files_list}"
 
     local exit_code=0
     s3_rclone delete --files-from-raw "${files_list}" --no-traverse \
         "${remote_dir}" || exit_code="${?}"
     force_remove "${files_list}"
+    unregister_temp_path "${files_list}"
     return "${exit_code}"
 }
 
@@ -102,6 +106,7 @@ fetch_project_stage() {
         create_directory "${tmp_dir}"
         download_dir="$(mktemp --directory --tmpdir="${tmp_dir}")"
     fi
+    register_temp_path "${download_dir}"
     chattr +C "${download_dir}" 2> /dev/null || true
 
     local pointer_file="${download_dir}/${pointer_filename}"
@@ -181,5 +186,6 @@ fetch_project_stage() {
     fi
 
     force_remove "${download_dir}"
+    unregister_temp_path "${download_dir}"
     return "${exit_code}"
 }

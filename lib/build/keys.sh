@@ -219,6 +219,7 @@ _fifo_signing_run_stream() {
     local sign_rc=0
     wait "${sign_pid}" || sign_rc="${?}"
     force_remove "${fifo_dir}"
+    unregister_temp_path "${fifo_dir}"
     if (( pipeline_failed != 0 || sign_rc != 0 )); then
         if [[ -n "${output_file}" ]]; then
             force_remove "${output_file}"
@@ -316,9 +317,11 @@ run_fifo_signing_pipeline() {
 
     local fifo_dir
     fifo_dir="$(mktemp --directory)" || return 1
+    register_temp_path "${fifo_dir}"
     local sign_fifo="${fifo_dir}/sign.fifo"
     if ! mkfifo --mode=0600 "${sign_fifo}"; then
         force_remove "${fifo_dir}"
+        unregister_temp_path "${fifo_dir}"
         return 1
     fi
 

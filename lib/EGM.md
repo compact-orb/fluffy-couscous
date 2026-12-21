@@ -216,12 +216,13 @@ sourced individually with no load-time traps or `readonly` mutations.
     `chroot_run_criu` when `CHROOT_TIMEOUT`, `CHROOT_CRIU_RESUME=1`, or
     `CRIU_DIR` is set).
 - **Ansible (`lib/common/ansible.sh`) & target setup (`lib/common/target.sh`)**:
-  - `cleanup_ansible_temp_dirs`,
-    `run_verified_ansible(target_root, repo_url, key_file)` (retried host
-    clone with stall timeouts via `git_network_retry --clean-dir` ->
-    `verify_git_commit` -> RO bind-mount ->
-    `ansible-pull --purge --url=file://...` -> seed
-    `/var/lib/ansible/potential-memory` on success).
+  - `run_verified_ansible(target_root, repo_url, key_file)` (registers temp
+    directories via `register_temp_path`, runs retried host clone with stall
+    timeouts via `git_network_retry --clean-dir` -> `verify_git_commit` -> RO
+    bind-mount -> `ansible-pull --purge --url=file://...` -> seed
+    `/var/lib/ansible/potential-memory` on success, guards every teardown
+    removal, and retains `chroot_mount_dir` in `_active_temp_paths` on unmount
+    failure for exit retry).
   - `wait_for_partition_devices(disk_dev, part_dev...)` (runs `partx --update`
     logging failures, settles `udevadm`, and waits up to
     `PARTITION_READY_TIMEOUT_SECONDS` default `30`s for all partition block
@@ -607,6 +608,14 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
   final hosted attempts (`--no-resume-save`) and non-resumable/self-hosted runs
   skip snapshot upload, upload built binpkgs, clear prior snapshots when
   `resume_id` is set, and exit `124`.
+- **Temp-path registration (`lint.sh:check_shell_invariants`,
+  `lib/common/*.sh`, `lib/build/*.sh`)**: Every `mktemp` assignment in
+  `lib/common/*.sh` and `lib/build/*.sh` must register the path via
+  `register_temp_path`, `register_secret_temp_file`, or
+  `register_secret_temp_dir` (and call `unregister_temp_path` after successful
+  removal for non-secret paths), unless annotated with
+  `# lint: allow-untracked-mktemp` for a dedicated tracker (`lib/common/gpg.sh`
+  GnuPG homes and `lib/build/binpkgs-mount.sh` `_host_binpkgs_dir`).
 - **LIFO cleanup & non-zero failure logs (`lib/common.sh:managed_cleanup_all`,
   `lib/build.sh:upload_portage_failure_logs`)**: On non-zero exit (excluding
   timeout sentinel `124`), failure hooks collect only allowlisted scrubbed logs

@@ -65,6 +65,7 @@ prepare_target_subvolumes() {
 
     local btrfs_tmp_dir
     btrfs_tmp_dir="$(mktemp --directory)"
+    register_temp_path "${btrfs_tmp_dir}"
     managed_mount "_active_btrfs_setup_mounts" \
         --types "btrfs" "${root_target_dev}" "${btrfs_tmp_dir}"
     # Create subvolumes for system isolation. Mark binpkgs and binhost with +C
@@ -88,6 +89,7 @@ prepare_target_subvolumes() {
 
     managed_unmount_all "_active_btrfs_setup_mounts"
     remove_directory "${btrfs_tmp_dir}"
+    unregister_temp_path "${btrfs_tmp_dir}"
 }
 
 mount_target_subvolumes() {
@@ -243,15 +245,18 @@ install_secureboot_cert() {
     log_info "Exporting Secure Boot certificate to ESP"
     local tmp_cert
     tmp_cert="$(mktemp)" || return 1
+    register_temp_path "${tmp_cert}"
     if ! openssl x509 -inform "PEM" -outform "DER" \
         -in "${SECUREBOOT_CERT_FILE}" \
         -out "${tmp_cert}" || \
         ! chroot_install_file "${target_root}" "${tmp_cert}" \
             "${dest_cert}" "0644"; then
         rm --force "${tmp_cert}"
+        unregister_temp_path "${tmp_cert}"
         return 1
     fi
     rm --force "${tmp_cert}"
+    unregister_temp_path "${tmp_cert}"
 }
 
 _persist_ebuild_repository() {
