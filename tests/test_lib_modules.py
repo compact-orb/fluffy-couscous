@@ -217,6 +217,66 @@ cleanup_ephemeral_gnupghome
             )
             self.assertEqual(gpg_proc.returncode, 0, msg=gpg_proc.stderr)
 
+            # Standalone s3.sh helpers
+            s3_sh = REPO_ROOT / "lib" / "common" / "s3.sh"
+            resources_sh = REPO_ROOT / "lib" / "common" / "resources.sh"
+            s3_script = f"""
+set -euo pipefail
+source "{logging_sh}"
+source "{fs_sh}"
+source "{resources_sh}"
+source "{s3_sh}"
+export TMPDIR="{tmp}"
+S3_BUCKET_NAME="test-bucket"
+s3_rclone() {{
+    if [[ "$1" == "lsf" ]]; then
+        printf 'entry-a\\n'
+        return 0
+    fi
+    return 0
+}}
+_s3_rclone_batch_op copy ":s3:b" "/dst" --
+lsf_out=""
+_s3_rclone_lsf lsf_out --files-only ":s3:test-bucket"
+[[ "${{lsf_out}}" == "entry-a" ]]
+[[ "${{#_active_temp_paths[@]}}" -eq 0 ]]
+"""
+            s3_proc = subprocess.run(
+                ["bash", "-c", s3_script],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(s3_proc.returncode, 0, msg=s3_proc.stderr)
+
+            # Standalone ansible.sh helpers
+            ansible_sh = REPO_ROOT / "lib" / "common" / "ansible.sh"
+            key_file = tmp / "repo.asc"
+            key_file.write_text("dummy\n", encoding="utf-8")
+            ansible_repo = tmp / "ansible-repo"
+            ansible_repo.mkdir()
+            ansible_script = f"""
+set -euo pipefail
+source "{logging_sh}"
+source "{fs_sh}"
+source "{resources_sh}"
+source "{ansible_sh}"
+_ansible_validate_inputs "{root}" "https://example.test/repo.git" "{key_file}"
+register_temp_path "{ansible_repo}"
+_ansible_cleanup "{root}" "{ansible_repo}" "" "" 0
+[[ ! -e "{ansible_repo}" ]]
+[[ "${{#_active_temp_paths[@]}}" -eq 0 ]]
+"""
+            ansible_proc = subprocess.run(
+                ["bash", "-c", ansible_script],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                ansible_proc.returncode, 0, msg=ansible_proc.stderr
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
