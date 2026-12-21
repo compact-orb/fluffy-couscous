@@ -50,9 +50,31 @@ cli_define_env "SIGNING_KEY" \
 
 cli_parse "${@}"
 
-if [[ -z "${OVERLAY}" || -z "${FORK_REPO}" || -z "${UPSTREAM_REPO}" || \
-    -z "${BRANCH}" || -z "${UNMASK_FILE}" ]]; then
-    log_error "Required options must be non-empty."
+empty_options=()
+if [[ -z "${OVERLAY}" ]]; then
+    empty_options+=("--overlay")
+fi
+if [[ -z "${FORK_REPO}" ]]; then
+    empty_options+=("--fork")
+fi
+if [[ -z "${UPSTREAM_REPO}" ]]; then
+    empty_options+=("--upstream")
+fi
+if [[ -z "${BRANCH}" ]]; then
+    empty_options+=("--branch")
+fi
+if [[ -z "${UNMASK_FILE}" ]]; then
+    empty_options+=("--unmask-file")
+fi
+if (( ${#empty_options[@]} == 1 )); then
+    log_error "Option must be non-empty: ${empty_options[0]}"
+    exit 1
+elif (( ${#empty_options[@]} > 1 )); then
+    empty_options_str="${empty_options[0]}"
+    for opt in "${empty_options[@]:1}"; do
+        empty_options_str+=", ${opt}"
+    done
+    log_error "Options must be non-empty: ${empty_options_str}"
     exit 1
 fi
 

@@ -174,6 +174,46 @@ fi
             env_file.read_text(encoding="utf-8").strip(), CANARY_RO_SECRET
         )
 
+    def test_missing_or_empty_secrets_log_both_vars_without_rclone(
+        self,
+    ) -> None:
+        called_file = self.tmp / "rclone.called"
+        self._write_mock_rclone(f'printf "called\\n" > "{called_file}"\n')
+
+        cases = (
+            ("both_unset", {}),
+            (
+                "both_empty",
+                {"S3_SECRET_ACCESS_KEY": "", "S3_RO_SECRET_ACCESS_KEY": ""},
+            ),
+            ("rw_empty_ro_unset", {"S3_SECRET_ACCESS_KEY": ""}),
+            ("rw_unset_ro_empty", {"S3_RO_SECRET_ACCESS_KEY": ""}),
+        )
+        script = f"""
+set -euo pipefail
+IFS=$'\\n\\t'
+source "{REPO_ROOT}/lib/common.sh"
+s3_rclone version
+"""
+        for label, extra in cases:
+            with self.subTest(case=label):
+                called_file.unlink(missing_ok=True)
+                env = self._base_env()
+                env.update(extra)
+                res = subprocess.run(
+                    ["bash", "-c", script],
+                    capture_output=True,
+                    check=False,
+                    env=env,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 1, msg=res.stderr)
+                self.assertIn("ERROR:", res.stderr)
+                self.assertIn("S3_SECRET_ACCESS_KEY", res.stderr)
+                self.assertIn("S3_RO_SECRET_ACCESS_KEY", res.stderr)
+                self.assertNotIn("unbound variable", res.stderr)
+                self.assertFalse(called_file.exists())
+
     def test_retry_command_succeeds_after_transient_failures(self) -> None:
         counter_file = self.tmp / "attempts.txt"
         script = f"""

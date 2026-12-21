@@ -1,7 +1,11 @@
 # === S3 Stage Archives ===
 
 s3_rclone() {
-    local secret_key="${S3_SECRET_ACCESS_KEY:-${S3_RO_SECRET_ACCESS_KEY}}"
+    local secret_key="${S3_SECRET_ACCESS_KEY:-${S3_RO_SECRET_ACCESS_KEY:-}}"
+    if [[ -z "${secret_key}" ]]; then
+        log_error "S3_SECRET_ACCESS_KEY or S3_RO_SECRET_ACCESS_KEY must be set."
+        return 1
+    fi
 
     RCLONE_S3_ACCESS_KEY_ID="${S3_ACCESS_KEY_ID}" \
         RCLONE_S3_ENDPOINT="${S3_ENDPOINT}" \
