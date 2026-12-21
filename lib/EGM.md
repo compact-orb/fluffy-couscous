@@ -648,13 +648,15 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
   skip snapshot upload, upload built binpkgs, clear prior snapshots when
   `resume_id` is set, and exit `124`.
 - **Temp-path registration (`lint.sh:check_shell_invariants`,
-  `lib/common/*.sh`, `lib/build/*.sh`)**: Every `mktemp` assignment in
-  `lib/common/*.sh` and `lib/build/*.sh` must register the path via
-  `register_temp_path`, `register_secret_temp_file`, or
-  `register_secret_temp_dir` (and call `unregister_temp_path` after successful
-  removal for non-secret paths), unless annotated with
+  `lib/` and `lib/common.sh` callers)**: Every `mktemp` and `sudo mktemp`
+  assignment in scripts under `lib/` or any caller that sources `lib/common.sh`
+  must register the path via `register_temp_path`, `register_secret_temp_file`,
+  or `register_secret_temp_dir` (and call `unregister_temp_path` after
+  successful removal for non-secret paths), unless annotated with
   `# lint: allow-untracked-mktemp` for a dedicated tracker (`lib/common/gpg.sh`
-  GnuPG homes and `lib/build/binpkgs-mount.sh` `_host_binpkgs_dir`).
+  GnuPG homes, `lib/build/binpkgs-mount.sh` `_host_binpkgs_dir`, and
+  `.github/actions/run-resumable-attempt/restore-resume.sh`
+  `cleanup_resume_restore`).
 - **LIFO cleanup & non-zero failure logs (`lib/common.sh:managed_cleanup_all`,
   `lib/build.sh:upload_portage_failure_logs`)**: On non-zero exit (excluding
   timeout sentinel `124`), failure hooks collect only allowlisted scrubbed logs
