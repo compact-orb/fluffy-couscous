@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -635,28 +634,40 @@ decrypt_resume_file() {{
 
     def test_verify_and_stream_overlap_concurrently(self) -> None:
         phase_sleep = 0.60
-        start = time.monotonic()
         proc, paths = self._run_action_download_step(
             mode="build",
             resume_stage="stage3",
             stream_sleep=phase_sleep,
             verify_sleep=phase_sleep,
         )
-        elapsed = time.monotonic() - start
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         events = paths["events_log"].read_text(encoding="utf-8").splitlines()
+        cat_start_indices = [
+            idx
+            for idx, event in enumerate(events)
+            if event.startswith("rclone_cat_start ")
+        ]
+        self.assertEqual(
+            len(cat_start_indices),
+            1,
+            msg=f"Expected one rclone_cat_start event: {events}",
+        )
         self.assertIn("verify_start", events)
         self.assertIn("rclone_cat_end", events)
+        self.assertIn("verify_end", events)
+        cat_start = cat_start_indices[0]
+        verify_start = events.index("verify_start")
+        cat_end = events.index("rclone_cat_end")
+        verify_end = events.index("verify_end")
         self.assertLess(
-            events.index("verify_start"),
-            events.index("rclone_cat_end"),
-            msg=f"verify_file did not start concurrently with stream: {events}",
+            verify_start,
+            cat_end,
+            msg=f"verify_file did not start before stream ended: {events}",
         )
-        # Verify and stream both sleep 0.60s; sequential would take >= 1.20s.
         self.assertLess(
-            elapsed,
-            phase_sleep * 1.9,
-            msg=f"Expected overlapped verify+stream, got {elapsed:.2f}s",
+            cat_start,
+            verify_end,
+            msg=f"rclone cat did not start before verify ended: {events}",
         )
 
     def test_streaming_restore_retries_transient_s3_cat_and_cleans_extract(
