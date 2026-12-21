@@ -11,22 +11,31 @@ _gpg_remove_path() {
     fi
 }
 
+_create_private_gnupg_dir() {
+    local _gpg_dir_prefix="${1}"
+    local -n _gpg_dir_out="${2}"
+
+    local _gpg_dir=""
+    # Prefer RAM-backed /run when writable; chroot_run mounts a private tmpfs
+    # on /run inside its mount namespace, so host /run is never shared.
+    if [[ -d "/run" && -w "/run" ]]; then
+        _gpg_dir="$(mktemp --directory --tmpdir="/run" \
+            "${_gpg_dir_prefix}.XXXXXX")"
+    else
+        _gpg_dir="$(mktemp --directory --tmpdir \
+            "${_gpg_dir_prefix}.XXXXXX")"
+    fi
+    chmod 0700 "${_gpg_dir}"
+    _gpg_dir_out="${_gpg_dir}"
+}
+
 ensure_ephemeral_gnupghome() {
     if [[ -n "${_ephemeral_gnupghome}" && -d "${_ephemeral_gnupghome}" ]]; then
         export GNUPGHOME="${_ephemeral_gnupghome}"
         return 0
     fi
 
-    # Prefer RAM-backed /run when writable; chroot_run mounts a private tmpfs
-    # on /run inside its mount namespace, so host /run is never shared.
-    if [[ -d "/run" && -w "/run" ]]; then
-        _ephemeral_gnupghome="$(mktemp --directory --tmpdir="/run" \
-            "fluffy-gnupg.XXXXXX")"
-    else
-        _ephemeral_gnupghome="$(mktemp --directory --tmpdir \
-            "fluffy-gnupg.XXXXXX")"
-    fi
-    chmod 0700 "${_ephemeral_gnupghome}"
+    _create_private_gnupg_dir "fluffy-gnupg" _ephemeral_gnupghome
     export GNUPGHOME="${_ephemeral_gnupghome}"
 }
 
@@ -35,14 +44,7 @@ _create_empty_isolated_gnupghome() {
     local -n _empty_iso_out="${2}"
 
     local _empty_iso_dir=""
-    if [[ -d "/run" && -w "/run" ]]; then
-        _empty_iso_dir="$(mktemp --directory --tmpdir="/run" \
-            "${_empty_iso_prefix}.XXXXXX")"
-    else
-        _empty_iso_dir="$(mktemp --directory --tmpdir \
-            "${_empty_iso_prefix}.XXXXXX")"
-    fi
-    chmod 0700 "${_empty_iso_dir}"
+    _create_private_gnupg_dir "${_empty_iso_prefix}" _empty_iso_dir
     _active_isolated_gnupghomes+=("${_empty_iso_dir}")
     _empty_iso_out="${_empty_iso_dir}"
 }
@@ -371,18 +373,7 @@ verify_git_commit() {
 }
 
 _create_resume_gnupghome() {
-    local -n _res_out_var="${1}"
-    local _res_dir=""
-    if [[ -d "/run" && -w "/run" ]]; then
-        _res_dir="$(mktemp --directory --tmpdir="/run" \
-            "fluffy-gpg-resume.XXXXXX")"
-    else
-        _res_dir="$(mktemp --directory --tmpdir \
-            "fluffy-gpg-resume.XXXXXX")"
-    fi
-    chmod 0700 "${_res_dir}"
-    _active_isolated_gnupghomes+=("${_res_dir}")
-    _res_out_var="${_res_dir}"
+    _create_empty_isolated_gnupghome "fluffy-gpg-resume" "${1}"
 }
 
 encrypt_resume_file() {

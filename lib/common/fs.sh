@@ -46,110 +46,163 @@ create_symbolic_link() {
     ln --force --no-dereference --symbolic "${1}" "${2}"
 }
 
-validate_chroot_path() {
-    local target_root="${1:-}"
-    local target_path="${2:-}"
+_resolve_chroot_root() {
+    local _rcr_root="${1:-}"
+    local _rcr_path="${2:-}"
+    local -n _rcr_out="${3}"
 
-    if [[ "${target_root}" == *[$'\n\r']* || \
-        "${target_path}" == *[$'\n\r']* ]]; then
+    if [[ "${_rcr_root}" == *[$'\n\r']* || \
+        "${_rcr_path}" == *[$'\n\r']* ]]; then
         log_error "Refusing chroot path with newline or carriage return"
         return 1
     fi
 
-    if [[ -z "${target_root}" || ! -d "${target_root}" ]]; then
-        log_error "Invalid chroot target root: ${target_root:-<empty>}"
+    if [[ -z "${_rcr_root}" || ! -d "${_rcr_root}" ]]; then
+        log_error "Invalid chroot target root: ${_rcr_root:-<empty>}"
         return 1
     fi
 
-    local real_root
-    real_root="$(realpath --canonicalize-existing -- "${target_root}" \
+    local _rcr_real
+    _rcr_real="$(realpath --canonicalize-existing -- "${_rcr_root}" \
         2> /dev/null)" || {
-        log_error "Failed to resolve chroot target root: ${target_root}"
+        log_error "Failed to resolve chroot target root: ${_rcr_root}"
         return 1
     }
-    real_root="${real_root%/}"
-    if [[ -z "${real_root}" ]]; then
+    _rcr_real="${_rcr_real%/}"
+    if [[ -z "${_rcr_real}" ]]; then
         log_error "Refusing filesystem root '/' as chroot target root"
         return 1
     fi
 
-    local root_clean="${target_root%/}"
-    local path_clean="${target_path%/}"
-    local rel_path=""
-    if [[ "${path_clean}" == "${root_clean}/"* ]]; then
-        rel_path="${path_clean#"${root_clean}/"}"
-    elif [[ "${path_clean}" == "${real_root}/"* ]]; then
-        rel_path="${path_clean#"${real_root}/"}"
+    _rcr_out="${_rcr_real}"
+}
+
+_parse_chroot_segments() {
+    local _pcs_root="${1}"
+    local _pcs_real_root="${2}"
+    local _pcs_path="${3}"
+    # shellcheck disable=SC2178 # Nameref targets caller array variable.
+    local -n _pcs_out="${4}"
+
+    local _pcs_root_clean="${_pcs_root%/}"
+    local _pcs_path_clean="${_pcs_path%/}"
+    local _pcs_rel=""
+    if [[ "${_pcs_path_clean}" == "${_pcs_root_clean}/"* ]]; then
+        _pcs_rel="${_pcs_path_clean#"${_pcs_root_clean}/"}"
+    elif [[ "${_pcs_path_clean}" == "${_pcs_real_root}/"* ]]; then
+        _pcs_rel="${_pcs_path_clean#"${_pcs_real_root}/"}"
     else
-        log_error "Path '${target_path}' is outside '${target_root}'"
+        log_error "Path '${_pcs_path}' is outside '${_pcs_root}'"
         return 1
     fi
 
-    local -a parts=()
-    IFS='/' read -r -d '' -a parts < <(printf '%s\0' "${rel_path}")
-    local cur="${real_root}"
-    local has_part=0
-    local part
-    for part in "${parts[@]}"; do
-        if [[ -z "${part}" ]]; then
+    local -a _pcs_raw=()
+    IFS='/' read -r -d '' -a _pcs_raw < <(printf '%s\0' "${_pcs_rel}")
+    _pcs_out=()
+    local _pcs_part
+    for _pcs_part in "${_pcs_raw[@]}"; do
+        if [[ -z "${_pcs_part}" ]]; then
             continue
         fi
-        if [[ "${part}" == "." || "${part}" == ".." ]]; then
-            log_error "Unsafe path component '${part}' in '${target_path}'"
+        if [[ "${_pcs_part}" == "." || "${_pcs_part}" == ".." ]]; then
+            log_error \
+                "Unsafe path component '${_pcs_part}' in '${_pcs_path}'"
             return 1
         fi
-        has_part=1
-        cur="${cur}/${part}"
-        if [[ -L "${cur}" ]]; then
-            log_error "Refusing to follow symlink inside chroot: ${cur}"
+        _pcs_out+=("${_pcs_part}")
+    done
+
+    if (( ${#_pcs_out[@]} == 0 )); then
+        log_error "Empty relative chroot path: ${_pcs_path}"
+        return 1
+    fi
+}
+
+_validate_chroot_segments() {
+    local _vcs_real_root="${1}"
+    local _vcs_display="${2}"
+    local -n _vcs_out_cur="${3}"
+    shift 3
+
+    local _vcs_cur="${_vcs_real_root}"
+    local _vcs_part
+    for _vcs_part in "${@}"; do
+        _vcs_cur="${_vcs_cur}/${_vcs_part}"
+        if [[ -L "${_vcs_cur}" ]]; then
+            log_error "Refusing to follow symlink inside chroot: ${_vcs_cur}"
             return 1
         fi
     done
 
-    if (( has_part == 0 )); then
-        log_error "Empty relative chroot path: ${target_path}"
-        return 1
-    fi
-
-    local resolved resolved_target
-    resolved="$(realpath --canonicalize-missing -- "${cur}" 2> /dev/null)" || {
-        log_error "Failed to canonicalize chroot path: ${target_path}"
-        return 1
-    }
-    if [[ "${resolved}" != "${real_root}/"* ]]; then
-        log_error "Path '${target_path}' resolves outside '${real_root}'"
-        return 1
-    fi
-
-    resolved_target="$(realpath --canonicalize-missing -- "${target_path}" \
+    local _vcs_resolved
+    _vcs_resolved="$(realpath --canonicalize-missing -- "${_vcs_cur}" \
         2> /dev/null)" || {
-        log_error "Failed to canonicalize chroot path: ${target_path}"
+        log_error "Failed to canonicalize chroot path: ${_vcs_display}"
         return 1
     }
-    if [[ "${resolved_target}" != "${real_root}/"* ]]; then
-        log_error "Path '${target_path}' resolves outside '${real_root}'"
+    if [[ "${_vcs_resolved}" != "${_vcs_real_root}/"* ]]; then
+        log_error \
+            "Path '${_vcs_display}' resolves outside '${_vcs_real_root}'"
         return 1
     fi
+
+    _vcs_out_cur="${_vcs_cur}"
+}
+
+_validate_chroot_path_parts() {
+    local _vcpp_root="${1:-}"
+    local _vcpp_path="${2:-}"
+    local -n _vcpp_out_root="${3}"
+    # shellcheck disable=SC2178 # Nameref targets caller array variable.
+    local -n _vcpp_out_parts="${4}"
+
+    local _vcpp_real_root=""
+    _resolve_chroot_root "${_vcpp_root}" "${_vcpp_path}" _vcpp_real_root \
+        || return 1
+
+    local -a _vcpp_parts=()
+    _parse_chroot_segments "${_vcpp_root}" "${_vcpp_real_root}" \
+        "${_vcpp_path}" _vcpp_parts || return 1
+
+    local _vcpp_cur=""
+    _validate_chroot_segments "${_vcpp_real_root}" "${_vcpp_path}" \
+        _vcpp_cur "${_vcpp_parts[@]}" || return 1
+
+    local _vcpp_resolved_target
+    _vcpp_resolved_target="$(realpath --canonicalize-missing -- \
+        "${_vcpp_path}" 2> /dev/null)" || {
+        log_error "Failed to canonicalize chroot path: ${_vcpp_path}"
+        return 1
+    }
+    if [[ "${_vcpp_resolved_target}" != "${_vcpp_real_root}/"* ]]; then
+        log_error \
+            "Path '${_vcpp_path}' resolves outside '${_vcpp_real_root}'"
+        return 1
+    fi
+
+    _vcpp_out_root="${_vcpp_real_root}"
+    _vcpp_out_parts=("${_vcpp_parts[@]}")
+}
+
+validate_chroot_path() {
+    local target_root="${1:-}"
+    local target_path="${2:-}"
+    local real_root=""
+    local -a parts=()
+
+    _validate_chroot_path_parts "${target_root}" "${target_path}" \
+        real_root parts
 }
 
 validate_chroot_read_path() {
     local target_root="${1:-}"
     local target_path="${2:-}"
+    local real_root=""
 
-    if [[ -z "${target_root}" || ! -d "${target_root}" ]]; then
-        log_error "Invalid chroot target root: ${target_root:-<empty>}"
-        return 1
-    fi
+    _resolve_chroot_root "${target_root}" "${target_path}" real_root \
+        || return 1
 
-    local real_root real_path
-    real_root="$(realpath --canonicalize-existing -- "${target_root}" \
-        2> /dev/null)" || return 1
-    real_root="${real_root%/}"
-    if [[ -z "${real_root}" ]]; then
-        log_error "Refusing filesystem root '/' as chroot target root"
-        return 1
-    fi
-
+    local real_path
     real_path="$(realpath --canonicalize-existing -- "${target_path}" \
         2> /dev/null)" || {
         log_error "Chroot read path not found: ${target_path}"
@@ -164,16 +217,15 @@ validate_chroot_read_path() {
 chroot_validate_tree() {
     local target_root="${1}"
     local tree_path="${2}"
+    local real_root=""
+    local -a parts=()
 
-    validate_chroot_path "${target_root}" "${tree_path}" || return 1
+    _validate_chroot_path_parts "${target_root}" "${tree_path}" \
+        real_root parts || return 1
     if [[ ! -d "${tree_path}" ]]; then
         log_error "Chroot tree path is not a directory: ${tree_path}"
         return 1
     fi
-
-    local real_root
-    real_root="$(realpath --canonicalize-existing -- "${target_root}")"
-    real_root="${real_root%/}"
 
     local link resolved
     while IFS= read -r -d '' link; do
@@ -193,35 +245,15 @@ chroot_validate_tree() {
 chroot_create_directory() {
     local target_root="${1:-}"
     local dir_path="${2:-}"
-
-    if [[ "${target_root}" == *[$'\n\r']* || \
-        "${dir_path}" == *[$'\n\r']* ]]; then
-        log_error "Refusing chroot path with newline or carriage return"
-        return 1
-    fi
-
-    validate_chroot_path "${target_root}" "${dir_path}" || return 1
-
-    local real_root
-    real_root="$(realpath --canonicalize-existing -- "${target_root}")"
-    real_root="${real_root%/}"
-    local root_clean="${target_root%/}"
-    local path_clean="${dir_path%/}"
-    local rel_path=""
-    if [[ "${path_clean}" == "${root_clean}/"* ]]; then
-        rel_path="${path_clean#"${root_clean}/"}"
-    else
-        rel_path="${path_clean#"${real_root}/"}"
-    fi
-
+    local real_root=""
     local -a parts=()
-    IFS='/' read -r -d '' -a parts < <(printf '%s\0' "${rel_path}")
+
+    _validate_chroot_path_parts "${target_root}" "${dir_path}" \
+        real_root parts || return 1
+
     local cur="${real_root}"
     local part
     for part in "${parts[@]}"; do
-        if [[ -z "${part}" ]]; then
-            continue
-        fi
         cur="${cur}/${part}"
         if [[ -L "${cur}" ]]; then
             log_error "Refusing to follow symlink inside chroot: ${cur}"
@@ -377,76 +409,25 @@ _resolve_chroot_parent_and_leaf() {
     local -n out_parent="${3}"
     local -n out_target="${4}"
 
-    if [[ "${target_root}" == *[$'\n\r']* || \
-        "${target_path}" == *[$'\n\r']* ]]; then
-        log_error "Refusing chroot path with newline or carriage return"
-        return 1
-    fi
+    local _rcpl_root=""
+    _resolve_chroot_root "${target_root}" "${target_path}" _rcpl_root \
+        || return 1
 
-    if [[ -z "${target_root}" || ! -d "${target_root}" ]]; then
-        log_error "Invalid chroot target root: ${target_root:-<empty>}"
-        return 1
-    fi
+    local -a _rcpl_parts=()
+    _parse_chroot_segments "${target_root}" "${_rcpl_root}" "${target_path}" \
+        _rcpl_parts || return 1
 
-    local real_root
-    real_root="$(realpath --canonicalize-existing -- "${target_root}" \
-        2> /dev/null)" || {
-        log_error "Failed to resolve chroot target root: ${target_root}"
-        return 1
-    }
-    real_root="${real_root%/}"
-    if [[ -z "${real_root}" ]]; then
-        log_error "Refusing filesystem root '/' as chroot target root"
-        return 1
-    fi
-
-    local root_clean="${target_root%/}"
-    local path_clean="${target_path%/}"
-    local rel_path=""
-    if [[ "${path_clean}" == "${root_clean}/"* ]]; then
-        rel_path="${path_clean#"${root_clean}/"}"
-    elif [[ "${path_clean}" == "${real_root}/"* ]]; then
-        rel_path="${path_clean#"${real_root}/"}"
-    else
-        log_error "Path '${target_path}' is outside '${target_root}'"
-        return 1
-    fi
-
-    local -a raw_parts=()
-    local -a parts=()
-    IFS='/' read -r -d '' -a raw_parts < <(printf '%s\0' "${rel_path}")
-    local part
-    for part in "${raw_parts[@]}"; do
-        if [[ -z "${part}" ]]; then
-            continue
-        fi
-        if [[ "${part}" == "." || "${part}" == ".." ]]; then
-            log_error "Unsafe path component '${part}' in '${target_path}'"
-            return 1
-        fi
-        parts+=("${part}")
-    done
-
-    local count="${#parts[@]}"
-    if (( count == 0 )); then
-        log_error "Empty relative chroot path: ${target_path}"
-        return 1
-    fi
-
-    local _resolved_parent="${real_root}"
-    local idx
-    for (( idx = 0; idx < count - 1; idx++ )); do
-        _resolved_parent="${_resolved_parent}/${parts[idx]}"
-    done
-
+    local count="${#_rcpl_parts[@]}"
+    local _resolved_parent="${_rcpl_root}"
     if (( count > 1 )); then
-        validate_chroot_path "${target_root}" "${_resolved_parent}" || return 1
+        _validate_chroot_segments "${_rcpl_root}" "${target_path}" \
+            _resolved_parent "${_rcpl_parts[@]:0:count - 1}" || return 1
     fi
 
     # shellcheck disable=SC2034
     out_parent="${_resolved_parent}"
     # shellcheck disable=SC2034
-    out_target="${_resolved_parent}/${parts[count - 1]}"
+    out_target="${_resolved_parent}/${_rcpl_parts[count - 1]}"
 }
 
 chroot_remove() {
