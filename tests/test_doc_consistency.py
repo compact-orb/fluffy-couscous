@@ -150,6 +150,37 @@ class TestDocConsistency(unittest.TestCase):
                         ),
                     )
 
+    def test_lib_blueprint_documents_lint_mktemp_scope(self) -> None:
+        doc_path = "lib/EGM.md"
+        normalized = " ".join(_read_doc(doc_path).split())
+        for expected in (
+            "`lib/common.sh` callers",
+            "sudo mktemp",
+            "restore-resume.sh",
+        ):
+            with self.subTest(doc=doc_path, expected=expected):
+                self.assertIn(
+                    expected,
+                    normalized,
+                    msg=f"{doc_path} omits lint mktemp detail {expected!r}",
+                )
+
+    def test_github_blueprint_documents_lint_scope(self) -> None:
+        doc_path = ".github/EGM.md"
+        normalized = " ".join(_read_doc(doc_path).split())
+        for expected in (
+            "requires `shellcheck`",
+            "fails closed",
+            "`mktemp` / `sudo mktemp` registration",
+            "`lib/common.sh` callers",
+        ):
+            with self.subTest(doc=doc_path, expected=expected):
+                self.assertIn(
+                    expected,
+                    normalized,
+                    msg=f"{doc_path} omits ci.yml lint detail {expected!r}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

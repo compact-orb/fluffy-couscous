@@ -185,12 +185,15 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
   and runs offline on `ubuntu-26.04` (`timeout-minutes: 15`) without secrets,
   calling `./.github/actions/configure-apt-retries`, installing `shellcheck`
   and `python3-yaml` with `DEBIAN_FRONTEND=noninteractive` if absent, running
-  `./lint.sh --lint-only` (`bash -n`, `shellcheck`, zero tabs, `<=80` columns,
-  4-space indentation on all `*.sh` including colocated composite action
-  scripts, static invariant checks rejecting unused `required_commands=(`
-  declarations and top-level `EXIT` trap overwrites in scripts sourcing
-  `lib/common.sh`, plus YAML parsing and inline `run:` `bash -n`/width/tab
-  checks on `.github/workflows/*.yml` and `.github/actions/*/action.yml`),
+  `./lint.sh --lint-only` (requires `shellcheck` and fails closed when
+  missing; runs `bash -n`, `shellcheck`, zero tabs, `<=80` columns, 4-space
+  indentation on all `*.sh` including colocated composite action scripts,
+  static invariant checks rejecting unused `required_commands=(` declarations
+  and top-level `EXIT` trap overwrites in scripts sourcing `lib/common.sh`,
+  and enforcing `mktemp` / `sudo mktemp` registration across `lib/` and
+  `lib/common.sh` callers, plus YAML parsing and inline `run:`
+  `bash -n`/width/tab checks on `.github/workflows/*.yml` and
+  `.github/actions/*/action.yml`),
   `PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py` (parallel stdlib
   runner over `tests/test_*.py`), `./tests/test_binpkg_upload.sh`, and
   `./tests/test_sparse_packaging.sh`.
