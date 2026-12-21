@@ -1016,6 +1016,35 @@ class TestResumableWorkflowStructure(unittest.TestCase):
                 )
                 self.assertNotIn("compress-force", script_text)
 
+    def test_workaround_input_descriptions_match_bootstrap(self) -> None:
+        workflow_expectations = (
+            (WORKFLOWS_DIR / "bootstrap.yml", False),
+            (PIPELINE_YML, True),
+        )
+        for path, require_mode_suffix in workflow_expectations:
+            with self.subTest(file=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotIn("instead of full rebuild", text)
+                match = re.search(
+                    r"^      workaround:\n"
+                    r"        description: >-\n"
+                    r"((?:          .+\n)+)"
+                    r"        required: false\n"
+                    r"        type: boolean\n"
+                    r"        default: false\n",
+                    text,
+                    flags=re.MULTILINE,
+                )
+                self.assertIsNotNone(match)
+                desc = " ".join(
+                    line.strip() for line in match.group(1).splitlines()
+                )
+                self.assertIn("clang/lld/aria2", desc)
+                self.assertIn("seed_stage", desc)
+                self.assertNotIn("instead of full rebuild", desc)
+                if require_mode_suffix:
+                    self.assertTrue(desc.endswith("(bootstrap)"))
+
 
 class TestSparseImagePackaging(unittest.TestCase):
     def test_publish_resume_stage_uses_sparse_tar_not_raw_zstd(self) -> None:
@@ -1147,12 +1176,16 @@ clear_resume_stage() {{
     _record "clear_resume_stage" "$@"
 }}
 handle_build_timeout() {{
-    _record "handle_build_timeout" "$4"
+    local resume_id="$4"
+    shift 5
+    _record "handle_build_timeout" "${{resume_id}}" "$@"
     exit 0
 }}
 handle_build_failure() {{
-    _record "handle_build_failure" "$4"
-    exit "$4"
+    local exit_code="$4"
+    shift 4
+    _record "handle_build_failure" "${{exit_code}}" "$@"
+    exit "${{exit_code}}"
 }}
 finish_stage_build() {{
     shift 3
@@ -1259,14 +1292,14 @@ finish_stage_build() {{
         self.assertEqual(result.returncode, 0, msg=result.stderr)
 
         events = self.events_log.read_text(encoding="utf-8").splitlines()
-        clear_event = (
-            "clear_resume_stage stage3-init stage1 seed-ready seed-update"
+        self.assertFalse(
+            any(e.startswith("clear_resume_stage") for e in events),
+            msg=events,
         )
-        self.assertIn(clear_event, events)
-        self.assertIn("handle_build_timeout 12345", events)
-        self.assertLess(
-            events.index(clear_event),
-            events.index("handle_build_timeout 12345"),
+        self.assertIn(
+            "handle_build_timeout 12345 stage3-init stage1 seed-ready"
+            " seed-update",
+            events,
         )
 
     def test_stage3_failure_clears_all_prior_snapshots(self) -> None:
@@ -1279,14 +1312,14 @@ finish_stage_build() {{
         self.assertEqual(result.returncode, 2, msg=result.stderr)
 
         events = self.events_log.read_text(encoding="utf-8").splitlines()
-        clear_event = (
-            "clear_resume_stage stage3-init stage1 seed-ready seed-update"
+        self.assertFalse(
+            any(e.startswith("clear_resume_stage") for e in events),
+            msg=events,
         )
-        self.assertIn(clear_event, events)
-        self.assertIn("handle_build_failure 2", events)
-        self.assertLess(
-            events.index(clear_event),
-            events.index("handle_build_failure 2"),
+        self.assertIn(
+            "handle_build_failure 2 stage3-init stage1 seed-ready"
+            " seed-update",
+            events,
         )
 
 
@@ -3064,10 +3097,10 @@ finish_stage_build() {{
                 msg=events,
             )
             self.assertIn(
-                "clear_resume_stage stage3-init stage1 seed-ready seed-update",
+                "clear_resume_stage stage3 stage3-init stage1 seed-ready"
+                " seed-update",
                 events,
             )
-            self.assertIn("clear_resume_stage stage3", events)
             self.assertIn("upload_binpkgs", events)
             self.assertIn("unmount_binpkgs", events)
 
