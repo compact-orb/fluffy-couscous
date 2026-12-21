@@ -509,5 +509,47 @@ class TestLintShellSyntaxAndLint(unittest.TestCase):
         self.assertIn("ERROR: shellcheck is required", res.stderr)
 
 
+class TestLintCli(unittest.TestCase):
+    """Exercise lint.sh CLI help and option error handling."""
+
+    def _run_lint(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(LINT_SH), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_help_flags_exit_zero_and_document_options(self) -> None:
+        short_res = self._run_lint("-h")
+        long_res = self._run_lint("--help")
+        self.assertEqual(short_res.returncode, 0, msg=short_res.stderr)
+        self.assertEqual(long_res.returncode, 0, msg=long_res.stderr)
+        self.assertEqual(short_res.stderr, "")
+        self.assertEqual(long_res.stderr, "")
+        self.assertEqual(short_res.stdout, long_res.stdout)
+        for token in (
+            "Usage: ./lint.sh [options]",
+            "Options:",
+            "--help, -h",
+            "--lint-only",
+            "Exit codes:",
+        ):
+            self.assertIn(token, short_res.stdout)
+        self.assertLess(
+            short_res.stdout.index("--help, -h"),
+            short_res.stdout.index("--lint-only"),
+        )
+
+    def test_unknown_options_print_error_and_usage_to_stderr(self) -> None:
+        for flag in ("--unknown", "-x"):
+            with self.subTest(flag=flag):
+                res = self._run_lint(flag)
+                self.assertEqual(res.returncode, 1)
+                self.assertEqual(res.stdout, "")
+                self.assertIn(f"ERROR: Unknown option: {flag}", res.stderr)
+                self.assertIn("Usage: ./lint.sh [options]", res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

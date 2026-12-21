@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import stat
-import sys
 from typing import Optional, Sequence
 
 OPAQUE_ATTRS = ("trusted.overlay.opaque", "user.overlay.opaque")
@@ -251,21 +251,50 @@ def inspect_upperdir(
     )
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = list(sys.argv[1:] if argv is None else argv)
-    if not args:
-        print(
-            "usage: binpkg_upperdir.py upperdir "
-            "[lowerdir [upload_list [delete_list]]]",
-            file=sys.stderr,
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Inspect an OverlayFS binary-package upperdir and print the S3 "
+            "sync mode (empty, copy_packages_only, copy_files_only, "
+            "copy_both, delta_delete, or sync)."
         )
-        return 2
-    upperdir = args[0]
-    lowerdir = args[1] if len(args) > 1 else ""
-    upload_list_path = args[2] if len(args) > 2 else ""
-    delete_list_path = args[3] if len(args) > 3 else ""
+    )
+    parser.add_argument(
+        "upperdir",
+        help="OverlayFS upperdir path to inspect.",
+    )
+    parser.add_argument(
+        "lowerdir",
+        nargs="?",
+        default="",
+        help=(
+            "Optional OverlayFS lowerdir path used to diff whiteouts and "
+            "opaque directories."
+        ),
+    )
+    parser.add_argument(
+        "upload_list",
+        nargs="?",
+        default="",
+        help="Optional output file path for sorted files to upload.",
+    )
+    parser.add_argument(
+        "delete_list",
+        nargs="?",
+        default="",
+        help="Optional output file path for sorted paths to delete.",
+    )
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
     mode = inspect_upperdir(
-        upperdir, lowerdir, upload_list_path, delete_list_path
+        args.upperdir,
+        args.lowerdir,
+        args.upload_list,
+        args.delete_list,
     )
     print(mode)
     return 0
