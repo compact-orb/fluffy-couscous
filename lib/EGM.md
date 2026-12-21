@@ -188,22 +188,23 @@ sourced individually with no load-time traps or `readonly` mutations.
     `--retries-sleep 5s`, `--s3-chunk-size 32M`, `--s3-upload-concurrency 8`,
     `--timeout 5m`, `--transfers 16`,
     `RCLONE_S3_SECRET_ACCESS_KEY="${S3_SECRET_ACCESS_KEY:-${S3_RO_SECRET_ACCESS_KEY}}"`
-    via inline env), `s3_rclone_copy_files`, `s3_rclone_delete_files`
-    (`--files-from-raw --no-traverse`), `_s3_rclone_is_not_found` (treats
-    `rclone` exit codes `3`/`4` as genuine not-found).
-  - `fetch_project_stage(target_root, profile, stage_type)`: checks
-    bucket-root pointer existence with
-    `s3_rclone lsf --files-only --max-depth 1` on `:s3:${S3_BUCKET_NAME}`
-    (stripping trailing `\r` for exact filename matching), falls back to
-    legacy bucket-root keys only when `${stage_type}-${profile_slug}.latest.asc`
-    is absent from `lsf` output or `lsf` exits `3`/`4`, fails closed on other
-    `lsf` errors, and when the pointer exists fetches it via `s3_rclone cat`,
-    verifies it against `SIGNING_PUBLIC_KEY_FILE` via
-    `verify_clearsigned_text` (failing closed on `cat` errors, 0-byte/invalid
-    pointers, or bad signatures), validates the resolved
-    `stages/<profile_slug>/<version>/<stage_filename>` key with
-    `validate_relative_path`/`validate_path_segment`, and
-    downloads/verifies/extracts the matched archive and `.sig`.
+    via inline env), `_s3_rclone_batch_op` (shared `--files-from-raw
+    --no-traverse` temp-list runner behind `s3_rclone_copy_files` and
+    `s3_rclone_delete_files`), `_s3_rclone_is_not_found` (treats `rclone` exit
+    codes `3`/`4` as genuine not-found), `_s3_rclone_lsf` (captures `s3_rclone
+    lsf` stdout via nameref and stderr in a registered temp file cleaned on
+    every exit path, returning `0` with empty output on `3`/`4` and replaying
+    stderr with the exact exit code on transport/auth errors).
+  - `fetch_project_stage(target_root, profile, stage_type)`: delegates to
+    `_s3_create_stage_download_dir` (`TMPDIR` space probe + `chattr +C`),
+    `_s3_resolve_stage_archive_key` (bucket-root pointer lookup via
+    `_s3_rclone_lsf` and legacy fallback), and
+    `_s3_fetch_verified_stage_pointer` (`s3_rclone cat`,
+    `verify_clearsigned_text` against `SIGNING_PUBLIC_KEY_FILE`, and
+    `validate_relative_path`/`validate_path_segment` checks for
+    `stages/<profile_slug>/<version>/<stage_filename>`), failing closed on
+    `lsf`/`cat`/signature/key errors before downloading, verifying, and
+    extracting the matched archive and `.sig`.
 - **Portage (`lib/common/portage.sh`) & chroot (`lib/common/chroot.sh`)**:
   - `remove_portage_configuration`, `configure_portage_profile`,
     `configure_portage_overlay_masks`, `load_binpkg_repositories`,
@@ -232,13 +233,15 @@ sourced individually with no load-time traps or `readonly` mutations.
     `chroot_run_criu` when `CHROOT_TIMEOUT`, `CHROOT_CRIU_RESUME=1`, or
     `CRIU_DIR` is set).
 - **Ansible (`lib/common/ansible.sh`) & target setup (`lib/common/target.sh`)**:
-  - `run_verified_ansible(target_root, repo_url, key_file)` (registers temp
-    directories via `register_temp_path`, runs retried host clone with stall
-    timeouts via `git_network_retry --clean-dir` -> `verify_git_commit` -> RO
-    bind-mount -> `ansible-pull --purge --url=file://...` -> seed
-    `/var/lib/ansible/potential-memory` on success, guards every teardown
-    removal, and retains `chroot_mount_dir` in `_active_temp_paths` on unmount
-    failure for exit retry).
+  - `run_verified_ansible(target_root, repo_url, key_file)`: delegates to
+    `_ansible_validate_inputs`, `_ansible_clone_and_verify_repo` (retried host
+    clone with stall timeouts via `git_network_retry --clean-dir` +
+    `verify_git_commit`), `_ansible_run_in_chroot` (RO bind-mount +
+    `ansible-pull --purge --url=file://...` + `managed_unmount_all`),
+    `_ansible_seed_checkout` (`/var/lib/ansible/potential-memory` on success),
+    and `_ansible_cleanup` (unified guarded teardown across all exit paths that
+    logs warnings on removal failure and retains `chroot_mount_dir` in
+    `_active_temp_paths` on unmount failure for exit retry).
   - `wait_for_partition_devices(disk_dev, part_dev...)` (runs `partx --update`
     logging failures, settles `udevadm`, and waits up to
     `PARTITION_READY_TIMEOUT_SECONDS` default `30`s for all partition block
@@ -325,14 +328,15 @@ omitting optional image/`storage.to` tools), sources `logs.sh`, `keys.sh`,
     --retry 4 --retry-all-errors --retry-delay 2 --tlsv1.2`,
     `verify_clearsigned_text`, `aria2c --connect-timeout=15 --max-tries=5
     --retry-wait=5 --timeout=60`, `verify_file`.
-  - `list_resume_objects`, `resolve_resume_stage` (distinguishes missing
-    objects—empty output or `rclone` exit `3`/`4`—from S3 transport/auth
-    failures, propagating distinct exit code `2` on S3 errors),
-    `package_sparse_image(src_img, out_archive)` (`tar --sparse` +
-    `zstd --fast=1 --threads=0`; `-` streams to stdout).
-  - `_prune_old_stage_versions` (retains at least the current and previous
-    immutable version under `stages/<profile_slug>/` and warns on list/delete
-    errors), `_cleanup_failed_stage_publish`, `_publish_stage_pointer`.
+  - `list_resume_objects`, `resolve_resume_stage` (delegates `rclone lsf` to
+    `_s3_rclone_lsf`, distinguishing missing objects—empty output or `rclone`
+    exit `3`/`4`—from S3 transport/auth failures and propagating distinct exit
+    code `2` on S3 errors), `package_sparse_image(src_img, out_archive)`
+    (`tar --sparse` + `zstd --fast=1 --threads=0`; `-` streams to stdout).
+  - `_prune_old_stage_versions` (lists immutable versions via `_s3_rclone_lsf`,
+    retains at least the current and previous version under
+    `stages/<profile_slug>/`, and warns on list/delete errors),
+    `_cleanup_failed_stage_publish`, `_publish_stage_pointer`.
   - `publish_stage_archive`: excludes keys, `.criu`, `.oldroot`, `/boot/*`,
     `/var/cache/*`, `/var/db/repos/*`, logs, temp; streams `tar_create - <root>`
     through `run_fifo_signing_pipeline` to

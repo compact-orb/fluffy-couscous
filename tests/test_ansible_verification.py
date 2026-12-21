@@ -448,6 +448,79 @@ run_verified_ansible "{self.target_root}" "file://{repo_dir}" \\
             self.assertIn("-c http.lowSpeedLimit=1500", line)
             self.assertIn("-c http.lowSpeedTime=30", line)
 
+    def test_ansible_validate_inputs_and_seed_checkout_helpers(self) -> None:
+        host_repo = self.tmp / "seed-src"
+        host_repo.mkdir()
+        (host_repo / "local.yml").write_text("---\n", encoding="utf-8")
+
+        script = f"""
+{bash_prelude(strict=True, ifs=True)}
+! _ansible_validate_inputs "{self.tmp}/missing" "https://example.test/r" \\
+    "{self.trusted_pub}"
+! _ansible_validate_inputs "{self.target_root}" "" "{self.trusted_pub}"
+! _ansible_validate_inputs "{self.target_root}" "https://example.test/r" \\
+    "{self.tmp}/missing.asc"
+_ansible_validate_inputs "{self.target_root}" "https://example.test/r" \\
+    "{self.trusted_pub}"
+
+_ansible_seed_checkout "{self.target_root}" "{host_repo}"
+[[ -f "{self.target_root}/var/lib/ansible/potential-memory/local.yml" ]]
+
+chroot_chmod() {{ return 1; }}
+! _ansible_seed_checkout "{self.target_root}" "{host_repo}"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn(
+            "run_verified_ansible requires an existing target_root directory",
+            res.stderr,
+        )
+        self.assertIn(
+            "run_verified_ansible requires an Ansible repository URL",
+            res.stderr,
+        )
+        self.assertIn("Verification key file not found:", res.stderr)
+        self.assertIn("Failed to seed Ansible checkout at", res.stderr)
+
+    def test_ansible_cleanup_warns_on_early_exit_failure_and_retains_mount(
+        self,
+    ) -> None:
+        mount_dir = self.target_root / "var" / "tmp" / "fluffy-ansible-src.test"
+        pull_dir = self.target_root / "var" / "tmp" / "fluffy-ansible-pull.test"
+        host_repo = self.tmp / "fluffy-ansible-repo.test"
+        mount_dir.mkdir(parents=True)
+        pull_dir.mkdir(parents=True)
+        host_repo.mkdir()
+
+        script = f"""
+{bash_prelude(strict=True, ifs=True)}
+# Direct _ansible_cleanup with unmount_rc=32 retains mount_dir tracked.
+register_temp_path "{mount_dir}"
+register_temp_path "{pull_dir}"
+register_temp_path "{host_repo}"
+_ansible_cleanup "{self.target_root}" "{host_repo}" "{mount_dir}" \\
+    "{pull_dir}" 32
+printf 'AFTER_DIRECT_TRACKED=%s\\n' "${{_active_temp_paths[*]}}"
+[[ -d "{mount_dir}" ]]
+[[ ! -e "{pull_dir}" ]]
+[[ ! -e "{host_repo}" ]]
+unregister_temp_path "{mount_dir}"
+
+# Early-exit path in run_verified_ansible logs warning if host_repo_dir
+# removal fails.
+git_network_retry() {{ return 1; }}
+force_remove() {{ return 1; }}
+rc=0
+run_verified_ansible "{self.target_root}" "https://example.test/repo.git" \\
+    "{self.trusted_pub}" || rc="${{?}}"
+printf 'EARLY_RC=%s\\n' "${{rc}}"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn(f"AFTER_DIRECT_TRACKED={mount_dir}", res.stdout)
+        self.assertIn("EARLY_RC=1", res.stdout)
+        self.assertIn("Failed to remove Ansible repo directory", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

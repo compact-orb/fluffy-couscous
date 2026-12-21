@@ -24,10 +24,19 @@ s3_rclone() {
         "${@}"
 }
 
-s3_rclone_copy_files() {
-    local src="${1}"
-    local dst="${2}"
-    shift 2
+_s3_rclone_batch_op() {
+    local subcmd="${1}"
+    shift
+
+    local -a targets=()
+    while (( $# > 0 )); do
+        if [[ "${1}" == "--" ]]; then
+            shift
+            break
+        fi
+        targets+=("${1}")
+        shift
+    done
 
     if (( $# == 0 )); then
         return 0
@@ -39,37 +48,180 @@ s3_rclone_copy_files() {
     printf '%s\n' "${@}" > "${files_list}"
 
     local exit_code=0
-    s3_rclone copy --files-from-raw "${files_list}" --no-traverse \
-        "${src}" "${dst}" || exit_code="${?}"
+    s3_rclone "${subcmd}" --files-from-raw "${files_list}" --no-traverse \
+        "${targets[@]}" || exit_code="${?}"
     force_remove "${files_list}"
     unregister_temp_path "${files_list}"
     return "${exit_code}"
+}
+
+s3_rclone_copy_files() {
+    local src="${1}"
+    local dst="${2}"
+    shift 2
+    _s3_rclone_batch_op copy "${src}" "${dst}" -- "${@}"
 }
 
 s3_rclone_delete_files() {
     local remote_dir="${1}"
     shift
-
-    if (( $# == 0 )); then
-        return 0
-    fi
-
-    local files_list
-    files_list="$(mktemp)"
-    register_temp_path "${files_list}"
-    printf '%s\n' "${@}" > "${files_list}"
-
-    local exit_code=0
-    s3_rclone delete --files-from-raw "${files_list}" --no-traverse \
-        "${remote_dir}" || exit_code="${?}"
-    force_remove "${files_list}"
-    unregister_temp_path "${files_list}"
-    return "${exit_code}"
+    _s3_rclone_batch_op delete "${remote_dir}" -- "${@}"
 }
 
 _s3_rclone_is_not_found() {
     local rc="${1:-0}"
     (( rc == 3 || rc == 4 ))
+}
+
+_s3_rclone_lsf() {
+    local -n _s3_lsf_out="${1}"
+    shift
+
+    _s3_lsf_out=""
+    local _s3_lsf_stderr
+    _s3_lsf_stderr="$(mktemp)"
+    register_temp_path "${_s3_lsf_stderr}"
+
+    local _s3_lsf_buf=""
+    local _s3_lsf_rc=0
+    _s3_lsf_buf="$(s3_rclone lsf "${@}" 2> "${_s3_lsf_stderr}")" \
+        || _s3_lsf_rc="${?}"
+
+    if (( _s3_lsf_rc == 0 )); then
+        _s3_lsf_out="${_s3_lsf_buf}"
+    elif _s3_rclone_is_not_found "${_s3_lsf_rc}"; then
+        _s3_lsf_rc=0
+    elif [[ -s "${_s3_lsf_stderr}" ]]; then
+        cat "${_s3_lsf_stderr}" >&2
+    fi
+
+    force_remove "${_s3_lsf_stderr}"
+    unregister_temp_path "${_s3_lsf_stderr}"
+    return "${_s3_lsf_rc}"
+}
+
+_s3_create_stage_download_dir() {
+    local _target_root="${1}"
+    local -n _s3_dl_dir_out="${2}"
+
+    local _host_tmp_dir="${TMPDIR:-/tmp}"
+    local _min_host_tmp_bytes=$((4 * 1024 * 1024 * 1024))
+    local _host_tmp_avail=""
+    if [[ -d "${_host_tmp_dir}" && -w "${_host_tmp_dir}" ]]; then
+        _host_tmp_avail="$(df --block-size=1 --output=avail -- \
+            "${_host_tmp_dir}" 2> /dev/null | \
+            awk 'NR == 2 {print $1}')" || _host_tmp_avail=""
+    fi
+
+    local _download_dir
+    if [[ "${_host_tmp_avail}" =~ ^[0-9]+$ ]] && \
+        (( 10#${_host_tmp_avail} >= _min_host_tmp_bytes )); then
+        _download_dir="$(mktemp --directory --tmpdir="${_host_tmp_dir}")"
+    else
+        local _tmp_dir="${_target_root}/var/tmp"
+        create_directory "${_tmp_dir}"
+        _download_dir="$(mktemp --directory --tmpdir="${_tmp_dir}")"
+    fi
+    register_temp_path "${_download_dir}"
+    chattr +C "${_download_dir}" 2> /dev/null || true
+    _s3_dl_dir_out="${_download_dir}"
+}
+
+_s3_fetch_verified_stage_pointer() {
+    local _download_dir="${1}"
+    local _profile_slug="${2}"
+    local _stage_filename="${3}"
+    local _pointer_filename="${4}"
+    local -n _s3_ptr_key_out="${5}"
+
+    local _pointer_file="${_download_dir}/${_pointer_filename}"
+    local _pointer_stderr="${_download_dir}/pointer.stderr"
+    local _pointer_rc=0
+
+    log_info "Fetching clearsigned stage pointer ${_pointer_filename}"
+    s3_rclone cat ":s3:${S3_BUCKET_NAME}/${_pointer_filename}" \
+        > "${_pointer_file}" 2> "${_pointer_stderr}" || _pointer_rc="${?}"
+    if (( _pointer_rc != 0 )); then
+        if [[ -s "${_pointer_stderr}" ]]; then
+            cat "${_pointer_stderr}" >&2
+        fi
+        log_error "Failed to fetch stage pointer ${_pointer_filename}" \
+            "from S3 (exit code ${_pointer_rc})"
+        return "${_pointer_rc}"
+    fi
+
+    local _verified_key=""
+    local _verify_rc=0
+    _verified_key="$(verify_clearsigned_text \
+        "${SIGNING_PUBLIC_KEY_FILE}" < "${_pointer_file}")" \
+        || _verify_rc="${?}"
+    if (( _verify_rc != 0 )); then
+        return "${_verify_rc}"
+    fi
+
+    _verified_key="${_verified_key//$'\r'/}"
+    if [[ -z "${_verified_key}" || "${_verified_key}" == *$'\n'* ]]; then
+        log_error "Invalid clearsigned stage pointer payload in" \
+            "${_pointer_filename}"
+        return 1
+    fi
+    if ! validate_relative_path "${_verified_key}" "stage archive key"; then
+        return 1
+    fi
+
+    local _version_part="${_verified_key#stages/${_profile_slug}/}"
+    _version_part="${_version_part%/${_stage_filename}}"
+    if [[ "${_verified_key}" != \
+        "stages/${_profile_slug}/"*"/${_stage_filename}" ]] \
+        || ! validate_path_segment "${_version_part}" "stage version"; then
+        log_error "Unexpected stage archive key in" \
+            "${_pointer_filename}: ${_verified_key}"
+        return 1
+    fi
+
+    _s3_ptr_key_out="${_verified_key}"
+}
+
+_s3_resolve_stage_archive_key() {
+    local _download_dir="${1}"
+    local _profile_slug="${2}"
+    local _stage_filename="${3}"
+    local _pointer_filename="${4}"
+    local -n _s3_archive_key_out="${5}"
+
+    log_info "Checking for clearsigned stage pointer ${_pointer_filename}"
+    local _lsf_output=""
+    local _lsf_rc=0
+    _s3_rclone_lsf _lsf_output --files-only --max-depth 1 \
+        ":s3:${S3_BUCKET_NAME}" || _lsf_rc="${?}"
+    if (( _lsf_rc != 0 )); then
+        log_error "Failed to list stage pointer ${_pointer_filename}" \
+            "in S3 (exit code ${_lsf_rc})"
+        return "${_lsf_rc}"
+    fi
+
+    local _pointer_exists=0
+    local _entry=""
+    while IFS= read -r _entry; do
+        _entry="${_entry//$'\r'/}"
+        if [[ "${_entry}" == "${_pointer_filename}" ]]; then
+            _pointer_exists=1
+            break
+        fi
+    done <<< "${_lsf_output}"
+
+    if (( _pointer_exists == 1 )); then
+        local _resolved_key=""
+        _s3_fetch_verified_stage_pointer "${_download_dir}" \
+            "${_profile_slug}" "${_stage_filename}" "${_pointer_filename}" \
+            _resolved_key || return "${?}"
+        _s3_archive_key_out="${_resolved_key}"
+        return 0
+    fi
+
+    log_warn "Stage pointer ${_pointer_filename} not found;" \
+        "falling back to legacy root archive ${_stage_filename}"
+    _s3_archive_key_out="${_stage_filename}"
 }
 
 fetch_project_stage() {
@@ -86,116 +238,22 @@ fetch_project_stage() {
 
     local profile_slug="${repo_profile//\//-}"
     local stage_filename="${stage_type}-${profile_slug}.tar.zst"
-    local sig_filename="${stage_filename}.sig"
     local pointer_filename="${stage_type}-${profile_slug}.latest.asc"
-    local host_tmp_dir="${TMPDIR:-/tmp}"
-    local min_host_tmp_bytes=$((4 * 1024 * 1024 * 1024))
-    local host_tmp_avail=""
-    if [[ -d "${host_tmp_dir}" && -w "${host_tmp_dir}" ]]; then
-        host_tmp_avail="$(df --block-size=1 --output=avail -- \
-            "${host_tmp_dir}" 2> /dev/null | \
-            awk 'NR == 2 {print $1}')" || host_tmp_avail=""
-    fi
 
-    local download_dir
-    if [[ "${host_tmp_avail}" =~ ^[0-9]+$ ]] && \
-        (( 10#${host_tmp_avail} >= min_host_tmp_bytes )); then
-        download_dir="$(mktemp --directory --tmpdir="${host_tmp_dir}")"
-    else
-        local tmp_dir="${target_root}/var/tmp"
-        create_directory "${tmp_dir}"
-        download_dir="$(mktemp --directory --tmpdir="${tmp_dir}")"
-    fi
-    register_temp_path "${download_dir}"
-    chattr +C "${download_dir}" 2> /dev/null || true
+    local download_dir=""
+    _s3_create_stage_download_dir "${target_root}" download_dir
 
-    local pointer_file="${download_dir}/${pointer_filename}"
-    local pointer_stderr="${download_dir}/pointer.stderr"
     local archive_key=""
-    local sig_key=""
     local exit_code=0
-    local lsf_output=""
-    local lsf_rc=0
-    local pointer_exists=0
+    _s3_resolve_stage_archive_key "${download_dir}" "${profile_slug}" \
+        "${stage_filename}" "${pointer_filename}" archive_key \
+        || exit_code="${?}"
 
-    log_info "Checking for clearsigned stage pointer ${pointer_filename}"
-    lsf_output="$(s3_rclone lsf --files-only --max-depth 1 \
-        ":s3:${S3_BUCKET_NAME}" 2> "${pointer_stderr}")" || lsf_rc="${?}"
-
-    if (( lsf_rc == 0 )); then
-        local entry=""
-        while IFS= read -r entry; do
-            entry="${entry//$'\r'/}"
-            if [[ "${entry}" == "${pointer_filename}" ]]; then
-                pointer_exists=1
-                break
-            fi
-        done <<< "${lsf_output}"
-    elif ! _s3_rclone_is_not_found "${lsf_rc}"; then
-        if [[ -s "${pointer_stderr}" ]]; then
-            cat "${pointer_stderr}" >&2
-        fi
-        log_error "Failed to list stage pointer ${pointer_filename}" \
-            "in S3 (exit code ${lsf_rc})"
-        exit_code="${lsf_rc}"
-    fi
-
-    if (( exit_code == 0 && pointer_exists == 1 )); then
-        local pointer_rc=0
-        log_info "Fetching clearsigned stage pointer ${pointer_filename}"
-        s3_rclone cat ":s3:${S3_BUCKET_NAME}/${pointer_filename}" \
-            > "${pointer_file}" 2> "${pointer_stderr}" || pointer_rc="${?}"
-
-        if (( pointer_rc != 0 )); then
-            if [[ -s "${pointer_stderr}" ]]; then
-                cat "${pointer_stderr}" >&2
-            fi
-            log_error "Failed to fetch stage pointer ${pointer_filename}" \
-                "from S3 (exit code ${pointer_rc})"
-            exit_code="${pointer_rc}"
-        else
-            local verified_key=""
-            verified_key="$(verify_clearsigned_text \
-                "${SIGNING_PUBLIC_KEY_FILE}" < "${pointer_file}")" \
-                || exit_code="${?}"
-            if (( exit_code == 0 )); then
-                verified_key="${verified_key//$'\r'/}"
-                local version_part=""
-                if [[ -z "${verified_key}" \
-                    || "${verified_key}" == *$'\n'* ]]; then
-                    log_error "Invalid clearsigned stage pointer payload in" \
-                        "${pointer_filename}"
-                    exit_code=1
-                elif ! validate_relative_path "${verified_key}" \
-                    "stage archive key"; then
-                    exit_code=1
-                else
-                    version_part="${verified_key#stages/${profile_slug}/}"
-                    version_part="${version_part%/${stage_filename}}"
-                    if [[ "${verified_key}" != \
-                        "stages/${profile_slug}/"*"/${stage_filename}" ]] \
-                        || ! validate_path_segment "${version_part}" \
-                        "stage version"; then
-                        log_error "Unexpected stage archive key in" \
-                            "${pointer_filename}: ${verified_key}"
-                        exit_code=1
-                    else
-                        archive_key="${verified_key}"
-                        sig_key="${archive_key}.sig"
-                    fi
-                fi
-            fi
-        fi
-    elif (( exit_code == 0 )); then
-        log_warn "Stage pointer ${pointer_filename} not found;" \
-            "falling back to legacy root archive ${stage_filename}"
-        archive_key="${stage_filename}"
-        sig_key="${sig_filename}"
-    fi
-
+    local sig_key=""
     local stage_file=""
     local sig_file=""
     if (( exit_code == 0 )); then
+        sig_key="${archive_key}.sig"
         stage_file="${download_dir}/${archive_key}"
         sig_file="${download_dir}/${sig_key}"
         log_info \

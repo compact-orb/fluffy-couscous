@@ -104,32 +104,16 @@ list_resume_objects() {
 
     validate_path_segment "${resume_id}" "resume ID" || return 1
 
-    local stderr_file
-    stderr_file="$(mktemp)"
-    register_temp_path "${stderr_file}"
     local output=""
     local lsf_rc=0
-    output="$(s3_rclone lsf --files-only \
+    _s3_rclone_lsf output --files-only \
         --include "*-resume-${resume_id}.img.tar.zst.gpg" \
-        ":s3:${S3_BUCKET_NAME}/resumes/" 2> "${stderr_file}")" \
-        || lsf_rc="${?}"
+        ":s3:${S3_BUCKET_NAME}/resumes/" || lsf_rc="${?}"
     if (( lsf_rc != 0 )); then
-        if _s3_rclone_is_not_found "${lsf_rc}"; then
-            force_remove "${stderr_file}"
-            unregister_temp_path "${stderr_file}"
-            return 0
-        fi
-        if [[ -s "${stderr_file}" ]]; then
-            cat "${stderr_file}" >&2
-        fi
-        force_remove "${stderr_file}"
-        unregister_temp_path "${stderr_file}"
         log_error "Failed to list resume objects for ${resume_id} in S3" \
             "(exit code ${lsf_rc})"
         return 2
     fi
-    force_remove "${stderr_file}"
-    unregister_temp_path "${stderr_file}"
     if [[ -n "${output}" ]]; then
         printf '%s\n' "${output//$'\r'/}"
     fi
@@ -187,27 +171,18 @@ _prune_old_stage_versions() {
     fi
 
     local remote_profile_dir=":s3:${S3_BUCKET_NAME}/stages/${profile_slug}/"
-    local stderr_file
-    stderr_file="$(mktemp)"
-    register_temp_path "${stderr_file}"
     local raw_versions=""
     local lsf_rc=0
-    raw_versions="$(s3_rclone lsf --dirs-only "${remote_profile_dir}" \
-        2> "${stderr_file}")" || lsf_rc="${?}"
+    _s3_rclone_lsf raw_versions --dirs-only "${remote_profile_dir}" \
+        || lsf_rc="${?}"
     if (( lsf_rc != 0 )); then
-        if ! _s3_rclone_is_not_found "${lsf_rc}"; then
-            if [[ -s "${stderr_file}" ]]; then
-                cat "${stderr_file}" >&2
-            fi
-            log_warn "Failed to list old stage versions under" \
-                "${remote_profile_dir} (exit code ${lsf_rc})"
-        fi
-        force_remove "${stderr_file}"
-        unregister_temp_path "${stderr_file}"
+        log_warn "Failed to list old stage versions under" \
+            "${remote_profile_dir} (exit code ${lsf_rc})"
         return 0
     fi
-    force_remove "${stderr_file}"
-    unregister_temp_path "${stderr_file}"
+    if [[ -z "${raw_versions}" ]]; then
+        return 0
+    fi
 
     local -a versions=()
     local entry
