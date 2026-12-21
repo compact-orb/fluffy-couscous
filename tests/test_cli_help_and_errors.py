@@ -60,13 +60,17 @@ class TestSyncOverlayCli(unittest.TestCase):
         self.assertEqual(long_res.returncode, 0, long_res.stderr)
         self.assertEqual(short_res.stdout, long_res.stdout)
 
-        synopsis = short_res.stdout.split("\n\n", 1)[0]
-        self.assertNotIn("--branch", synopsis)
-        self.assertIn("--fork <owner/repo>", synopsis)
-        self.assertIn("--overlay <name>", synopsis)
-        self.assertIn("--upstream <owner/repo>", synopsis)
+        self.assertIn("Usage: sync-overlay.sh [options]", short_res.stdout)
+        self.assertRegex(short_res.stdout, r"--fork <val>.*\(required\)")
+        self.assertRegex(short_res.stdout, r"--overlay <val>.*\(required\)")
+        self.assertRegex(short_res.stdout, r"--upstream <val>.*\(required\)")
         self.assertIn("-h, --help", short_res.stdout)
         self.assertIn("default: master", short_res.stdout)
+        self.assertIn("Environment:", short_res.stdout)
+        self.assertIn("SIGNING_KEY", short_res.stdout)
+        cols = _extract_option_desc_columns(short_res.stdout)
+        self.assertTrue(cols)
+        self.assertEqual(len(set(cols)), 1, f"Misaligned columns: {cols}")
 
     def test_missing_or_empty_option_values_exit_cleanly(self) -> None:
         value_flags = (
@@ -79,12 +83,19 @@ class TestSyncOverlayCli(unittest.TestCase):
             "--upstream-url",
         )
         for flag in value_flags:
-            for argv in ((flag,), (flag, "")):
-                with self.subTest(argv=argv):
-                    res = self._run(*argv)
-                    self.assertEqual(res.returncode, 1)
-                    self.assertIn(f"option {flag} requires a value", res.stderr)
-                    self.assertNotIn("unbound variable", res.stderr)
+            with self.subTest(argv=(flag,)):
+                res = self._run(flag)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn(
+                    f"Error: Option '{flag}' requires an argument", res.stderr
+                )
+                self.assertNotIn("unbound variable", res.stderr)
+
+            with self.subTest(argv=(flag, "")):
+                res = self._run(flag, "")
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("Error:", res.stderr)
+                self.assertNotIn("unbound variable", res.stderr)
 
 
 class TestHelpTextAndAlignment(unittest.TestCase):

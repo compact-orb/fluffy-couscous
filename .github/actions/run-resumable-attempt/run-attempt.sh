@@ -9,8 +9,7 @@ required_commands=(
     "tr"
 )
 
-source lib/common.sh
-
+source lib/core.sh
 check_required_commands
 strip_env_carriage_returns "${SUDO_PRESERVE_ENV:-}"
 

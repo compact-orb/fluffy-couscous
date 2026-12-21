@@ -3,10 +3,13 @@
 ## Overview
 
 `lib/` provides all reusable Bash and Python runtime modules:
-- [`common.sh`](./common.sh): thin facade loader over 13 pure domain modules in
-  `lib/common/`: `logging.sh`, `cli.sh`, `fs.sh`, `archive.sh`, `validate.sh`,
-  `resources.sh`, `repos.sh`, `gpg.sh`, `s3.sh`, `portage.sh`, `chroot.sh`,
-  `ansible.sh`, and `target.sh`.
+- [`core.sh`](./core.sh): thin lightweight core facade loader over 4 pure
+  domain modules in `lib/common/`: `logging.sh`, `cli.sh`, `validate.sh`, and
+  `retry.sh` (zero `.env`/`config/env`, host-tool, or `EXIT`-trap coupling).
+- [`common.sh`](./common.sh): thin host facade loader that auto-sources
+  `lib/core.sh` if unset and loads the remaining 10 pure domain modules in
+  `lib/common/`: `fs.sh`, `archive.sh`, `resources.sh`, `repos.sh`, `gpg.sh`,
+  `s3.sh`, `portage.sh`, `chroot.sh`, `ansible.sh`, and `target.sh`.
 - [`build.sh`](./build.sh): thin core facade loader over 8 pure domain modules
   in `lib/build/`: `logs.sh`, `keys.sh`, `stages.sh`, `binpkgs-mount.sh`,
   `binpkgs-upload.sh`, `criu-timeout.sh`, `criu.sh`, and `lifecycle.sh`.
@@ -24,13 +27,25 @@
 
 ## Interface
 
+### `lib/core.sh`
+
+Thin lightweight core facade loader: sets include guard `_CORE_SH_INCLUDED=1`
+and `readonly WORK_DIR`, appends only the 8 non-built-in commands directly
+invoked by `lib/core.sh` and its 4 core modules (`awk`, `basename`, `dirname`,
+`find`, `git`, `realpath`, `rm`, `sleep`) to `required_commands`, and sources
+`logging.sh`, `cli.sh`, `validate.sh`, and `retry.sh` under `lib/common/`. Does
+not source `.env` or `config/env`, does not install an `EXIT` trap, and never
+appends host/disk/chroot tools (`btrfs`, `cryptsetup`, `losetup`, `mount`,
+`rclone`, `unshare`).
+
 ### `lib/common.sh`
 
-Thin facade loader: sets include guard `_COMMON_SH_INCLUDED=1`, appends 40 base
-tools directly invoked by `lib/common.sh` and `lib/common/*.sh` to
-`required_commands`, sets `WORK_DIR`, loads `.env` while preserving
-pre-existing exported env vars, sources `config/env` marking its variables
-`readonly`, sources all 13 pure domain modules under `lib/common/`, marks
+Thin host facade loader: auto-sources `lib/core.sh` if `_CORE_SH_INCLUDED` is
+unset, sets include guard `_COMMON_SH_INCLUDED=1`, appends the 40 host tools
+directly invoked by `lib/common.sh` and its 10 host modules to
+`required_commands`, loads `.env` while preserving pre-existing exported env
+vars, sources `config/env` marking its variables `readonly`, sources the
+remaining 10 pure domain modules under `lib/common/`, marks
 `_CHROOT_DEFAULT_PATH` and `*_MOUNT_OPTIONS` `readonly`, and installs
 `trap managed_cleanup_all "EXIT"`. Each module under `lib/common/` can also be
 sourced individually with no load-time traps or `readonly` mutations.
@@ -38,8 +53,7 @@ sourced individually with no load-time traps or `readonly` mutations.
 - **Logging & checks (`lib/common/logging.sh`)**:
   - `log_info`, `log_warn`, `log_error`, `log_debug` (enabled via
     `DEBUG`/`FLUFFY_DEBUG`).
-  - `check_root` (marks `WORK_DIR` `rprivate` if in `/proc/mounts`),
-    `check_required_commands`.
+  - `check_required_commands`.
 - **CLI parser (`lib/common/cli.sh`)**:
   - `cli_define_option(var_name, switches, desc, required=0, default="")`,
     `cli_define_flag(var_name, switches, desc, default=0)`,
@@ -97,6 +111,7 @@ sourced individually with no load-time traps or `readonly` mutations.
     `get_efi_arch`, `list_profiles`, `read_package_list`,
     `resolve_profile_packages`, `resolve_pre_packages`.
 - **LIFO managed resources & hooks (`lib/common/resources.sh`)**:
+  - `check_root` (marks `WORK_DIR` `rprivate` if in `/proc/mounts`).
   - `reexec_private_mount_namespace(guard_var, script_path, args...)`
     (validates `guard_var` and re-execs under
     `unshare --mount --propagation private` when `${!guard_var:-0} != "1"`).
@@ -123,23 +138,25 @@ sourced individually with no load-time traps or `readonly` mutations.
     LIFO order, guards every teardown helper with warnings, runs
     `cleanup_temp_paths` and `cleanup_secret_temp_paths`, and exits with the
     saved `exit_code`).
-- **Repos (`lib/common/repos.sh`) & S3 (`lib/common/s3.sh`)**:
-  - `retry_command(max_attempts, base_delay, cmd...)` (bounded exponential
-    backoff retry helper).
-  - Ebuild repos: `load_ebuild_repositories`, `_is_portage_owned_repo`,
-    `_can_sync_repo_as_portage`, `_run_portage_git`, `_git_network_attempt`,
-    `git_network_retry` (injects `-c http.lowSpeedLimit` default `1000` and
+- **Retries (`lib/common/retry.sh`), repos (`lib/common/repos.sh`) & S3
+  (`lib/common/s3.sh`)**:
+  - Retries (`lib/common/retry.sh`, loaded by `lib/core.sh`):
+    `retry_command(max_attempts, base_delay, cmd...)` (bounded exponential
+    backoff retry helper), `_git_network_attempt`, and `git_network_retry`
+    (injects `-c http.lowSpeedLimit` default `1000` and
     `-c http.lowSpeedTime` default `60` via `GIT_HTTP_LOW_SPEED_{LIMIT,TIME}`
     and retries via `retry_command` using `GIT_RETRY_MAX_ATTEMPTS` default `3`
     and `GIT_RETRY_DELAY` default `2`, with optional `--portage-dir`,
-    `--remove-dir`, and `--clean-dir`), `_sync_ebuild_repository` (clones and
-    updates with `git_network_retry`, `-c checkout.workers=0`, and `--no-tags`
-    as `250:250` via `setpriv` when root can traverse the staging dir, cleaning
-    partial clone directories between retries and falling back to root
-    `git -c safe.directory=...` + worker `chown --recursive 250:250`),
-    `download_ebuild_repositories` (`REPO_SYNC_JOBS` default `5`; sets
-    `250:250` on `LOCAL_REPOS_DIR` when root),
-    `start_ebuild_repositories_download` /
+    `--remove-dir`, and `--clean-dir`).
+  - Ebuild repos (`lib/common/repos.sh`): `load_ebuild_repositories`,
+    `_is_portage_owned_repo`, `_can_sync_repo_as_portage`, `_run_portage_git`,
+    `_sync_ebuild_repository` (clones and updates with `git_network_retry`,
+    `-c checkout.workers=0`, and `--no-tags` as `250:250` via `setpriv` when
+    root can traverse the staging dir, cleaning partial clone directories
+    between retries and falling back to root `git -c safe.directory=...` +
+    worker `chown --recursive 250:250`), `download_ebuild_repositories`
+    (`REPO_SYNC_JOBS` default `5`; sets `250:250` on `LOCAL_REPOS_DIR` when
+    root), `start_ebuild_repositories_download` /
     `finish_ebuild_repositories_download` /
     `cancel_ebuild_repositories_download` (background repo sync with isolated
     `GNUPGHOME` cleanup trap and parent-shell guard update), plus shared
@@ -548,8 +565,8 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
   contain pure function definitions and non-`readonly` state initializers
   without load-time `EXIT` traps, `readonly` mutations, `.env`/`config/env`
   sourcing, or `required_commands` appends; those side effects stay exclusively
-  in the `lib/common.sh`, `lib/build.sh`, `lib/storageto.sh`, `lib/image.sh`,
-  and `lib/cloud-image.sh` facade loaders.
+  in the `lib/core.sh`, `lib/common.sh`, `lib/build.sh`, `lib/storageto.sh`,
+  `lib/image.sh`, and `lib/cloud-image.sh` facade loaders.
 - **GPG trust-domain isolation (`lib/common.sh`, `lib/build.sh`)**: Every
   verification creates an isolated `0700` keyring (`create_isolated_gnupghome`)
   importing a single key file and asserts a matching primary `pub` fingerprint
@@ -615,9 +632,12 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
 
 ## Side Effects
 
-- Sourcing `lib/common.sh` reads `.env` + `config/env`, marks config constants
-  `readonly`, mutates `required_commands`, and replaces any existing `EXIT`
-  trap with `managed_cleanup_all`.
+- Sourcing `lib/core.sh` sets `readonly _CORE_SH_INCLUDED` and `WORK_DIR` and
+  appends 8 core commands to `required_commands` without sourcing `.env`,
+  `config/env`, or installing an `EXIT` trap.
+- Sourcing `lib/common.sh` auto-sources `lib/core.sh`, reads `.env` +
+  `config/env`, marks config constants `readonly`, mutates `required_commands`,
+  and replaces any existing `EXIT` trap with `managed_cleanup_all`.
 - Sourcing `lib/build.sh` appends to `required_commands` and registers
   `upload_portage_failure_logs`; sourcing `lib/storageto.sh`, `lib/image.sh`,
   or `lib/cloud-image.sh` appends each capability's direct host tools (and

@@ -132,7 +132,7 @@ jobs:
             matrix_json="$(jq --arg profile "${INPUT_PROFILE//$'\r'/}" \
               --compact-output --null-input '[$profile]')"
           else
-            source lib/common.sh
+            source lib/core.sh
             matrix_json="$(list_profiles | \
               jq --compact-output --raw-input --slurp \
               '[split("\n")[] | select(test("\\S"))]')"

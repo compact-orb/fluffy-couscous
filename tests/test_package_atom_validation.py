@@ -381,7 +381,8 @@ printf '0\\n' > {shlex.quote(str(exit_file))}
         )
         self.assertNotIn("validate_package_atoms()", action_text)
         self.assertNotIn("validate_package_atoms()", script_text)
-        self.assertIn("source lib/common.sh", script_text)
+        self.assertIn("source lib/core.sh", script_text)
+        self.assertIn("check_required_commands", script_text)
         self.assertIn(
             'validate_package_atoms "${pkgs}" "packages"', script_text
         )

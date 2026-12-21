@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+IFS=$'\n\t'
 
 # PR-gated upstream sync for community Gentoo overlays.
 #
@@ -8,114 +9,78 @@ set -euo pipefail
 # eclass/, metadata/, or profiles/, pushes a sync branch and opens or updates
 # a Pull Request on <fork> instead of updating <branch> directly.
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+required_commands=(
+    "awk"
+    "cat"
+    "dirname"
+    "gh"
+    "git"
+    "mktemp"
+    "realpath"
+    "rm"
+    "sort"
+)
 
-OVERLAY=""
-FORK_REPO=""
-UPSTREAM_REPO=""
-BRANCH="master"
-UNMASK_FILE="${REPO_ROOT}/portage/stage3/package.unmask/overlays"
-FORK_URL=""
-UPSTREAM_URL=""
-SIGN_COMMITS=0
+source "$(realpath \
+    "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/core.sh")"
+
 SIGN_GNUPGHOME=""
 SIGNING_FPR=""
 SIGNING_NAME="compact-orb"
 SIGNING_EMAIL="compact-orb@compact-orb.ovh"
+TMP_DIR=""
 
-usage() {
-    cat << 'EOF'
-Usage: sync-overlay.sh --fork <owner/repo> --overlay <name> \
-    --upstream <owner/repo> [options]
+cli_define_option "BRANCH" "--branch" "Branch name to sync" 0 "master"
+cli_define_option "FORK_REPO" "--fork" "Target fork repository on GitHub" 1
+cli_define_option "FORK_URL" "--fork-url" \
+    "Optional Git URL override for fork" 0 ""
+cli_define_option "OVERLAY" "--overlay" \
+    "Portage overlay name (e.g. guru)" 1
+cli_define_flag "SIGN_COMMITS" "--sign" \
+    "Sign sync merge commits using SIGNING_KEY" 0
+cli_define_option "UNMASK_FILE" "--unmask-file" \
+    "Path to package.unmask allowlist file" 0 \
+    "${WORK_DIR}/portage/stage3/package.unmask/overlays"
+cli_define_option "UPSTREAM_REPO" "--upstream" \
+    "Upstream repository on GitHub" 1
+cli_define_option "UPSTREAM_URL" "--upstream-url" \
+    "Optional Git URL override for upstream" 0 ""
+cli_define_env "SIGNING_KEY" \
+    "PGP private key for signing sync merge commits (required with --sign)" 0
 
-Options:
-  --branch <branch>          Branch name to sync (default: master)
-  --fork <owner/repo>        Target fork repository on GitHub
-  --fork-url <url>           Optional Git URL override for fork
-  -h, --help                 Show this help message
-  --overlay <name>           Portage overlay name (e.g. guru)
-  --sign                     Sign sync merge commits using SIGNING_KEY
-  --unmask-file <path>       Path to package.unmask allowlist file
-  --upstream <owner/repo>    Upstream repository on GitHub
-  --upstream-url <url>       Optional Git URL override for upstream
-EOF
-}
+cli_parse "${@}"
 
-missing_option_value() {
-    printf 'Error: option %s requires a value.\n' "${1}" >&2
-    usage >&2
-    exit 1
-}
-
-while (( ${#} > 0 )); do
-    case "${1}" in
-        --branch)
-            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
-            BRANCH="${2}"
-            shift 2
-            ;;
-        --fork)
-            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
-            FORK_REPO="${2}"
-            shift 2
-            ;;
-        --fork-url)
-            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
-            FORK_URL="${2}"
-            shift 2
-            ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        --overlay)
-            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
-            OVERLAY="${2}"
-            shift 2
-            ;;
-        --sign)
-            SIGN_COMMITS=1
-            shift
-            ;;
-        --unmask-file)
-            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
-            UNMASK_FILE="${2}"
-            shift 2
-            ;;
-        --upstream)
-            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
-            UPSTREAM_REPO="${2}"
-            shift 2
-            ;;
-        --upstream-url)
-            (( ${#} >= 2 )) && [[ -n "${2}" ]] || missing_option_value "${1}"
-            UPSTREAM_URL="${2}"
-            shift 2
-            ;;
-        *)
-            printf 'Unknown option: %s\n' "${1}" >&2
-            usage >&2
-            exit 1
-            ;;
-    esac
-done
-
-if [[ -z "${OVERLAY}" || -z "${FORK_REPO}" || -z "${UPSTREAM_REPO}" ]]; then
-    printf 'Error: --fork, --overlay, and --upstream are required.\n' >&2
-    usage >&2
+if [[ -z "${OVERLAY}" || -z "${FORK_REPO}" || -z "${UPSTREAM_REPO}" || \
+    -z "${BRANCH}" || -z "${UNMASK_FILE}" ]]; then
+    log_error "Required options must be non-empty."
     exit 1
 fi
 
 if [[ ! -f "${UNMASK_FILE}" ]]; then
-    printf 'Error: unmask file not found: %s\n' "${UNMASK_FILE}" >&2
+    log_error "Unmask file not found: ${UNMASK_FILE}"
     exit 1
 fi
 
-if (( SIGN_COMMITS == 1 )) && [[ -z "${SIGNING_KEY:-}" ]]; then
-    printf 'Error: --sign requires a non-empty SIGNING_KEY env var.\n' >&2
-    exit 1
+if (( SIGN_COMMITS == 1 )); then
+    if [[ -z "${SIGNING_KEY:-}" ]]; then
+        log_error "--sign requires a non-empty SIGNING_KEY env var."
+        exit 1
+    fi
+    # shellcheck source=../lib/common/gpg.sh
+    source "${WORK_DIR}/lib/common/gpg.sh"
+    required_commands+=(
+        "chmod" # Required by lib/common/gpg.sh
+        "gpg"
+        "gpgconf" # Required by lib/common/gpg.sh
+    )
 fi
+
+check_required_commands
+
+_sync_max_attempts="${SYNC_GIT_MAX_ATTEMPTS:-3}"
+_sync_retry_delay="${SYNC_RETRY_DELAY:-2}"
+GIT_RETRY_MAX_ATTEMPTS="${GIT_RETRY_MAX_ATTEMPTS:-${_sync_max_attempts}}"
+GIT_RETRY_DELAY="${GIT_RETRY_DELAY:-${_sync_retry_delay}}"
 
 if [[ -z "${FORK_URL}" ]]; then
     FORK_URL="https://github.com/${FORK_REPO}.git"
@@ -171,45 +136,10 @@ is_sensitive_path() {
     return 1
 }
 
-retry_git() {
-    local attempt=1
-    local max_attempts="${SYNC_GIT_MAX_ATTEMPTS:-3}"
-    local delay="${SYNC_RETRY_DELAY:-2}"
-    local low_speed_limit="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
-    local low_speed_time="${GIT_HTTP_LOW_SPEED_TIME:-60}"
-    local rc=0
-
-    if [[ ! "${low_speed_limit}" =~ ^[0-9]+$ || \
-          ! "${low_speed_time}" =~ ^[0-9]+$ ]]; then
-        printf 'Error: invalid Git low-speed timeout setting.\n' >&2
-        return 1
-    fi
-
-    while (( attempt <= max_attempts )); do
-        rc=0
-        git \
-            -c "http.lowSpeedLimit=${low_speed_limit}" \
-            -c "http.lowSpeedTime=${low_speed_time}" \
-            "${@}" && return 0 || rc="${?}"
-        if (( attempt < max_attempts )); then
-            printf 'Warning: git %s failed (attempt %d/%d, exit %d); ' \
-                "${1}" "${attempt}" "${max_attempts}" "${rc}" >&2
-            printf 'retrying in %ds...\n' "${delay}" >&2
-            if (( delay > 0 )); then
-                sleep "${delay}"
-            fi
-            delay=$(( delay * 2 ))
-        fi
-        attempt=$(( attempt + 1 ))
-    done
-
-    return "${rc}"
-}
-
 resolve_remote_sha() {
     local remote_url="${1}"
     local line
-    line="$(retry_git ls-remote --heads "${remote_url}" \
+    line="$(git_network_retry -- ls-remote --heads "${remote_url}" \
         "refs/heads/${BRANCH}")"
     printf '%s\n' "${line%%[[:space:]]*}"
 }
@@ -237,16 +167,17 @@ fi
 
 TMP_DIR="$(mktemp --directory)"
 cleanup() {
-    if [[ -n "${SIGN_GNUPGHOME}" && -d "${SIGN_GNUPGHOME}" ]]; then
-        gpgconf --homedir "${SIGN_GNUPGHOME}" --kill all 2> /dev/null || true
+    if (( SIGN_COMMITS == 1 )); then
+        cleanup_ephemeral_gnupghome || true
     fi
-    rm --force --recursive "${TMP_DIR}"
+    if [[ -n "${TMP_DIR}" ]]; then
+        rm --force --recursive "${TMP_DIR}"
+    fi
 }
 trap cleanup EXIT
 
 setup_signing_keyring() {
-    SIGN_GNUPGHOME="${TMP_DIR}/gnupg"
-    mkdir --mode=0700 "${SIGN_GNUPGHOME}"
+    _create_empty_isolated_gnupghome "fluffy-gpg-sign" SIGN_GNUPGHOME
     cat > "${SIGN_GNUPGHOME}/gpg.conf" << 'EOF'
 batch
 no-tty
@@ -267,7 +198,7 @@ EOF
         in_sec && $1 == "fpr" { print $10; exit }
     ' <<< "${colons}")"
     if [[ -z "${SIGNING_FPR}" ]]; then
-        printf 'Error: failed to extract signing key fingerprint.\n' >&2
+        log_error "Failed to extract signing key fingerprint."
         exit 1
     fi
 
@@ -286,12 +217,7 @@ is_signed_by_key() {
         git verify-commit --raw "${commit_ref}" 2>&1)"; then
         return 1
     fi
-    awk -v expected="${SIGNING_FPR}" '
-        $1 == "[GNUPG:]" && $2 == "VALIDSIG" && $12 == expected {
-            found = 1
-        }
-        END { exit(found ? 0 : 1) }
-    ' <<< "${raw_out}"
+    _check_validsig_fingerprint "${raw_out}" "${SIGNING_FPR}"
 }
 
 commit_tree_sha() {
@@ -326,7 +252,7 @@ fetch_full_remote() {
     if [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
         fetch_args+=(--unshallow)
     fi
-    retry_git fetch "${fetch_args[@]}" "${remote}" "${BRANCH}"
+    git_network_retry -- fetch "${fetch_args[@]}" "${remote}" "${BRANCH}"
 }
 
 cd "${TMP_DIR}"
@@ -339,7 +265,7 @@ printf 'Fetching %s (%s) and %s (%s)...\n' \
     "${FORK_REPO}" "${BRANCH}" "${UPSTREAM_REPO}" "${BRANCH}"
 
 if (( SIGN_COMMITS == 1 )); then
-    retry_git fetch --depth=1 --filter=tree:0 --no-tags --quiet \
+    git_network_retry -- fetch --depth=1 --filter=tree:0 --no-tags --quiet \
         fork "${BRANCH}"
     FORK_SHA="$(git rev-parse "refs/remotes/fork/${BRANCH}")"
     setup_signing_keyring
@@ -350,8 +276,8 @@ if (( SIGN_COMMITS == 1 )); then
             exit 0
         elif commit_has_parent "${FORK_SHA}" "${UPSTREAM_SHA}"; then
             PROBED_UPSTREAM_SHA="${UPSTREAM_SHA}"
-            retry_git fetch --depth=1 --filter=tree:0 --no-tags --quiet \
-                upstream "${BRANCH}"
+            git_network_retry -- fetch --depth=1 --filter=tree:0 --no-tags \
+                --quiet upstream "${BRANCH}"
             UPSTREAM_SHA="$(git rev-parse "refs/remotes/upstream/${BRANCH}")"
             FORK_TREE="$(commit_tree_sha "${FORK_SHA}")"
             UPSTREAM_TREE="$(commit_tree_sha "${UPSTREAM_SHA}")"
@@ -423,7 +349,7 @@ if (( ${#MATCHED_PATHS[@]} == 0 )); then
                 "${UPSTREAM_SHA}^{tree}"
         )"
     fi
-    retry_git push \
+    git_network_retry -- push \
         --force-with-lease="refs/heads/${BRANCH}:${FORK_SHA}" \
         fork "${TARGET_SHA}:refs/heads/${BRANCH}"
     exit 0
@@ -433,7 +359,8 @@ SYNC_BRANCH="sync/upstream-${BRANCH}"
 printf 'Sensitive changes detected in %s (%d file(s)); pushing %s.\n' \
     "${OVERLAY}" "${#MATCHED_PATHS[@]}" "${SYNC_BRANCH}"
 
-retry_git push --force fork "${UPSTREAM_SHA}:refs/heads/${SYNC_BRANCH}"
+git_network_retry -- push --force fork \
+    "${UPSTREAM_SHA}:refs/heads/${SYNC_BRANCH}"
 
 MAX_LISTED=50
 PR_TITLE="Sync ${UPSTREAM_REPO} (${BRANCH}) - review required"

@@ -97,7 +97,7 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
     only after `PIPESTATUS` and `verify_file` pass; exports `BINPKGS_HOST_DIR`
     via `GITHUB_ENV`/`SUDO_PRESERVE_ENV`; tears down staging dirs and any
     pre-warmed mount on error via the registered exit hook.
-  - **Execution & outputs (`run-attempt.sh`)**: sources `lib/common.sh`, runs
+  - **Execution & outputs (`run-attempt.sh`)**: sources `lib/core.sh`, runs
     `check_required_commands` and
     `strip_env_carriage_returns "${SUDO_PRESERVE_ENV:-}"`, and
     normalizes/validates `packages`, `pre_packages`, and `usepkg_exclude` via

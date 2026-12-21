@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 class TestLibModules(unittest.TestCase):
     def test_facades_stay_thin(self) -> None:
         for rel in (
+            "lib/core.sh",
             "lib/common.sh",
             "lib/build.sh",
             "lib/storageto.sh",
@@ -24,6 +25,44 @@ class TestLibModules(unittest.TestCase):
                 150,
                 msg=f"{rel} has {len(lines)} lines (expected < 150)",
             )
+
+    def test_core_facade_has_no_host_side_effects(self) -> None:
+        core_sh = REPO_ROOT / "lib" / "core.sh"
+        proc = subprocess.run(
+            [
+                "bash",
+                "-c",
+                (
+                    "set -euo pipefail; "
+                    "required_commands=(); "
+                    'source "$1"; '
+                    '[[ "${_CORE_SH_INCLUDED}" == "1" ]] || exit 21; '
+                    '[[ -n "${WORK_DIR}" ]] || exit 22; '
+                    '[[ -z "$(trap -p EXIT)" ]] || exit 23; '
+                    '[[ ! -v GENTOO_MIRROR_URL ]] || exit 24; '
+                    '[[ ! -v BUILD_DIR ]] || exit 25; '
+                    'for cmd in "${required_commands[@]}"; do '
+                    '    case "${cmd}" in '
+                    "        btrfs|cryptsetup|losetup|mount|rclone|unshare) "
+                    "            exit 26 ;; "
+                    "    esac; "
+                    "done"
+                ),
+                "_",
+                str(core_sh),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            msg=(
+                f"lib/core.sh failed isolation check "
+                f"(rc={proc.returncode}): {proc.stderr}"
+            ),
+        )
 
     def test_domain_modules_stay_bounded(self) -> None:
         strict_build_caps = {

@@ -1493,16 +1493,20 @@ class SyncWorkflowParallelTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn("Warning: git ls-remote failed", proc.stderr)
-            self.assertIn("Warning: git fetch failed", proc.stderr)
-            self.assertIn("Warning: git push failed", proc.stderr)
+            self.assertIn("WARNING: Command failed (attempt 1/3", proc.stderr)
 
             git_lines = git_log.read_text(encoding="utf-8").splitlines()
+            ls_remote_lines = [
+                line for line in git_lines if " ls-remote " in line
+            ]
+            fetch_lines = [line for line in git_lines if " fetch " in line]
             push_lines = [
                 line
                 for line in git_lines
                 if " push --force-with-lease=" in line
             ]
+            self.assertGreaterEqual(len(ls_remote_lines), 3, msg=git_lines)
+            self.assertGreaterEqual(len(fetch_lines), 3, msg=git_lines)
             self.assertEqual(len(push_lines), 2, msg=git_lines)
             for line in push_lines:
                 self.assertIn("-c http.lowSpeedLimit=2048", line)
@@ -1595,7 +1599,7 @@ class SyncWorkflowParallelTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn("Warning: git push failed", proc.stderr)
+            self.assertIn("WARNING: Command failed (attempt 1/3", proc.stderr)
 
             git_lines = git_log.read_text(encoding="utf-8").splitlines()
             push_lines = [
@@ -1605,6 +1609,95 @@ class SyncWorkflowParallelTests(unittest.TestCase):
             for line in push_lines:
                 self.assertIn("-c http.lowSpeedLimit=1000", line)
                 self.assertIn("-c http.lowSpeedTime=60", line)
+
+    def test_sync_overlay_validsig_uses_field3_fallback_when_field12_empty(
+        self,
+    ) -> None:
+        sync_text = SYNC_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("_check_validsig_fingerprint", sync_text)
+        self.assertNotIn("$12 == expected", sync_text)
+
+        fpr = "0123456789ABCDEF0123456789ABCDEF01234567"
+        status_field3_only = (
+            f"[GNUPG:] VALIDSIG {fpr} 2026-01-01 1767225600 0 4 0 1 8 00"
+        )
+        script = (
+            "set -euo pipefail\n"
+            f'source "{REPO_ROOT}/lib/core.sh"\n'
+            f'source "{REPO_ROOT}/lib/common/gpg.sh"\n'
+            f'_check_validsig_fingerprint "{status_field3_only}" "{fpr}"\n'
+        )
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+    def test_sync_overlay_runs_without_gpg_when_sign_not_set(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            upstream = root / "upstream.git"
+            fork = root / "fork.git"
+            work = root / "work"
+            min_bin = root / "min-bin"
+            min_bin.mkdir()
+
+            _git(
+                root, "init", "--bare", "--initial-branch=master", str(upstream)
+            )
+            _git(root, "clone", str(upstream), str(work))
+            _git(work, "config", "user.name", "Test")
+            _git(work, "config", "user.email", "test@example.com")
+            _commit_file(work, "dev-misc/a/a-1.ebuild", "EAPI=8\n", "init")
+            _git(work, "push", "origin", "master")
+            _git(root, "clone", "--bare", str(upstream), str(fork))
+
+            for tool in (
+                "awk",
+                "basename",
+                "bash",
+                "cat",
+                "dirname",
+                "env",
+                "find",
+                "git",
+                "mktemp",
+                "realpath",
+                "rm",
+                "sleep",
+                "sort",
+            ):
+                resolved = shutil.which(tool)
+                self.assertIsNotNone(resolved, msg=f"Missing {tool}")
+                assert resolved is not None
+                (min_bin / tool).symlink_to(resolved)
+
+            gh_stub = min_bin / "gh"
+            gh_stub.write_text("#!/usr/bin/env bash\nexit 0\n", "utf-8")
+            gh_stub.chmod(0o755)
+
+            env = os.environ.copy()
+            env["PATH"] = str(min_bin)
+
+            proc = subprocess.run(
+                [
+                    str(SYNC_SCRIPT),
+                    "--branch", "master",
+                    "--fork", "owner/guru",
+                    "--fork-url", str(fork),
+                    "--overlay", "guru",
+                    "--upstream", "gentoo/guru",
+                    "--upstream-url", str(upstream),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertIn("already up to date", proc.stdout)
 
 
 class OverlayDownloadVerificationTests(unittest.TestCase):

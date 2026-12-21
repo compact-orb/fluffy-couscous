@@ -11,10 +11,12 @@ Stage 3 updates ([`update.sh`](./update.sh)), profile/package binary building
 ([`build-install.sh`](./build-install.sh), [`build-gce.sh`](./build-gce.sh),
 [`build-oci.sh`](./build-oci.sh), [`build-ps4.sh`](./build-ps4.sh)), and Pull
 Request (PR)-gated upstream overlay syncing
-([`sync-overlay.sh`](./sync-overlay.sh)). All shell scripts except
-`sync-overlay.sh` source `../lib/common.sh`, enforce root execution
-(`check_root`) and host-tool checks (`check_required_commands`), and rely on
-`managed_cleanup_all` (`EXIT` trap) for teardown.
+([`sync-overlay.sh`](./sync-overlay.sh)). All host scripts source
+`../lib/common.sh`, enforce root execution (`check_root`) and host-tool checks
+(`check_required_commands`), and rely on `managed_cleanup_all` (`EXIT` trap)
+for teardown; `sync-overlay.sh` sources the lightweight `../lib/core.sh` facade
+(plus `../lib/common/gpg.sh` when `--sign` is set) and enforces
+`check_required_commands` without root or host-disk dependencies.
 
 ## Interface
 
@@ -234,24 +236,28 @@ artifacts on completion.
 
 ### PR-Gated Overlay Sync (`bin/sync-overlay.sh`)
 
-- Standalone script (does not source `lib/*.sh`; requires `git`, `gh`, `awk`,
-  `sort`, plus `gpg`/`gpgconf` when `--sign` is set).
+- `required_commands`: `awk`, `cat`, `dirname`, `gh`, `git`, `mktemp`,
+  `realpath`, `rm`, `sort`, plus `lib/core.sh` tools (and conditionally
+  `chmod`, `gpg`, `gpgconf` + `lib/common/gpg.sh` when `--sign` is set).
 - Required options: `--overlay <name>`, `--fork <owner/repo>`,
-  `--upstream <owner/repo>`.
+  `--upstream <owner/repo>` (parsed via `lib/common/cli.sh`).
 - Optional options: `--branch <branch>` (default `master`), `--sign` (sign
   non-sensitive sync merge commits using `SIGNING_KEY` in an isolated ephemeral
-  `GNUPGHOME`), `--unmask-file <path>` (default
-  `${REPO_ROOT}/portage/stage3/package.unmask/overlays`), `--fork-url <url>`,
+  `GNUPGHOME` via `_create_empty_isolated_gnupghome` /
+  `cleanup_ephemeral_gnupghome` and verify commits via
+  `_check_validsig_fingerprint`), `--unmask-file <path>` (default
+  `${WORK_DIR}/portage/stage3/package.unmask/overlays`), `--fork-url <url>`,
   `--upstream-url <url>`, `-h|--help`.
 - Behavior: extracts `<cat>/<pkg>` matching `::<overlay>` from `--unmask-file`
   (`parse_sensitive_prefixes`, stripping operators/slots/USE flags and always
   adding `eclass`, `metadata`, and `profiles` since shared
   eclasses/metadata/profiles affect unmasked packages). Diffs
-  `fork/<branch>..upstream/<branch>` using `retry_git` (with per-call
-  `-c http.lowSpeedLimit` / `-c http.lowSpeedTime` stall timeouts and retries
-  across `ls-remote`, `fetch`, and `push`): pushes `fork/<branch>` with
-  `--force-with-lease` when no allowlisted paths changed (creating a GPG-signed
-  merge commit via `git commit-tree` when `--sign` is enabled), or pushes
+  `fork/<branch>..upstream/<branch>` using `git_network_retry` from
+  `lib/common/retry.sh` (with per-call `-c http.lowSpeedLimit` /
+  `-c http.lowSpeedTime` stall timeouts and retries across `ls-remote`,
+  `fetch`, and `push`): pushes `fork/<branch>` with `--force-with-lease` when
+  no allowlisted paths changed (creating a GPG-signed merge commit via
+  `git commit-tree` when `--sign` is enabled), or pushes
   `sync/upstream-<branch>` and creates/updates a GitHub PR (`gh pr create` /
   `gh pr edit`) listing up to 50 matched paths.
 
@@ -313,8 +319,9 @@ artifacts on completion.
   `scrub_target_machine_id`, and `finalize_target_image` for custom layouts
   like `build-ps4.sh`), then package, sign (`sign_file` or
   `write_and_sign_stream`), and upload via `upload_to_storageto`.
-- **Extending `sync-overlay.sh`**: CLI options are parsed independently in its
-  `while`/`case` loop and `usage()` function.
+- **Extending `sync-overlay.sh`**: Define CLI options via `cli_define_option` /
+  `cli_define_flag` (`lib/common/cli.sh`) before `cli_parse "${@}"` and keep
+  direct tool dependencies declared in `required_commands`.
 
 ## Side Effects
 

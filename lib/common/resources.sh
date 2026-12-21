@@ -1,4 +1,14 @@
-# === Mount Management ===
+# === Root & Mount Management ===
+
+check_root() {
+    if (( EUID != 0 )); then
+        log_error "You must be root to run this script."
+        exit 1
+    fi
+    if [[ "$(</proc/mounts)" == *" ${WORK_DIR} "* ]]; then
+        mount --make-rprivate "${WORK_DIR}" 2> /dev/null || true
+    fi
+}
 
 reexec_private_mount_namespace() {
     local guard_var="${1:-}"
