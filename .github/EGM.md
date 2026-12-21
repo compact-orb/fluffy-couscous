@@ -261,9 +261,9 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
   and `SUDO_PRESERVE_ENV` (`SIGNING_KEY`, `S3_SECRET_ACCESS_KEY`,
   `STORAGETO_KEY`, plus `SECUREBOOT_KEY`/`IMAGE_SSH_PUBLIC_KEY` if used);
   register the new workflow in `TARGET_WORKFLOWS` inside
-  `tests/test_workflow_profile_validation.py` and `IMAGE_WORKFLOWS` inside
-  `tests/test_workflow_security.py` so profile-validation and concurrency tests
-  cover it.
+  `tests/test_workflow_profile_validation.py` and in `EXPECTED_WORKFLOWS` and
+  `IMAGE_WORKFLOWS` inside `tests/test_workflow_security.py` so
+  profile-validation, permissions, and concurrency tests cover it.
 - **Bumping pinned tools**: Updating `rclone` or `storageto` versions without
   caller-supplied SHA-256 inputs requires updating the default inputs in
   `.github/actions/setup-tools/action.yml`, the single canonical digest lookup

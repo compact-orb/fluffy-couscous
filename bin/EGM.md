@@ -337,15 +337,13 @@ artifacts on completion.
 
 ## Verification
 
-- Run offline suite from repo root:
-  `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`
-- Covers `bin/` CLI contracts, `build-install.sh` SquashFS flags, `install.sh`
-  Plymouth/kernel emerge order, shared image builder and FIFO signing helpers,
-  SC2155/UUID/recovery-key validation, `sync-overlay.sh`
-  syntax/line-length/PR-gating, atom/profile validation, and chroot env passing
-  (`tests/test_{ansible_verification,batch_transfers,build_install}.py`,
-  `tests/test_{chroot_env,image_builder_helpers,install_plymouth_order}.py`,
-  `tests/test_{overlay_masking_and_sync,package_atom_validation}.py`,
-  `tests/test_{persist_repos,resumable_pipeline}.py`,
-  `tests/test_sc2155_and_uuid_validation.py`, and
-  `tests/test_{binpkg_upload,sparse_packaging}.sh`).
+- Run static checks and the full offline mocked suite from repo root via
+  `./lint.sh` (or run Python tests directly with
+  `PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py`, also compatible with
+  `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`).
+- Coverage spans `tests/test_*.py` and `tests/test_*.sh`, including `bin/` CLI
+  contracts, `lint.sh` style rules, `build-install.sh` SquashFS flags,
+  `install.sh` validation/secrets/Plymouth emerge order, shared image builder
+  and FIFO signing helpers, cleanup/resource hardening, parallel finish stage,
+  SC2155/UUID validation, `sync-overlay.sh` PR gating, atom/profile
+  validation, and chroot env passing.

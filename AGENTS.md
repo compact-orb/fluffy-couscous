@@ -23,9 +23,9 @@ editing implementation files:
 - [bin/EGM.md](./bin/EGM.md) — 10 CLI entrypoints (`bootstrap`, `update`,
   `build`, `build.py`, `install`, `build-{install,gce,oci,ps4}`,
   `sync-overlay`)
-- [lib/EGM.md](./lib/EGM.md) — shared runtime (`common.sh` ->
-  `lib/common/*.sh`, `build.sh` -> `lib/build/*.sh`, `chroot_proc.py`,
-  `binpkg_upperdir.py`, `workaround.sh`)
+- [lib/EGM.md](./lib/EGM.md) — shared runtime (`core.sh`, `common.sh` ->
+  `lib/common/*.sh`; `build.sh`, `image.sh`, `cloud-image.sh`, `storageto.sh`
+  -> `lib/build/*.sh`; `chroot_proc.py`, `binpkg_upperdir.py`, `workaround.sh`)
 - [.github/EGM.md](./.github/EGM.md) — 8 dispatch + 2 reusable + 1 CI workflow
   and composite actions (`configure-apt-retries`, `setup-tools`,
   `run-resumable-attempt`)
@@ -129,10 +129,12 @@ Sibling checkouts may exist alongside this repo at `../<repo>`:
 2. Pass the offline Python and Bash suites and keep `.env`, `build/`, and
    `__pycache__/` out of git.
 3. Update hardcoded test registries when adding target workflows
-   (`TARGET_WORKFLOWS` in `tests/test_workflow_profile_validation.py`),
-   community overlays/unmasks (`COMMUNITY_OVERLAYS`, `EXPECTED_UNMASKED`,
-   `atom_re` in `tests/test_overlay_masking_and_sync.py`), or default pinned
-   tool versions (`tests/test_setup_tools.py`).
+   (`TARGET_WORKFLOWS` in `tests/test_workflow_profile_validation.py`,
+   `EXPECTED_WORKFLOWS` and `IMAGE_WORKFLOWS` in
+   `tests/test_workflow_security.py`), community overlays/unmasks
+   (`COMMUNITY_OVERLAYS`, `EXPECTED_UNMASKED`, `atom_re` in
+   `tests/test_overlay_masking_and_sync.py`), or default pinned tool versions
+   (`tests/test_setup_tools.py`).
 4. Check `automatic-journey` and `potential-memory` parity when changing
    profiles, package sets, or target image setup.
 5. Commit with Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`,
