@@ -844,6 +844,112 @@ printf "tracked=%s\\n" "${{_active_crypt_devices[*]}}"
             )
             self.assertIn("Failed to close encrypted device root", res.stderr)
 
+    def test_register_exit_hook_lifo_preserves_exit_code_and_cleans_temps(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, _ = prepare_isolated_workdir(root)
+            events_log = root / "events.log"
+            secret_file = root / "secret.key"
+            secret_file.write_text("secret\n", encoding="utf-8")
+            tracked_file = root / "tracked.tmp"
+            tracked_file.write_text("temp\n", encoding="utf-8")
+            untracked_file = root / "untracked.tmp"
+            untracked_file.write_text("keep\n", encoding="utf-8")
+
+            script = f"""
+{bash_prelude(common_sh=common_sh)}
+register_secret_temp_file "{secret_file}"
+register_temp_path "{tracked_file}"
+register_temp_path "{untracked_file}"
+unregister_temp_path "{untracked_file}"
+
+hook_first() {{
+    printf "first %s\\n" "$1" >> "{events_log}"
+    return 0
+}}
+hook_second() {{
+    printf "second %s\\n" "$1" >> "{events_log}"
+    return 7
+}}
+register_exit_hook hook_first
+register_exit_hook hook_second
+
+exit 42
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertEqual(res.returncode, 42, msg=res.stderr)
+            self.assertFalse(secret_file.exists())
+            self.assertFalse(tracked_file.exists())
+            self.assertTrue(untracked_file.exists())
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(events, ["second 42", "first 42"])
+            self.assertIn("Cleanup exit hook hook_second failed", res.stderr)
+
+    def test_sigterm_upload_binpkgs_with_publish_deletes_mktemp_lists(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            stage_dir.mkdir(parents=True)
+            upper_dir = root / "upper"
+            upper_dir.mkdir()
+            (upper_dir / "pkg.gpkg.tar").write_text("pkg", encoding="utf-8")
+            (upper_dir / "Packages").write_text("idx", encoding="utf-8")
+            worker_tmp = root / "worker-tmp"
+            worker_tmp.mkdir()
+            parent_tmp = root / "parent-keep.tmp"
+            parent_tmp.write_text("parent", encoding="utf-8")
+            ready_file = root / "rclone-started"
+
+            script = f"""
+{base_s3_prelude(common_sh, build_sh)}
+export TMPDIR="{worker_tmp}"
+register_temp_path "{parent_tmp}"
+
+get_host_binpkgs_dir() {{
+    printf '%s\\n' "{root}"
+}}
+_inspect_binpkg_upperdir() {{
+    printf 'pkg.gpkg.tar\\n' > "$3"
+    printf 'old.gpkg.tar\\n' > "$4"
+    printf 'delta_delete\\n'
+}}
+s3_rclone() {{
+    : > "{ready_file}"
+    sleep 30
+}}
+unmount_binary_packages() {{ :; }}
+failing_publish() {{
+    local i=0
+    while [[ ! -f "{ready_file}" && i -lt 100 ]]; do
+        sleep 0.05
+        i=$(( i + 1 ))
+    done
+    return 19
+}}
+
+rc=0
+_upload_binpkgs_with_publish "{stage_dir}" \\
+    "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "Stage publish" failing_publish || rc="${{?}}"
+printf "handoff_rc=%s\\n" "${{rc}}"
+if [[ -f "{parent_tmp}" ]]; then
+    printf "parent_exists=yes\\n"
+fi
+unregister_temp_path "{parent_tmp}"
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("handoff_rc=19", res.stdout)
+            self.assertIn("parent_exists=yes", res.stdout)
+            self.assertTrue(ready_file.exists())
+            self.assertEqual(list(worker_tmp.iterdir()), [])
+            self.assertTrue(parent_tmp.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

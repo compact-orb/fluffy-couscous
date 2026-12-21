@@ -1,23 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Workaround for stripping carriage return characters from GitHub
-# Actions environment variables set via the web interface.
-IFS="," read -r -a preserve_vars <<< "${SUDO_PRESERVE_ENV}"
-for var in "${preserve_vars[@]}"; do
-    var="${var//[[:space:]]/}"
-    if [[ -z "${var}" ]]; then
-        continue
-    fi
-    if [[ -v "${var}" ]]; then
-        # shellcheck disable=SC2178 # Nameref updates env var by name.
-        declare -n ref="${var}"
-        ref="${ref//$'\r'/}"
-    fi
-done
-unset -n ref
-
 required_commands=(
+    "mkdir"
     "rm"
     "sed"
     "sudo"
@@ -25,6 +10,9 @@ required_commands=(
 )
 
 source lib/common.sh
+
+check_required_commands
+strip_env_carriage_returns "${SUDO_PRESERVE_ENV:-}"
 
 # Workaround for missing `/run/user/0`.
 sudo mkdir --mode="0700" --parents "/run/user/0"

@@ -87,7 +87,8 @@ sourced individually with no load-time traps or `readonly` mutations.
 - **Validators & profile/package resolvers (`lib/common/validate.sh`)**:
   - `validate_path_segment`, `validate_non_negative_integer`,
     `validate_username`, `validate_relative_path`, `validate_package_atoms`,
-    `normalize_target_root`.
+    `normalize_target_root`, `strip_env_carriage_returns` (strips `\r` from
+    comma-separated environment variable names via namerefs).
   - `parse_profile` (defaults repo to `gentoo` when `:` omitted),
     `parse_profile_vars(target_profile, out_repo_var, out_profile_var)`
     (populates caller variables via `parse_profile` with
@@ -111,11 +112,17 @@ sourced individually with no load-time traps or `readonly` mutations.
     `_active_loop_devices` on failure, and returns non-zero),
     `managed_losetup_detach_all` (guards `udevadm settle` and warns on detach
     failures).
-  - `register_failure_hook(fn)`, `register_secret_temp_file(path)`,
-    `register_secret_temp_dir(path)`, `cleanup_secret_temp_paths`,
-    `managed_cleanup_all` (disables `errexit` via `set +e`, guards every
-    teardown helper with warnings, runs through `cleanup_secret_temp_paths`,
-    and exits with the saved `exit_code`).
+  - `register_failure_hook(fn)`, `register_exit_hook(fn)` (registers LIFO exit
+    callbacks invoked with `exit_code` under `set +e`),
+    `register_temp_path(path)`, `unregister_temp_path(path)`,
+    `cleanup_temp_paths` (LIFO non-secret temp-path cleanup invoked by
+    `managed_cleanup_all` and `_cleanup_background_worker`),
+    `register_secret_temp_file(path)`, `register_secret_temp_dir(path)`,
+    `cleanup_secret_temp_paths`, `managed_cleanup_all` (disables `errexit` via
+    `set +e`, runs `_failure_hooks` on non-zero exit, runs `_exit_hooks` in
+    LIFO order, guards every teardown helper with warnings, runs
+    `cleanup_temp_paths` and `cleanup_secret_temp_paths`, and exits with the
+    saved `exit_code`).
 - **Repos (`lib/common/repos.sh`) & S3 (`lib/common/s3.sh`)**:
   - `retry_command(max_attempts, base_delay, cmd...)` (bounded exponential
     backoff retry helper).
@@ -601,6 +608,10 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
   `chroot_run` (`chroot_run` checks `declare -F chroot_run_criu`).
 - New failure diagnostics register via `register_failure_hook` and must avoid
   leaking secrets or staging directories outside allowlisted paths.
+- Callers needing custom `EXIT` teardown register callbacks via
+  `register_exit_hook` (and register non-secret `mktemp` paths via
+  `register_temp_path` / `unregister_temp_path`) instead of overwriting
+  `lib/common.sh`'s `EXIT` trap.
 
 ## Side Effects
 

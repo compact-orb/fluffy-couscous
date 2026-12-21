@@ -352,6 +352,9 @@ _cleanup_background_worker() {
             kill "${child_pid}" 2> /dev/null || true
         fi
     done < <(jobs -p 2> /dev/null || true)
+    if declare -F cleanup_temp_paths > /dev/null 2>&1; then
+        cleanup_temp_paths
+    fi
 }
 
 _cleanup_repo_worker() {
@@ -371,6 +374,7 @@ start_ebuild_repositories_download() {
     (
         _ephemeral_gnupghome=""
         _active_isolated_gnupghomes=()
+        _active_temp_paths=()
         trap '_cleanup_repo_worker' EXIT
         trap 'exit 143' INT TERM
         download_ebuild_repositories

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -80,6 +81,22 @@ def write_mock_executable(
     path.write_text(f"{header}{body}\n", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def stub_missing_common_commands(
+    mock_bin: Path,
+    *,
+    extra: tuple[str, ...] = (),
+) -> None:
+    """Create no-op stubs in mock_bin for missing lib/common.sh commands."""
+    src = COMMON_SH.read_text(encoding="utf-8")
+    match = re.search(r"required_commands\+=\((.*?)\)", src, flags=re.DOTALL)
+    cmds = set(re.findall(r'"([^"]+)"', match.group(1))) if match else set()
+    cmds.update(extra)
+    for cmd in sorted(cmds):
+        if (mock_bin / cmd).exists() or shutil.which(cmd) is not None:
+            continue
+        write_mock_executable(mock_bin, cmd, "exit 0", strict=False)
 
 
 def prepare_isolated_workdir(root: Path) -> tuple[Path, Path, Path]:

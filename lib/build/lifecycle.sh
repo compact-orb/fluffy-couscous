@@ -137,54 +137,24 @@ prepare_chroot_environment() {
                 mount_binpkgs=0
                 shift
                 ;;
-            --portage-conf)
+            --portage-conf|--seed-arch|--seed-name|--stage-profile|\
+            --stage-type)
                 if (( $# < 2 )); then
-                    log_error \
-                        "prepare_chroot_environment: --portage-conf needs arg"
+                    log_error "prepare_chroot_environment: ${1} needs arg"
                     return 1
                 fi
-                portage_conf="${2}"
+                case "${1}" in
+                    --portage-conf) portage_conf="${2}" ;;
+                    --seed-arch) seed_arch="${2}" ;;
+                    --seed-name) seed_name="${2}" ;;
+                    --stage-profile) stage_profile="${2}" ;;
+                    --stage-type) stage_type="${2}" ;;
+                esac
                 shift 2
                 ;;
             --secureboot-keys)
                 install_secureboot=1
                 shift
-                ;;
-            --seed-arch)
-                if (( $# < 2 )); then
-                    log_error \
-                        "prepare_chroot_environment: --seed-arch needs arg"
-                    return 1
-                fi
-                seed_arch="${2}"
-                shift 2
-                ;;
-            --seed-name)
-                if (( $# < 2 )); then
-                    log_error \
-                        "prepare_chroot_environment: --seed-name needs arg"
-                    return 1
-                fi
-                seed_name="${2}"
-                shift 2
-                ;;
-            --stage-profile)
-                if (( $# < 2 )); then
-                    log_error \
-                        "prepare_chroot_environment: --stage-profile needs arg"
-                    return 1
-                fi
-                stage_profile="${2}"
-                shift 2
-                ;;
-            --stage-type)
-                if (( $# < 2 )); then
-                    log_error \
-                        "prepare_chroot_environment: --stage-type needs arg"
-                    return 1
-                fi
-                stage_type="${2}"
-                shift 2
                 ;;
             --)
                 shift
@@ -292,6 +262,7 @@ _upload_binpkgs_with_publish() {
     local publish_rc=0
     local upload_rc=0
     (
+        _active_temp_paths=()
         trap '_cleanup_background_worker' EXIT
         trap 'exit 143' INT TERM
         upload_mounted_binary_packages "${stage_dir}" "${profile}"
@@ -529,6 +500,7 @@ finish_stage_build() {
     local clear_pid=""
     if [[ -n "${resume_id}" ]]; then
         (
+            _active_temp_paths=()
             trap '_cleanup_background_worker' EXIT
             trap 'exit 143' INT TERM
             clear_resume_stage "${profile}" "${resume_id}" \
