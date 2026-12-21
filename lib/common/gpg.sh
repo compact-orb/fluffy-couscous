@@ -20,9 +20,11 @@ ensure_ephemeral_gnupghome() {
     # Prefer RAM-backed /run when writable; chroot_run mounts a private tmpfs
     # on /run inside its mount namespace, so host /run is never shared.
     if [[ -d "/run" && -w "/run" ]]; then
+        # lint: allow-untracked-mktemp (dedicated GnuPG tracker)
         _ephemeral_gnupghome="$(mktemp --directory --tmpdir="/run" \
             "fluffy-gnupg.XXXXXX")"
     else
+        # lint: allow-untracked-mktemp (dedicated GnuPG tracker)
         _ephemeral_gnupghome="$(mktemp --directory --tmpdir \
             "fluffy-gnupg.XXXXXX")"
     fi
@@ -36,9 +38,11 @@ _create_empty_isolated_gnupghome() {
 
     local _empty_iso_dir=""
     if [[ -d "/run" && -w "/run" ]]; then
+        # lint: allow-untracked-mktemp (dedicated GnuPG tracker)
         _empty_iso_dir="$(mktemp --directory --tmpdir="/run" \
             "${_empty_iso_prefix}.XXXXXX")"
     else
+        # lint: allow-untracked-mktemp (dedicated GnuPG tracker)
         _empty_iso_dir="$(mktemp --directory --tmpdir \
             "${_empty_iso_prefix}.XXXXXX")"
     fi
@@ -235,6 +239,7 @@ verify_clearsigned_text() {
 
     local status_file=""
     status_file="$(mktemp --tmpdir "fluffy-gpg-status.XXXXXX")"
+    register_temp_path "${status_file}"
     chmod 0600 "${status_file}"
 
     local decrypted=""
@@ -247,6 +252,7 @@ verify_clearsigned_text() {
         status_output="$(<"${status_file}")"
     fi
     _gpg_remove_path "${status_file}"
+    unregister_temp_path "${status_file}"
     cleanup_isolated_gnupghome "${tmp_gnupg}"
 
     if (( gpg_rc != 0 )); then
@@ -374,9 +380,11 @@ _create_resume_gnupghome() {
     local -n _res_out_var="${1}"
     local _res_dir=""
     if [[ -d "/run" && -w "/run" ]]; then
+        # lint: allow-untracked-mktemp (dedicated GnuPG tracker)
         _res_dir="$(mktemp --directory --tmpdir="/run" \
             "fluffy-gpg-resume.XXXXXX")"
     else
+        # lint: allow-untracked-mktemp (dedicated GnuPG tracker)
         _res_dir="$(mktemp --directory --tmpdir \
             "fluffy-gpg-resume.XXXXXX")"
     fi

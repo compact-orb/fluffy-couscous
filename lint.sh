@@ -158,8 +158,20 @@ source_common_re = re.compile(
 top_trap_exit_re = re.compile(
     r"^trap\s+.*(?:^|[\s\"'])EXIT(?:[\s\"']|$)"
 )
+func_start_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\(\)\s*\{")
+mktemp_assign_re = re.compile(
+    r"^\s*(?:(?:local|declare|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)="
+    r"['\"]?\$\(\s*mktemp\b"
+)
+temp_reg_re = re.compile(
+    r"\bregister_(?:temp_path|secret_temp_file|secret_temp_dir)\s+"
+    r"[\"']?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"
+)
+exempt_marker = "lint: allow-untracked-mktemp"
 
 for path in shell_files:
+    rel_path = path.as_posix().lstrip("./")
+    is_lib_module = rel_path.startswith(("lib/common/", "lib/build/"))
     lines = path.read_text(encoding="utf-8").splitlines()
     heredoc_end = None
     in_single_quote = False
@@ -167,6 +179,10 @@ for path in shell_files:
     calls_req_check = False
     sources_common = False
     trap_exit_lines = []
+    scope_id = 0
+    next_scope_id = 1
+    mktemp_assigns = []
+    temp_regs = []
 
     for lineno, line in enumerate(lines, start=1):
         if heredoc_end is not None:
@@ -187,6 +203,24 @@ for path in shell_files:
                 sources_common = True
             if top_trap_exit_re.search(line):
                 trap_exit_lines.append(lineno)
+            if is_lib_module:
+                if func_start_re.match(line):
+                    scope_id = next_scope_id
+                    next_scope_id += 1
+                elif line.startswith("}"):
+                    scope_id = 0
+                mk_match = mktemp_assign_re.match(line)
+                if mk_match:
+                    prev_line = lines[lineno - 2] if lineno >= 2 else ""
+                    if (
+                        exempt_marker not in line
+                        and exempt_marker not in prev_line
+                    ):
+                        mktemp_assigns.append(
+                            (scope_id, lineno, mk_match.group(1))
+                        )
+                for reg_match in temp_reg_re.finditer(line):
+                    temp_regs.append((scope_id, lineno, reg_match.group(1)))
 
         if line.count("'") % 2 == 1:
             in_single_quote = not in_single_quote
@@ -202,12 +236,28 @@ for path in shell_files:
             " without calling check_required_commands"
         )
 
-    is_common_sh = path.as_posix().lstrip("./") == "lib/common.sh"
+    is_common_sh = rel_path == "lib/common.sh"
     if sources_common and not is_common_sh:
         for lineno in trap_exit_lines:
             errors.append(
                 f"{path}:{lineno}: top-level EXIT trap overwrites"
                 " lib/common.sh; use register_exit_hook"
+            )
+
+    for assign_scope, assign_line, var_name in mktemp_assigns:
+        registered = any(
+            reg_scope == assign_scope
+            and reg_var == var_name
+            and reg_line > assign_line
+            and (assign_scope != 0 or reg_line <= assign_line + 10)
+            for reg_scope, reg_line, reg_var in temp_regs
+        )
+        if not registered:
+            errors.append(
+                f"{path}:{assign_line}: mktemp assignment '{var_name}' is not "
+                "registered; call register_temp_path/"
+                "register_secret_temp_{file,dir} or add "
+                "'# lint: allow-untracked-mktemp'"
             )
 
 if errors:

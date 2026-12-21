@@ -1,22 +1,6 @@
 # === Verified Ansible Provisioning ===
 
 _active_ansible_mounts=()
-_active_ansible_tmp_dirs=()
-
-cleanup_ansible_temp_dirs() {
-    local rc=0
-    local d
-    for d in "${_active_ansible_tmp_dirs[@]}"; do
-        if [[ -n "${d}" ]]; then
-            if ! force_remove "${d}"; then
-                log_warn "Failed to remove Ansible temp directory ${d}"
-                rc=1
-            fi
-        fi
-    done
-    _active_ansible_tmp_dirs=()
-    return "${rc}"
-}
 
 run_verified_ansible() {
     local target_root="${1:-}"
@@ -42,13 +26,15 @@ run_verified_ansible() {
 
     local host_repo_dir
     host_repo_dir="$(mktemp --directory --tmpdir "fluffy-ansible-repo.XXXXXX")"
-    _active_ansible_tmp_dirs+=("${host_repo_dir}")
+    register_temp_path "${host_repo_dir}"
 
     log_info "Cloning Ansible repository ${repo_url} for verification"
     if ! git_network_retry --clean-dir "${host_repo_dir}" -- \
         clone --depth 1 --quiet "${repo_url}" "${host_repo_dir}"; then
         log_error "Failed to clone Ansible repository: ${repo_url}"
-        cleanup_ansible_temp_dirs
+        if force_remove "${host_repo_dir}"; then
+            unregister_temp_path "${host_repo_dir}"
+        fi
         return 1
     fi
 
@@ -58,22 +44,27 @@ run_verified_ansible() {
     if ! verify_git_commit "${host_repo_dir}" "HEAD" "${key_file}" \
         "${repo_url}"; then
         log_error "Refusing to execute unverified Ansible repository"
-        cleanup_ansible_temp_dirs
+        if force_remove "${host_repo_dir}"; then
+            unregister_temp_path "${host_repo_dir}"
+        fi
         return 1
     fi
 
     local target_var_tmp="${target_root}/var/tmp"
     if ! chroot_create_directory "${target_root}" "${target_var_tmp}"; then
-        cleanup_ansible_temp_dirs
+        if force_remove "${host_repo_dir}"; then
+            unregister_temp_path "${host_repo_dir}"
+        fi
         return 1
     fi
 
     local chroot_mount_dir chroot_pull_dir
     chroot_mount_dir="$(mktemp --directory --tmpdir="${target_var_tmp}" \
         "fluffy-ansible-src.XXXXXX")"
+    register_temp_path "${chroot_mount_dir}"
     chroot_pull_dir="$(mktemp --directory --tmpdir="${target_var_tmp}" \
         "fluffy-ansible-pull.XXXXXX")"
-    _active_ansible_tmp_dirs+=("${chroot_mount_dir}" "${chroot_pull_dir}")
+    register_temp_path "${chroot_pull_dir}"
 
     local chroot_mount_rel chroot_pull_rel
     chroot_mount_rel="/var/tmp/$(basename "${chroot_mount_dir}")"
@@ -107,12 +98,26 @@ run_verified_ansible() {
     fi
 
     if (( unmount_rc == 0 )); then
-        chroot_remove "${target_root}" "${chroot_mount_dir}"
+        if chroot_remove "${target_root}" "${chroot_mount_dir}"; then
+            unregister_temp_path "${chroot_mount_dir}"
+        else
+            log_warn "Failed to remove Ansible mount directory" \
+                "${chroot_mount_dir}"
+        fi
     fi
-    chroot_remove "${target_root}" "${chroot_pull_dir}"
-    chroot_remove "${target_root}" "${target_root}/root/.ansible"
-    force_remove "${host_repo_dir}"
-    _active_ansible_tmp_dirs=()
+    if chroot_remove "${target_root}" "${chroot_pull_dir}"; then
+        unregister_temp_path "${chroot_pull_dir}"
+    else
+        log_warn "Failed to remove Ansible pull directory ${chroot_pull_dir}"
+    fi
+    if ! chroot_remove "${target_root}" "${target_root}/root/.ansible"; then
+        log_warn "Failed to remove ${target_root}/root/.ansible"
+    fi
+    if force_remove "${host_repo_dir}"; then
+        unregister_temp_path "${host_repo_dir}"
+    else
+        log_warn "Failed to remove Ansible repo directory ${host_repo_dir}"
+    fi
 
     return "${exit_code}"
 }

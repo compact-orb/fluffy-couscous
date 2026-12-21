@@ -105,10 +105,10 @@ class TeardownGuardsTests(unittest.TestCase):
             iso_gpg_1.mkdir()
             iso_gpg_2 = root / "iso-gpg-2"
             iso_gpg_2.mkdir()
-            ansible_1 = root / "ansible-1"
-            ansible_1.mkdir()
-            ansible_2 = root / "ansible-2"
-            ansible_2.mkdir()
+            temp_1 = root / "temp-1"
+            temp_1.mkdir()
+            temp_2 = root / "temp-2"
+            temp_2.mkdir()
             binpkgs_dir = root / "binpkgs"
             binpkgs_dir.mkdir()
             events_log = root / "events.log"
@@ -117,9 +117,10 @@ class TeardownGuardsTests(unittest.TestCase):
 {bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 register_secret_temp_file "{secret_file}"
 register_secret_temp_dir "{secret_dir}"
+register_temp_path "{temp_1}"
+register_temp_path "{temp_2}"
 _ephemeral_gnupghome="{gpg_dir}"
 _active_isolated_gnupghomes=("{iso_gpg_1}" "{iso_gpg_2}")
-_active_ansible_tmp_dirs=("{ansible_1}" "{ansible_2}")
 _host_binpkgs_dir="{binpkgs_dir}"
 _test_mounts=("{root}/mnt")
 register_mount_array "_test_mounts"
@@ -151,14 +152,13 @@ exit 53
             self.assertIn(f"force_remove {gpg_dir}", events)
             self.assertIn(f"force_remove {iso_gpg_1}", events)
             self.assertIn(f"force_remove {iso_gpg_2}", events)
-            self.assertIn(f"force_remove {ansible_1}", events)
-            self.assertIn(f"force_remove {ansible_2}", events)
+            self.assertIn(f"force_remove {temp_1}", events)
+            self.assertIn(f"force_remove {temp_2}", events)
             self.assertIn(f"force_remove {binpkgs_dir}", events)
             self.assertIn(f"force_remove {secret_dir}", events)
             self.assertIn(
                 "Failed to remove ephemeral GnuPG directory", res.stderr
             )
-            self.assertIn("Failed to remove Ansible temp directory", res.stderr)
             self.assertIn(
                 "Failed to remove binary packages directory", res.stderr
             )

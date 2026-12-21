@@ -314,6 +314,74 @@ class TestLintShellInvariants(unittest.TestCase):
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         self.assertIn("Shell invariant checks passed for 4 files.", res.stdout)
 
+    def test_rejects_unregistered_mktemp_in_lib_modules(self) -> None:
+        self._write_fixture(
+            "lib/common/leak.sh",
+            "do_work() {\n"
+            "    local tmp_dir\n"
+            '    tmp_dir="$(mktemp --directory)"\n'
+            '    echo "${tmp_dir}"\n'
+            "}\n",
+        )
+        self._write_fixture(
+            "lib/build/other.sh",
+            "do_build() {\n"
+            "    local tmp_file\n"
+            '    tmp_file="$(mktemp)"\n'
+            '    register_temp_path "${different_var}"\n'
+            "}\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "lib/common/leak.sh:3: mktemp assignment 'tmp_dir' is not "
+            "registered",
+            res.stderr,
+        )
+        self.assertIn(
+            "lib/build/other.sh:3: mktemp assignment 'tmp_file' is not "
+            "registered",
+            res.stderr,
+        )
+
+    def test_accepts_registered_exempted_and_non_lib_mktemp(self) -> None:
+        self._write_fixture(
+            "lib/common/good.sh",
+            "branch_work() {\n"
+            "    local dl_dir\n"
+            "    if true; then\n"
+            '        dl_dir="$(mktemp --directory)"\n'
+            "    else\n"
+            '        dl_dir="$(mktemp --directory)"\n'
+            "    fi\n"
+            '    register_temp_path "${dl_dir}"\n'
+            "}\n"
+            "dedicated_work() {\n"
+            "    # lint: allow-untracked-mktemp (dedicated tracker)\n"
+            '    _dedicated="$(mktemp --directory)"\n'
+            '    _inline="$(mktemp)" # lint: allow-untracked-mktemp\n'
+            "}\n",
+        )
+        self._write_fixture(
+            "lib/build/secrets.sh",
+            "secret_work() {\n"
+            "    local sec_file sec_dir\n"
+            '    sec_file="$(mktemp)"\n'
+            '    register_secret_temp_file "${sec_file}"\n'
+            '    sec_dir="$(mktemp --directory)"\n'
+            '    register_secret_temp_dir "${sec_dir}"\n'
+            "}\n",
+        )
+        self._write_fixture(
+            "bin/sync-overlay.sh",
+            "#!/usr/bin/env bash\n"
+            'TMP_DIR="$(mktemp --directory)"\n'
+            'rm --force --recursive "${TMP_DIR}"\n',
+        )
+        res = self._run_invariants()
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Shell invariant checks passed for 3 files.", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

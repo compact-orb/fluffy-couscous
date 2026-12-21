@@ -58,6 +58,7 @@ fetch_seed_stage() {
 
     local download_dir
     download_dir="$(mktemp --directory)"
+    register_temp_path "${download_dir}"
 
     local seed_tarball
     seed_tarball="${download_dir}/$(basename -- "${seed_path}")"
@@ -79,6 +80,7 @@ fetch_seed_stage() {
 
     remove_file "${seed_tarball}"
     force_remove "${download_dir}"
+    unregister_temp_path "${download_dir}"
 }
 
 package_sparse_image() {
@@ -104,6 +106,7 @@ list_resume_objects() {
 
     local stderr_file
     stderr_file="$(mktemp)"
+    register_temp_path "${stderr_file}"
     local output=""
     local lsf_rc=0
     output="$(s3_rclone lsf --files-only \
@@ -113,17 +116,20 @@ list_resume_objects() {
     if (( lsf_rc != 0 )); then
         if _s3_rclone_is_not_found "${lsf_rc}"; then
             force_remove "${stderr_file}"
+            unregister_temp_path "${stderr_file}"
             return 0
         fi
         if [[ -s "${stderr_file}" ]]; then
             cat "${stderr_file}" >&2
         fi
         force_remove "${stderr_file}"
+        unregister_temp_path "${stderr_file}"
         log_error "Failed to list resume objects for ${resume_id} in S3" \
             "(exit code ${lsf_rc})"
         return 2
     fi
     force_remove "${stderr_file}"
+    unregister_temp_path "${stderr_file}"
     if [[ -n "${output}" ]]; then
         printf '%s\n' "${output//$'\r'/}"
     fi
@@ -183,6 +189,7 @@ _prune_old_stage_versions() {
     local remote_profile_dir=":s3:${S3_BUCKET_NAME}/stages/${profile_slug}/"
     local stderr_file
     stderr_file="$(mktemp)"
+    register_temp_path "${stderr_file}"
     local raw_versions=""
     local lsf_rc=0
     raw_versions="$(s3_rclone lsf --dirs-only "${remote_profile_dir}" \
@@ -196,9 +203,11 @@ _prune_old_stage_versions() {
                 "${remote_profile_dir} (exit code ${lsf_rc})"
         fi
         force_remove "${stderr_file}"
+        unregister_temp_path "${stderr_file}"
         return 0
     fi
     force_remove "${stderr_file}"
+    unregister_temp_path "${stderr_file}"
 
     local -a versions=()
     local entry
