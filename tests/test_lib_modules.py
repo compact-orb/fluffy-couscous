@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -124,6 +125,97 @@ class TestLibModules(unittest.TestCase):
                         f"check (rc={proc.returncode}): {proc.stderr}"
                     ),
                 )
+
+    def test_consolidated_helpers_under_standalone_sourcing(self) -> None:
+        logging_sh = REPO_ROOT / "lib" / "common" / "logging.sh"
+        fs_sh = REPO_ROOT / "lib" / "common" / "fs.sh"
+        repos_sh = REPO_ROOT / "lib" / "common" / "repos.sh"
+        gpg_sh = REPO_ROOT / "lib" / "common" / "gpg.sh"
+
+        with tempfile.TemporaryDirectory(prefix="fluffy-standalone-") as td:
+            tmp = Path(td)
+            root = tmp / "root"
+            root.mkdir()
+            worker_log = tmp / "workers.log"
+
+            # Standalone fs.sh helpers
+            fs_script = f"""
+set -euo pipefail
+source "{logging_sh}"
+source "{fs_sh}"
+chroot_create_directory "{root}" "{root}/etc/portage"
+printf 'ok\\n' > "{root}/etc/portage/ok.conf"
+validate_chroot_path "{root}" "{root}/etc/portage/ok.conf"
+validate_chroot_read_path "{root}" "{root}/etc/portage/ok.conf"
+! validate_chroot_read_path "{root}" "{root}/etc/portage/a"$'\\n'"b"
+parent=""
+leaf=""
+_resolve_chroot_parent_and_leaf "{root}" "{root}/etc/portage/link" parent leaf
+[[ "${{parent}}" == "{root.resolve()}/etc/portage" ]]
+[[ "${{leaf}}" == "{root.resolve()}/etc/portage/link" ]]
+"""
+            fs_proc = subprocess.run(
+                ["bash", "-c", fs_script],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(fs_proc.returncode, 0, msg=fs_proc.stderr)
+
+            # Standalone repos.sh worker pool & job-limit validator
+            repos_script = f"""
+set -euo pipefail
+source "{logging_sh}"
+source "{repos_sh}"
+_validate_positive_job_limit "TEST_JOBS" "2"
+! _validate_positive_job_limit "TEST_JOBS" "0"
+worker() {{
+    local entry="${{1}}"
+    local name="${{entry%% *}}"
+    if [[ "${{name}}" == "bad" ]]; then
+        return 1
+    fi
+    printf '%s\\n' "${{name}}" >> "{worker_log}"
+}}
+_run_repo_worker_pool 2 worker "Failed item" "a u1" "b u2"
+! _run_repo_worker_pool 2 worker "Failed item" "c u3" "bad u4"
+"""
+            repos_proc = subprocess.run(
+                ["bash", "-c", repos_script],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(repos_proc.returncode, 0, msg=repos_proc.stderr)
+            self.assertIn("Failed item bad", repos_proc.stderr)
+            self.assertEqual(
+                set(worker_log.read_text(encoding="utf-8").splitlines()),
+                {"a", "b", "c"},
+            )
+
+            # Standalone gpg.sh homedir helpers
+            gpg_script = f"""
+set -euo pipefail
+source "{logging_sh}"
+source "{gpg_sh}"
+export TMPDIR="{tmp}"
+ensure_ephemeral_gnupghome
+[[ -d "${{_ephemeral_gnupghome}}" ]]
+res_dir=""
+_create_resume_gnupghome res_dir
+[[ -d "${{res_dir}}" ]]
+[[ "$(basename "${{res_dir}}")" == fluffy-gpg-resume.* ]]
+[[ "$(stat --format='%a' "${{res_dir}}")" == "700" ]]
+cleanup_ephemeral_gnupghome
+[[ ! -e "${{res_dir}}" ]]
+"""
+            gpg_proc = subprocess.run(
+                ["bash", "-c", gpg_script],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(gpg_proc.returncode, 0, msg=gpg_proc.stderr)
 
 
 if __name__ == "__main__":

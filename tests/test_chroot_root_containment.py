@@ -317,6 +317,46 @@ fi
         )
         self.assertNotEqual(res_root_nl.returncode, 0)
 
+    def test_validate_chroot_read_path_rejects_newline_and_cr(self) -> None:
+        boot_dir = self.target_root / "boot"
+        boot_dir.mkdir()
+        (boot_dir / "a\nb.efi").write_text("efi\n", encoding="utf-8")
+        (boot_dir / "a\rb.efi").write_text("efi\n", encoding="utf-8")
+        (boot_dir / "ok.efi").write_text("efi\n", encoding="utf-8")
+
+        cases = (
+            (
+                "newline_path",
+                f'"{self.target_root}"',
+                f'"{boot_dir}/a"$\'\\n\'"b.efi"',
+            ),
+            (
+                "cr_path",
+                f'"{self.target_root}"',
+                f'"{boot_dir}/a"$\'\\r\'"b.efi"',
+            ),
+            (
+                "newline_root",
+                f'"{self.target_root}"$\'\\n\'"x"',
+                f'"{boot_dir}/ok.efi"',
+            ),
+            (
+                "cr_root",
+                f'"{self.target_root}"$\'\\r\'"x"',
+                f'"{boot_dir}/ok.efi"',
+            ),
+        )
+        for name, root_expr, path_expr in cases:
+            with self.subTest(case=name):
+                res = self._run_bash(
+                    f"validate_chroot_read_path {root_expr} {path_expr}\n"
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(
+                    "Refusing chroot path with newline or carriage return",
+                    res.stderr,
+                )
+
     def test_chroot_create_directory_rejects_newline_and_cr(self) -> None:
         cases = (
             ("newline", f'"{self.target_root}/dir_a"$\'\\n\'"/sub"'),

@@ -312,16 +312,21 @@ _persist_ebuild_repository() {
     esac
 }
 
+_persist_repo_entry_worker() {
+    local repo_entry="${1}"
+    local repo_name="${repo_entry%% *}"
+    _persist_ebuild_repository "${repo_name}" "${_persist_source_dir}" \
+        "${_persist_target_dir}" "${_persist_transfer_mode}" \
+        "${_persist_target_root}"
+}
+
 persist_ebuild_repositories() {
     local target_root="${1}"
     local mode="${2:-copy}"
     local source_repos_dir="${3:-${LOCAL_REPOS_DIR}}"
 
     local max_jobs="${REPO_PERSIST_JOBS:-5}"
-    if ! [[ "${max_jobs}" =~ ^[1-9][0-9]*$ ]]; then
-        log_error "Invalid REPO_PERSIST_JOBS '${max_jobs}' (must be >= 1)"
-        return 1
-    fi
+    _validate_positive_job_limit "REPO_PERSIST_JOBS" "${max_jobs}" || return 1
 
     if [[ "${mode}" != "copy" && "${mode}" != "move" ]]; then
         log_error "Invalid persist mode '${mode}' (must be 'copy' or 'move')"
@@ -352,44 +357,12 @@ persist_ebuild_repositories() {
         fi
     fi
 
-    local -a worker_pids=()
-    local -a worker_repos=()
-    local next_wait_idx=0
-    local persist_failed=0
-
-    local repo_entry repo_name failed_repo
-    for repo_entry in "${_repo_entries[@]}"; do
-        repo_name="${repo_entry%% *}"
-
-        while (( ${#worker_pids[@]} - next_wait_idx >= max_jobs )); do
-            if ! wait "${worker_pids[next_wait_idx]}"; then
-                failed_repo="${worker_repos[next_wait_idx]}"
-                log_error "Failed to persist repository ${failed_repo}"
-                persist_failed=1
-            fi
-            (( ++next_wait_idx ))
-        done
-
-        (
-            _persist_ebuild_repository "${repo_name}" "${source_repos_dir}" \
-                "${target_repos_dir}" "${transfer_mode}" "${target_root}"
-        ) &
-        worker_pids+=("${!}")
-        worker_repos+=("${repo_name}")
-    done
-
-    while (( next_wait_idx < ${#worker_pids[@]} )); do
-        if ! wait "${worker_pids[next_wait_idx]}"; then
-            failed_repo="${worker_repos[next_wait_idx]}"
-            log_error "Failed to persist repository ${failed_repo}"
-            persist_failed=1
-        fi
-        (( ++next_wait_idx ))
-    done
-
-    if (( persist_failed != 0 )); then
-        return 1
-    fi
+    local _persist_source_dir="${source_repos_dir}"
+    local _persist_target_dir="${target_repos_dir}"
+    local _persist_transfer_mode="${transfer_mode}"
+    local _persist_target_root="${target_root}"
+    _run_repo_worker_pool "${max_jobs}" "_persist_repo_entry_worker" \
+        "Failed to persist repository" "${_repo_entries[@]}"
 }
 
 finalize_target_portage() {

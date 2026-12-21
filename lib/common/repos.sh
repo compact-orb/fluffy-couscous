@@ -103,17 +103,77 @@ _sync_ebuild_repository() {
     fi
 }
 
+_validate_positive_job_limit() {
+    local var_name="${1}"
+    local max_jobs="${2:-}"
+    if ! [[ "${max_jobs}" =~ ^[1-9][0-9]*$ ]]; then
+        log_error "Invalid ${var_name} value '${max_jobs}';" \
+            "must be a positive integer"
+        return 1
+    fi
+}
+
+_run_repo_worker_pool() {
+    local max_jobs="${1}"
+    local worker_fn="${2}"
+    local failure_label="${3}"
+    shift 3
+
+    _validate_positive_job_limit "worker pool max_jobs" "${max_jobs}" \
+        || return 1
+
+    local -a worker_pids=()
+    local -a worker_labels=()
+    local next_wait_idx=0
+    local failed=0
+
+    local item item_label
+    for item in "${@}"; do
+        item_label="${item%% *}"
+
+        while (( ${#worker_pids[@]} - next_wait_idx >= max_jobs )); do
+            if ! wait "${worker_pids[next_wait_idx]}"; then
+                log_error "${failure_label} ${worker_labels[next_wait_idx]}"
+                failed=1
+            fi
+            (( ++next_wait_idx ))
+        done
+
+        (
+            "${worker_fn}" "${item}"
+        ) &
+        worker_pids+=("${!}")
+        worker_labels+=("${item_label}")
+    done
+
+    while (( next_wait_idx < ${#worker_pids[@]} )); do
+        if ! wait "${worker_pids[next_wait_idx]}"; then
+            log_error "${failure_label} ${worker_labels[next_wait_idx]}"
+            failed=1
+        fi
+        (( ++next_wait_idx ))
+    done
+
+    if (( failed != 0 )); then
+        return 1
+    fi
+}
+
+_sync_repo_entry_worker() {
+    local repo_entry="${1}"
+    local repo_name repo_url
+    IFS=" " read -r repo_name repo_url _ <<< "${repo_entry}"
+    _sync_ebuild_repository "${repo_name}" "${repo_url}" \
+        "${LOCAL_REPOS_DIR}/${repo_name}"
+}
+
 download_ebuild_repositories() {
     if [[ -v _ebuild_repositories_downloaded ]]; then
         return
     fi
 
     local max_jobs="${REPO_SYNC_JOBS:-5}"
-    if ! [[ "${max_jobs}" =~ ^[1-9][0-9]*$ ]]; then
-        log_error "Invalid REPO_SYNC_JOBS value '${max_jobs}';" \
-            "must be a positive integer"
-        return 1
-    fi
+    _validate_positive_job_limit "REPO_SYNC_JOBS" "${max_jobs}" || return 1
 
     log_info "Downloading ebuild repositories"
 
@@ -124,46 +184,10 @@ download_ebuild_repositories() {
         chown 250:250 "${LOCAL_REPOS_DIR}"
     fi
 
-    local -a worker_pids=()
-    local -a worker_repos=()
-    local next_wait_idx=0
-    local sync_failed=0
+    _run_repo_worker_pool "${max_jobs}" "_sync_repo_entry_worker" \
+        "Failed to sync repository" "${_repo_entries[@]}" || return 1
 
     local repo_entry
-    for repo_entry in "${_repo_entries[@]}"; do
-        local repo_name repo_url
-        IFS=" " read -r repo_name repo_url _ <<< "${repo_entry}"
-
-        local repo_dir="${LOCAL_REPOS_DIR}/${repo_name}"
-
-        while (( ${#worker_pids[@]} - next_wait_idx >= max_jobs )); do
-            if ! wait "${worker_pids[next_wait_idx]}"; then
-                log_error "Failed to sync repository" \
-                    "${worker_repos[next_wait_idx]}"
-                sync_failed=1
-            fi
-            (( ++next_wait_idx ))
-        done
-
-        (
-            _sync_ebuild_repository "${repo_name}" "${repo_url}" "${repo_dir}"
-        ) &
-        worker_pids+=("${!}")
-        worker_repos+=("${repo_name}")
-    done
-
-    while (( next_wait_idx < ${#worker_pids[@]} )); do
-        if ! wait "${worker_pids[next_wait_idx]}"; then
-            log_error "Failed to sync repository" \
-                "${worker_repos[next_wait_idx]}"
-            sync_failed=1
-        fi
-        (( ++next_wait_idx ))
-    done
-
-    if (( sync_failed != 0 )); then
-        return 1
-    fi
 
     for repo_entry in "${_repo_entries[@]}"; do
         local repo_name repo_url verify_spec

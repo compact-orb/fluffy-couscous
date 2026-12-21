@@ -69,7 +69,10 @@ sourced individually with no load-time traps or `readonly` mutations.
     `force_remove`, `recursive_copy`
     (`cp --no-dereference --recursive --remove-destination`), `create_file`,
     `create_symbolic_link`.
-  - Chroot-safe helpers (component-wise symlink rejection, canonical root
+  - Chroot-safe helpers (backed by `_resolve_chroot_root`,
+    `_parse_chroot_segments`, `_validate_chroot_segments`,
+    `_validate_chroot_path_parts`, and `_resolve_chroot_parent_and_leaf` for
+    newline/CR rejection, component-wise symlink rejection, canonical root
     containment, and atomic temp-file writes): `validate_chroot_path`,
     `validate_chroot_read_path`, `chroot_validate_tree`,
     `chroot_create_directory`, `chroot_create_nocow_directory`, `chroot_chmod`,
@@ -81,11 +84,14 @@ sourced individually with no load-time traps or `readonly` mutations.
     `.tar.zst`/`.zst`), `tar_create` (`TAR_COMPRESS_PROGRAM` default
     `zstd --threads=0 -3`).
 - **GPG domain isolation & resume encryption (`lib/common/gpg.sh`)**:
-  - Keyring lifecycle: `ensure_ephemeral_gnupghome`,
-    `create_isolated_gnupghome`, `cleanup_isolated_gnupghome`,
-    `cleanup_ephemeral_gnupghome`, `_extract_primary_fingerprints` (primary
-    `pub` fingerprints only, ignoring `sub`), `_check_validsig_fingerprint`,
-    `_is_github_https_url`, `_log_git_verify_failure_details`.
+  - Keyring lifecycle: `_create_private_gnupg_dir` (shared `/run` fallback
+    `mktemp --directory` and `chmod 0700`), `ensure_ephemeral_gnupghome`,
+    `_create_empty_isolated_gnupghome`, `_create_resume_gnupghome` (delegating
+    to `_create_empty_isolated_gnupghome`), `create_isolated_gnupghome`,
+    `cleanup_isolated_gnupghome`, `cleanup_ephemeral_gnupghome`,
+    `_extract_primary_fingerprints` (primary `pub` fingerprints only, ignoring
+    `sub`), `_check_validsig_fingerprint`, `_is_github_https_url`,
+    `_log_git_verify_failure_details`.
   - Verification: `verify_file(sig, file, key_file)` (`-` reads signed payload
     from stdin), `verify_clearsigned_text(key_file)`,
     `verify_git_commit(repo_dir, commit, key_file, [repo_url])` (checks
@@ -155,9 +161,13 @@ sourced individually with no load-time traps or `readonly` mutations.
     `-c checkout.workers=0`, and `--no-tags` as `250:250` via `setpriv` when
     root can traverse the staging dir, cleaning partial clone directories
     between retries and falling back to root `git -c safe.directory=...` +
-    worker `chown --recursive 250:250`), `download_ebuild_repositories`
-    (`REPO_SYNC_JOBS` default `5`; sets `250:250` on `LOCAL_REPOS_DIR` when
-    root), `start_ebuild_repositories_download` /
+    worker `chown --recursive 250:250`), `_validate_positive_job_limit`,
+    `_run_repo_worker_pool` (shared bounded-concurrency FIFO worker pool used
+    by `_sync_repo_entry_worker` / `download_ebuild_repositories` and
+    `_persist_repo_entry_worker` / `persist_ebuild_repositories`),
+    `download_ebuild_repositories` (`REPO_SYNC_JOBS` default `5`; sets
+    `250:250` on `LOCAL_REPOS_DIR` when root),
+    `start_ebuild_repositories_download` /
     `finish_ebuild_repositories_download` /
     `cancel_ebuild_repositories_download` (background repo sync with isolated
     `GNUPGHOME` cleanup trap and parent-shell guard update), plus shared
@@ -247,9 +257,11 @@ sourced individually with no load-time traps or `readonly` mutations.
   - `install_secureboot_cert(target_root)` (PEM -> DER via `openssl x509`),
     `_persist_ebuild_repository` (skips recursive `chown` in
     `move`/`copy-reflink` when `_is_portage_owned_repo` succeeds),
-    `persist_ebuild_repositories`
+    `_persist_repo_entry_worker`, `persist_ebuild_repositories`
     (`target_root, mode="copy", source_repos_dir="${LOCAL_REPOS_DIR}"`;
-    `REPO_PERSIST_JOBS` default `5`; `move`, `copy-reflink`, or `copy-tar`),
+    validates `REPO_PERSIST_JOBS` default `5` via
+    `_validate_positive_job_limit` and runs via `_run_repo_worker_pool`;
+    `move`, `copy-reflink`, or `copy-tar`),
     `finalize_target_portage`
     (`target_root, profile, persist_mode="copy",
     source_repos_dir="${LOCAL_REPOS_DIR}"`).
