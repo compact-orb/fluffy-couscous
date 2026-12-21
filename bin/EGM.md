@@ -33,9 +33,10 @@ for teardown; `sync-overlay.sh` sources the lightweight `../lib/core.sh` facade
     `${SEED_DIR}/tmp/build.py` to compile Stage 1 packages into
     `${SEED_DIR}/tmp/stage`, moves `${SEED_DIR}/tmp/stage` to `${STAGE_DIR}`,
     switches to `portage/stage3`, rebuilds `@system` with `--emptytree`, and
-    publishes `stage3-<profile>.tar.zst(.sig)` + binpkgs to S3 (where
-    `<profile>` is `<repo_profile>` from `parse_profile` with `/` replaced by
-    `-`).
+    publishes versioned `stages/<profile_slug>/<version>/` archives (`.tar.zst`
+    and `.sig`), updates the clearsigned `stage3-<profile_slug>.latest.asc`
+    pointer, and uploads binpkgs to S3 (where `<profile_slug>` is
+    `<repo_profile>` from `parse_profile` with `/` replaced by `-`).
   - Required option: `-p|--profile <repo:profile>` (`PROFILE`).
   - Optional options: `-a|--arch` (`SEED_ARCH`, defaults via `get_profile_arch`
     when `--seed-stage` is unset), `-n|--name` (`SEED_NAME`, defaults to
@@ -74,8 +75,10 @@ for teardown; `sync-overlay.sh` sources the lightweight `../lib/core.sh` facade
     `--oneshot` `--packages`, runs `--deep --newuse --update @system` (unless
     `--skip-system` is set), `--depclean`, and `@preserved-rebuild` followed by
     a second `--depclean` only when `/var/lib/portage/preserved_libs_registry`
-    contains entries, then republishes `stage3-<profile>.tar.zst(.sig)` +
-    binpkgs via `finish_stage_build`.
+    contains entries, then republishes versioned
+    `stages/<profile_slug>/<version>/` archives (`.tar.zst` and `.sig`),
+    clearsigned `stage3-<profile_slug>.latest.asc` pointers, and binpkgs via
+    `finish_stage_build`.
   - Required option: `-p|--profile` (`PROFILE`).
   - Optional options: `-P|--packages` (`PACKAGES`, default `""`),
     `-e|--usepkg-exclude` (`USEPKG_EXCLUDE`, default `""`), `-t|--timeout`,
@@ -304,14 +307,16 @@ artifacts on completion.
 ### Extension Boundaries
 
 - **Adding CLI options (`common.sh`-based scripts)**: Call
-  `cli_define_option var_name switches desc [required=0] [default=""]` or
+  `cli_define_option var_name switches desc [required=0] [default=""]`,
   `cli_define_flag var_name switches desc [default=0]` (supports long-only
-  switches like `--skip-binhost-fix`) before `cli_parse "${@}"`, mark variables
-  `readonly` after validation, and validate atoms/paths via `validate_*`. On
-  `--resume`, CRIU restores the running `emerge` tree inside `/btrfs.img`, so
-  options affecting post-`emerge` steps (`--clean`, `--packages` in
-  `update.sh`) take effect only after restore completes, whereas initial
-  `configure_portage`/seed options only run before the first checkpoint.
+  switches like `--skip-binhost-fix`), or
+  `cli_define_env var_name desc [required=0]` before `cli_parse "${@}"`, mark
+  variables `readonly` after validation, and validate atoms/paths via
+  `validate_*`. On `--resume`, CRIU restores the running `emerge` tree inside
+  `/btrfs.img`, so options affecting post-`emerge` steps (`--clean`,
+  `--packages` in `update.sh`) take effect only after restore completes,
+  whereas initial `configure_portage`/seed options only run before the first
+  checkpoint.
 - **Adding a target image builder**: Create `bin/build-<target>.sh`, declare
   only the script's direct host tools in `required_commands=()` before sourcing
   `lib/common.sh`, `lib/build.sh`, and the needed opt-in facades
@@ -324,9 +329,11 @@ artifacts on completion.
   `scrub_target_machine_id`, and `finalize_target_image` for custom layouts
   like `build-ps4.sh`), then package, sign (`sign_file` or
   `write_and_sign_stream`), and upload via `upload_to_storageto`.
-- **Extending `sync-overlay.sh`**: Define CLI options via `cli_define_option` /
-  `cli_define_flag` (`lib/common/cli.sh`) before `cli_parse "${@}"` and keep
-  direct tool dependencies declared in `required_commands`.
+- **Extending `sync-overlay.sh`**: Define CLI options and environment variables
+  via `cli_define_option`, `cli_define_flag`, and
+  `cli_define_env var_name desc [required=0]` (`lib/common/cli.sh`) before
+  `cli_parse "${@}"` and keep direct tool dependencies declared in
+  `required_commands`.
 
 ## Side Effects
 
@@ -335,7 +342,9 @@ artifacts on completion.
   directories (`BINPKGS_HOST_DIR` or `/tmp/fluffy-binpkgs.*`), host
   loop/LUKS2/FUSE/OverlayFS/Btrfs mounts, and `/btrfs.img` + `/mnt/btrfs` under
   CRIU resume mode.
-- Writes/deletes S3 objects (`stage3-*.tar.zst(.sig)`, `binpkgs/<profile>/`,
+- Writes/deletes S3 objects (`stages/<profile_slug>/<version>/` archives and
+  `.sig` files, clearsigned `stage3-<profile_slug>.latest.asc` pointers with
+  legacy root `stage3-<profile_slug>.tar.zst` fallback, `binpkgs/<profile>/`,
   `resumes/`, `logs/`), uploads target images + `.sig` to `storage.to`, and,
   via `sync-overlay.sh`, mutates Git branches and GitHub PRs.
 - `install.sh` destructively wipes and formats `INSTALL_DRIVE`.

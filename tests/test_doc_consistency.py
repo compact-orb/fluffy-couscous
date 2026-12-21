@@ -181,6 +181,68 @@ class TestDocConsistency(unittest.TestCase):
                     msg=f"{doc_path} omits ci.yml lint detail {expected!r}",
                 )
 
+    def test_blueprints_document_versioned_s3_stages(self) -> None:
+        for doc_path in ("EGM.md", "bin/EGM.md"):
+            normalized = " ".join(_read_doc(doc_path).split())
+            for expected in (
+                "stages/<profile_slug>/<version>/",
+                "stage3-<profile_slug>.latest.asc",
+            ):
+                with self.subTest(doc=doc_path, expected=expected):
+                    self.assertIn(
+                        expected,
+                        normalized,
+                        msg=f"{doc_path} omits S3 stage detail {expected!r}",
+                    )
+            for forbidden in (
+                "stage3-<profile>.tar.zst",
+                "stage3-*.tar.zst",
+            ):
+                with self.subTest(doc=doc_path, forbidden=forbidden):
+                    self.assertNotIn(
+                        forbidden,
+                        normalized,
+                        msg=(
+                            f"{doc_path} still references flat S3 stage "
+                            f"{forbidden!r}"
+                        ),
+                    )
+
+    def test_bin_blueprint_documents_cli_define_env(self) -> None:
+        doc_path = "bin/EGM.md"
+        content = _read_doc(doc_path)
+        section = content.split("### Extension Boundaries", 1)[1].split(
+            "## Side Effects", 1
+        )[0]
+        bullets = [
+            " ".join(chunk.split())
+            for chunk in section.split("\n- **")
+            if chunk.strip()
+        ]
+        cli_bullets = [
+            bullet
+            for bullet in bullets
+            if bullet.startswith(
+                (
+                    "Adding CLI options",
+                    "Extending `sync-overlay.sh`",
+                )
+            )
+        ]
+        self.assertEqual(
+            len(cli_bullets),
+            2,
+            msg="Expected two CLI Extension Boundaries bullets in bin/EGM.md",
+        )
+        expected = "`cli_define_env var_name desc [required=0]`"
+        for bullet in cli_bullets:
+            with self.subTest(bullet=bullet[:40]):
+                self.assertIn(
+                    expected,
+                    bullet,
+                    msg=f"{doc_path} Extension Boundaries omits {expected}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
