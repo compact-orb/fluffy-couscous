@@ -58,9 +58,11 @@ for teardown; `sync-overlay.sh` sources the lightweight `../lib/core.sh` facade
     10 minutes or less remain (`! has_enough_timeout 600`); otherwise execution
     continues directly into the next phase in the same attempt. Early-phase
     timeouts and failures (`seed-update`, `stage1`) delegate to
-    `handle_bootstrap_timeout` and `handle_bootstrap_failure`, and Phase 3
-    mount/key setup delegates to `prepare_stage3_mounts_and_keys` in
-    `lib/build/lifecycle.sh`.
+    `handle_bootstrap_timeout` and `handle_bootstrap_failure`; Phase 3
+    mount/key setup delegates to `prepare_stage3_mounts_and_keys`, and Phase 3
+    timeout and failure paths pass prior bootstrap stages (`stage3-init`,
+    `stage1`, `seed-ready`, `seed-update`) to `handle_build_timeout` and
+    `handle_build_failure` in `lib/build/lifecycle.sh`.
 - **`bin/update.sh`**:
   - `required_commands`: `dirname`, `realpath`, plus `lib/common.sh` and
     `lib/build.sh`.

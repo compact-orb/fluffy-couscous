@@ -383,6 +383,12 @@ handle_build_timeout() {
     local timeout="${3}"
     local resume_id="${4}"
     local no_resume_save="${5:-0}"
+    if (( $# >= 5 )); then
+        shift 5
+    else
+        shift $#
+    fi
+    local -a prior_stages=("${@}")
 
     log_warn "Build timed out (${timeout} budget)"
     unmount_binary_packages_chroot
@@ -394,13 +400,21 @@ handle_build_timeout() {
             "Resume stage publish" \
             publish_resume_stage "${stage_dir}" "${profile}" "${resume_id}" \
             "stage3" || handoff_rc="${?}"
+        if (( handoff_rc == 0 && ${#prior_stages[@]} > 0 )); then
+            if ! clear_resume_stage "${profile}" "${resume_id}" \
+                "${prior_stages[@]}"; then
+                log_warn "Failed to clear prior stage3 resume" \
+                    "snapshots; continuing stage3 handoff"
+            fi
+        fi
         exit "${handoff_rc}"
     fi
 
     if (( no_resume_save == 1 )); then
         log_error "Final attempt timed out; skipping resume snapshot upload"
         if [[ -n "${resume_id}" ]]; then
-            if ! clear_resume_stage "${profile}" "${resume_id}" "stage3"; then
+            if ! clear_resume_stage "${profile}" "${resume_id}" \
+                "stage3" "${prior_stages[@]}"; then
                 log_warn "Failed to clear stage3 resume snapshot for" \
                     "${profile} (${resume_id}); continuing timeout cleanup"
             fi
@@ -427,11 +441,14 @@ handle_build_failure() {
     local profile="${2}"
     local resume_id="${3}"
     local exit_code="${4}"
+    shift 4
+    local -a prior_stages=("${@}")
 
     log_warn "Build failed with exit code ${exit_code};" \
         "uploading built packages"
     if [[ -n "${resume_id}" ]]; then
-        if ! clear_resume_stage "${profile}" "${resume_id}" "stage3"; then
+        if ! clear_resume_stage "${profile}" "${resume_id}" \
+            "stage3" "${prior_stages[@]}"; then
             log_warn "Failed to clear stage3 resume snapshot for" \
                 "${profile} (${resume_id}); continuing failure cleanup"
         fi

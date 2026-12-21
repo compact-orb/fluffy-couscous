@@ -239,6 +239,200 @@ handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
             )
             self.assertEqual(pids["upload_pid"], pids["parent"])
 
+    def test_timeout_clears_prior_stages_only_after_publish_succeeds(
+        self,
+    ) -> None:
+        for clear_rc in (0, 1):
+            with self.subTest(clear_rc=clear_rc):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    build_dir, common_sh, build_sh = prepare_isolated_workdir(
+                        root
+                    )
+                    stage_dir = build_dir / "stage"
+                    events_log = root / "events.log"
+
+                    script = base_s3_prelude(common_sh, build_sh) + f"""
+unmount_binary_packages_chroot() {{ :; }}
+unmount_repos() {{ :; }}
+upload_mounted_binary_packages() {{
+    printf "upload\\n" >> "{events_log}"
+}}
+publish_resume_stage() {{
+    printf "publish %s\\n" "$4" >> "{events_log}"
+}}
+unmount_binary_packages() {{
+    printf "unmount_binary_packages\\n" >> "{events_log}"
+}}
+clear_resume_stage() {{
+    local IFS=' '
+    shift 2
+    printf "clear %s\\n" "$*" >> "{events_log}"
+    return {clear_rc}
+}}
+
+handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "330m" "12345" "0" "stage3-init" "stage1" "seed-ready" "seed-update"
+"""
+                    res = run_bash(script)
+                    self.assertEqual(res.returncode, 0, msg=res.stderr)
+                    events = events_log.read_text(encoding="utf-8").splitlines()
+                    clear_ev = "clear stage3-init stage1 seed-ready seed-update"
+                    self.assertIn(clear_ev, events)
+                    self.assertLess(
+                        events.index("publish stage3"), events.index(clear_ev)
+                    )
+                    self.assertLess(
+                        events.index("unmount_binary_packages"),
+                        events.index(clear_ev),
+                    )
+                    if clear_rc != 0:
+                        self.assertIn(
+                            "Failed to clear prior stage3 resume",
+                            res.stderr,
+                        )
+
+    def test_timeout_skips_clearing_prior_stages_on_handoff_failure(
+        self,
+    ) -> None:
+        for publish_rc, upload_rc, expected_rc in ((42, 0, 42), (0, 17, 17)):
+            with self.subTest(publish_rc=publish_rc, upload_rc=upload_rc):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    build_dir, common_sh, build_sh = prepare_isolated_workdir(
+                        root
+                    )
+                    stage_dir = build_dir / "stage"
+                    events_log = root / "events.log"
+
+                    script = base_s3_prelude(common_sh, build_sh) + f"""
+unmount_binary_packages_chroot() {{ :; }}
+unmount_repos() {{ :; }}
+upload_mounted_binary_packages() {{
+    printf "upload\\n" >> "{events_log}"
+    return {upload_rc}
+}}
+publish_resume_stage() {{
+    printf "publish\\n" >> "{events_log}"
+    return {publish_rc}
+}}
+unmount_binary_packages() {{
+    printf "unmount_binary_packages\\n" >> "{events_log}"
+}}
+clear_resume_stage() {{
+    printf "clear_called\\n" >> "{events_log}"
+}}
+upload_portage_failure_logs() {{ :; }}
+
+handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "330m" "12345" "0" "stage3-init" "stage1" "seed-ready" "seed-update"
+"""
+                    res = run_bash(script)
+                    self.assertEqual(
+                        res.returncode, expected_rc, msg=res.stderr
+                    )
+                    events = events_log.read_text(encoding="utf-8").splitlines()
+                    self.assertNotIn("clear_called", events)
+
+    def test_final_timeout_batches_stage3_and_prior_stages_clear(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            events_log = root / "events.log"
+
+            script = base_s3_prelude(common_sh, build_sh) + f"""
+unmount_binary_packages_chroot() {{ :; }}
+unmount_repos() {{ :; }}
+upload_mounted_binary_packages() {{
+    printf "upload\\n" >> "{events_log}"
+}}
+unmount_binary_packages() {{
+    printf "unmount_binary_packages\\n" >> "{events_log}"
+}}
+clear_resume_stage() {{
+    local IFS=' '
+    shift 2
+    printf "clear %s\\n" "$*" >> "{events_log}"
+}}
+
+handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "330m" "12345" "1" "stage3-init" "stage1" "seed-ready" "seed-update"
+"""
+            res = run_bash(script)
+            self.assertEqual(res.returncode, 124, msg=res.stderr)
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            clear_events = [e for e in events if e.startswith("clear ")]
+            self.assertEqual(
+                clear_events,
+                ["clear stage3 stage3-init stage1 seed-ready seed-update"],
+            )
+
+    def test_build_failure_batches_stage3_and_prior_stages_clear(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            events_log = root / "events.log"
+
+            script = base_s3_prelude(common_sh, build_sh) + f"""
+clear_resume_stage() {{
+    local IFS=' '
+    shift 2
+    printf "clear %s\\n" "$*" >> "{events_log}"
+}}
+upload_mounted_binary_packages() {{ :; }}
+unmount_binary_packages() {{ :; }}
+unmount_repos() {{ :; }}
+unmount_signing_keys() {{ :; }}
+remove_portage_configuration() {{ :; }}
+upload_portage_failure_logs() {{ :; }}
+force_remove() {{ :; }}
+_failure_hooks=()
+
+handle_build_failure "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "12345" "2" "stage3-init" "stage1" "seed-ready" "seed-update"
+"""
+            res = run_bash(script)
+            self.assertEqual(res.returncode, 2, msg=res.stderr)
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            clear_events = [e for e in events if e.startswith("clear ")]
+            self.assertEqual(
+                clear_events,
+                ["clear stage3 stage3-init stage1 seed-ready seed-update"],
+            )
+
+    def test_timeout_four_args_skips_clear_resume_stage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
+            stage_dir = build_dir / "stage"
+            events_log = root / "events.log"
+
+            script = base_s3_prelude(common_sh, build_sh) + f"""
+unmount_binary_packages_chroot() {{ :; }}
+unmount_repos() {{ :; }}
+upload_mounted_binary_packages() {{ :; }}
+publish_resume_stage() {{
+    printf "publish %s\\n" "$4" >> "{events_log}"
+}}
+unmount_binary_packages() {{ :; }}
+clear_resume_stage() {{
+    printf "clear_called\\n" >> "{events_log}"
+}}
+
+handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "330m" "12345"
+"""
+            res = run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(events, ["publish stage3"])
+
 
 class TestRelocatedBinpkgOverlayLayout(unittest.TestCase):
     def test_default_host_dir_lives_outside_build_dir_and_cleans_up(
