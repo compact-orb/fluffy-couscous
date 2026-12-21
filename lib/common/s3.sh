@@ -109,54 +109,83 @@ fetch_project_stage() {
     local archive_key=""
     local sig_key=""
     local exit_code=0
-    local pointer_rc=0
+    local lsf_output=""
+    local lsf_rc=0
+    local pointer_exists=0
 
-    log_info "Fetching clearsigned stage pointer ${pointer_filename}"
-    s3_rclone cat ":s3:${S3_BUCKET_NAME}/${pointer_filename}" \
-        > "${pointer_file}" 2> "${pointer_stderr}" || pointer_rc="${?}"
+    log_info "Checking for clearsigned stage pointer ${pointer_filename}"
+    lsf_output="$(s3_rclone lsf --files-only --max-depth 1 \
+        ":s3:${S3_BUCKET_NAME}" 2> "${pointer_stderr}")" || lsf_rc="${?}"
 
-    if (( pointer_rc == 0 )); then
-        local verified_key=""
-        verified_key="$(verify_clearsigned_text "${SIGNING_PUBLIC_KEY_FILE}" \
-            < "${pointer_file}")" || exit_code="${?}"
-        if (( exit_code == 0 )); then
-            verified_key="${verified_key//$'\r'/}"
-            local version_part=""
-            if [[ -z "${verified_key}" || "${verified_key}" == *$'\n'* ]]; then
-                log_error "Invalid clearsigned stage pointer payload in" \
-                    "${pointer_filename}"
-                exit_code=1
-            elif ! validate_relative_path "${verified_key}" \
-                "stage archive key"; then
-                exit_code=1
-            else
-                version_part="${verified_key#stages/${profile_slug}/}"
-                version_part="${version_part%/${stage_filename}}"
-                if [[ "${verified_key}" != \
-                    "stages/${profile_slug}/"*"/${stage_filename}" ]] \
-                    || ! validate_path_segment "${version_part}" \
-                    "stage version"; then
-                    log_error "Unexpected stage archive key in" \
-                        "${pointer_filename}: ${verified_key}"
+    if (( lsf_rc == 0 )); then
+        local entry=""
+        while IFS= read -r entry; do
+            entry="${entry//$'\r'/}"
+            if [[ "${entry}" == "${pointer_filename}" ]]; then
+                pointer_exists=1
+                break
+            fi
+        done <<< "${lsf_output}"
+    elif ! _s3_rclone_is_not_found "${lsf_rc}"; then
+        if [[ -s "${pointer_stderr}" ]]; then
+            cat "${pointer_stderr}" >&2
+        fi
+        log_error "Failed to list stage pointer ${pointer_filename}" \
+            "in S3 (exit code ${lsf_rc})"
+        exit_code="${lsf_rc}"
+    fi
+
+    if (( exit_code == 0 && pointer_exists == 1 )); then
+        local pointer_rc=0
+        log_info "Fetching clearsigned stage pointer ${pointer_filename}"
+        s3_rclone cat ":s3:${S3_BUCKET_NAME}/${pointer_filename}" \
+            > "${pointer_file}" 2> "${pointer_stderr}" || pointer_rc="${?}"
+
+        if (( pointer_rc != 0 )); then
+            if [[ -s "${pointer_stderr}" ]]; then
+                cat "${pointer_stderr}" >&2
+            fi
+            log_error "Failed to fetch stage pointer ${pointer_filename}" \
+                "from S3 (exit code ${pointer_rc})"
+            exit_code="${pointer_rc}"
+        else
+            local verified_key=""
+            verified_key="$(verify_clearsigned_text \
+                "${SIGNING_PUBLIC_KEY_FILE}" < "${pointer_file}")" \
+                || exit_code="${?}"
+            if (( exit_code == 0 )); then
+                verified_key="${verified_key//$'\r'/}"
+                local version_part=""
+                if [[ -z "${verified_key}" \
+                    || "${verified_key}" == *$'\n'* ]]; then
+                    log_error "Invalid clearsigned stage pointer payload in" \
+                        "${pointer_filename}"
+                    exit_code=1
+                elif ! validate_relative_path "${verified_key}" \
+                    "stage archive key"; then
                     exit_code=1
                 else
-                    archive_key="${verified_key}"
-                    sig_key="${archive_key}.sig"
+                    version_part="${verified_key#stages/${profile_slug}/}"
+                    version_part="${version_part%/${stage_filename}}"
+                    if [[ "${verified_key}" != \
+                        "stages/${profile_slug}/"*"/${stage_filename}" ]] \
+                        || ! validate_path_segment "${version_part}" \
+                        "stage version"; then
+                        log_error "Unexpected stage archive key in" \
+                            "${pointer_filename}: ${verified_key}"
+                        exit_code=1
+                    else
+                        archive_key="${verified_key}"
+                        sig_key="${archive_key}.sig"
+                    fi
                 fi
             fi
         fi
-    elif _s3_rclone_is_not_found "${pointer_rc}"; then
+    elif (( exit_code == 0 )); then
         log_warn "Stage pointer ${pointer_filename} not found;" \
             "falling back to legacy root archive ${stage_filename}"
         archive_key="${stage_filename}"
         sig_key="${sig_filename}"
-    else
-        if [[ -s "${pointer_stderr}" ]]; then
-            cat "${pointer_stderr}" >&2
-        fi
-        log_error "Failed to fetch stage pointer ${pointer_filename}" \
-            "from S3 (exit code ${pointer_rc})"
-        exit_code="${pointer_rc}"
     fi
 
     local stage_file=""
