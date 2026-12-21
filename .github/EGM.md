@@ -248,7 +248,10 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
   pass any new `env:` mapping in
   `.github/actions/run-resumable-attempt/action.yml`, unpack and validate it
   pre-`sudo` in `.github/actions/run-resumable-attempt/run-attempt.sh`'s
-  `case "${MODE}"` block, and update `tests/test_resumable_pipeline.py` /
+  `case "${MODE}"` block, and update the resumable-pipeline test modules
+  (`tests/test_resumable_workflow.py`, `tests/test_publish_resume_stage.py`,
+  `tests/test_resume_streaming_restore.py`,
+  `tests/test_resumable_bootstrap.py`, `tests/test_resumable_hardening.py`) /
   `tests/test_package_atom_validation.py`.
 - **Supporting `max_attempts > 8`**: Add static `attempt-N` jobs and update
   `cleanup`'s `needs` and `if` expressions in `_resumable-profile.yml`.
@@ -303,7 +306,11 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
     tests.test_workflow_profile_validation \
     tests.test_workflow_security \
     tests.test_setup_tools \
-    tests.test_resumable_pipeline \
+    tests.test_publish_resume_stage \
+    tests.test_resume_streaming_restore \
+    tests.test_resumable_workflow \
+    tests.test_resumable_bootstrap \
+    tests.test_resumable_hardening \
     tests.test_overlay_masking_and_sync \
     tests.test_package_atom_validation
   ```
