@@ -1016,6 +1016,35 @@ class TestResumableWorkflowStructure(unittest.TestCase):
                 )
                 self.assertNotIn("compress-force", script_text)
 
+    def test_workaround_input_descriptions_match_bootstrap(self) -> None:
+        workflow_expectations = (
+            (WORKFLOWS_DIR / "bootstrap.yml", False),
+            (PIPELINE_YML, True),
+        )
+        for path, require_mode_suffix in workflow_expectations:
+            with self.subTest(file=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotIn("instead of full rebuild", text)
+                match = re.search(
+                    r"^      workaround:\n"
+                    r"        description: >-\n"
+                    r"((?:          .+\n)+)"
+                    r"        required: false\n"
+                    r"        type: boolean\n"
+                    r"        default: false\n",
+                    text,
+                    flags=re.MULTILINE,
+                )
+                self.assertIsNotNone(match)
+                desc = " ".join(
+                    line.strip() for line in match.group(1).splitlines()
+                )
+                self.assertIn("clang/lld/aria2", desc)
+                self.assertIn("seed_stage", desc)
+                self.assertNotIn("instead of full rebuild", desc)
+                if require_mode_suffix:
+                    self.assertTrue(desc.endswith("(bootstrap)"))
+
 
 class TestSparseImagePackaging(unittest.TestCase):
     def test_publish_resume_stage_uses_sparse_tar_not_raw_zstd(self) -> None:
