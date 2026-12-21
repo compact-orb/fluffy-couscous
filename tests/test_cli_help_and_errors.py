@@ -97,6 +97,54 @@ class TestSyncOverlayCli(unittest.TestCase):
                 self.assertIn("Error:", res.stderr)
                 self.assertNotIn("unbound variable", res.stderr)
 
+    def test_empty_option_values_name_exact_flags(self) -> None:
+        base_opts = {
+            "--overlay": "guru",
+            "--fork": "compact-orb/guru",
+            "--upstream": "gentoo-mirror/guru",
+        }
+        all_checked = (
+            "--overlay",
+            "--fork",
+            "--upstream",
+            "--branch",
+            "--unmask-file",
+        )
+        for flag in all_checked:
+            with self.subTest(empty_flag=flag):
+                opts = dict(base_opts)
+                opts[flag] = ""
+                argv: List[str] = []
+                for key, val in opts.items():
+                    argv.extend((key, val))
+                res = self._run(*argv)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("ERROR:", res.stderr)
+                self.assertIn(flag, res.stderr)
+                self.assertNotIn("Required options", res.stderr)
+                for other in all_checked:
+                    if other != flag:
+                        self.assertNotIn(other, res.stderr)
+
+        with self.subTest(empty_flags=("--branch", "--unmask-file")):
+            res = self._run(
+                "--overlay",
+                "guru",
+                "--fork",
+                "compact-orb/guru",
+                "--upstream",
+                "gentoo-mirror/guru",
+                "--branch",
+                "",
+                "--unmask-file",
+                "",
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("ERROR:", res.stderr)
+            self.assertIn("--branch", res.stderr)
+            self.assertIn("--unmask-file", res.stderr)
+            self.assertNotIn("Required options", res.stderr)
+
 
 class TestHelpTextAndAlignment(unittest.TestCase):
     def _run_help(self, rel_path: str) -> str:
