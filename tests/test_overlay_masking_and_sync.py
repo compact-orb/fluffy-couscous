@@ -1260,6 +1260,43 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
                     self.base_sha,
                 )
 
+    def test_invalid_git_low_speed_settings_fail_before_git(self) -> None:
+        self._install_git_wrapper()
+        cases = (
+            (
+                "invalid_limit",
+                {"GIT_HTTP_LOW_SPEED_LIMIT": "abc"},
+                "GIT_HTTP_LOW_SPEED_LIMIT",
+                "abc",
+            ),
+            (
+                "invalid_time",
+                {"GIT_HTTP_LOW_SPEED_TIME": "-5"},
+                "GIT_HTTP_LOW_SPEED_TIME",
+                "-5",
+            ),
+            (
+                "both_invalid_checks_limit_first",
+                {
+                    "GIT_HTTP_LOW_SPEED_LIMIT": "bad-limit",
+                    "GIT_HTTP_LOW_SPEED_TIME": "bad-time",
+                },
+                "GIT_HTTP_LOW_SPEED_LIMIT",
+                "bad-limit",
+            ),
+        )
+        for label, extra_env, expected_var, expected_val in cases:
+            with self.subTest(case=label):
+                if self.git_log.exists():
+                    self.git_log.unlink()
+                res = self._run_sync(
+                    "guru", check=False, extra_env=extra_env
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(self._git_calls(), [])
+                self.assertIn(expected_var, res.stderr)
+                self.assertIn(expected_val, res.stderr)
+
 
 class SyncWorkflowParallelTests(unittest.TestCase):
     """Verify concurrent execution and failure propagation in sync.yml."""
