@@ -41,7 +41,7 @@ class TestDocConsistency(unittest.TestCase):
             if path.name != "workaround.sh"
         )
         self.assertTrue(facades, "Expected top-level lib/*.sh facades")
-        for doc_path in ("EGM.md", "AGENTS.md"):
+        for doc_path in ("EGM.md", "AGENTS.md", "README.md", "lib/EGM.md"):
             content = _read_doc(doc_path)
             for facade in facades:
                 with self.subTest(doc=doc_path, facade=facade):
@@ -50,6 +50,62 @@ class TestDocConsistency(unittest.TestCase):
                         content,
                         msg=f"{doc_path} omits lib/{facade}",
                     )
+
+    def test_lib_submodules_appear_in_lib_blueprint(self) -> None:
+        doc_path = "lib/EGM.md"
+        content = _read_doc(doc_path)
+        for subdir in ("common", "build"):
+            modules = sorted(
+                f"lib/{subdir}/{path.name}"
+                for path in (REPO_ROOT / "lib" / subdir).glob("*.sh")
+            )
+            self.assertTrue(
+                modules, f"Expected shell modules in lib/{subdir}/"
+            )
+            for module in modules:
+                with self.subTest(doc=doc_path, module=module):
+                    self.assertIn(
+                        module,
+                        content,
+                        msg=f"{doc_path} omits {module}",
+                    )
+
+    def test_bin_entrypoints_appear_in_bin_blueprint(self) -> None:
+        doc_path = "bin/EGM.md"
+        content = _read_doc(doc_path)
+        entrypoints = sorted(
+            path.name
+            for pattern in ("*.sh", "*.py")
+            for path in (REPO_ROOT / "bin").glob(pattern)
+        )
+        self.assertTrue(entrypoints, "Expected entrypoints in bin/")
+        for entrypoint in entrypoints:
+            with self.subTest(doc=doc_path, entrypoint=entrypoint):
+                self.assertIn(
+                    entrypoint,
+                    content,
+                    msg=f"{doc_path} omits bin/{entrypoint}",
+                )
+
+    def test_workflows_appear_in_github_blueprint(self) -> None:
+        doc_path = ".github/EGM.md"
+        content = _read_doc(doc_path)
+        workflows = sorted(
+            path.name
+            for path in (REPO_ROOT / ".github" / "workflows").glob("*.yml")
+        )
+        self.assertTrue(
+            workflows, "Expected workflows in .github/workflows/"
+        )
+        for workflow in workflows:
+            with self.subTest(doc=doc_path, workflow=workflow):
+                self.assertIn(
+                    workflow,
+                    content,
+                    msg=(
+                        f"{doc_path} omits .github/workflows/{workflow}"
+                    ),
+                )
 
     def test_composite_actions_appear_in_blueprints(self) -> None:
         actions = sorted(
