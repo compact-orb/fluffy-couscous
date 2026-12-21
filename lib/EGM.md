@@ -181,13 +181,19 @@ sourced individually with no load-time traps or `readonly` mutations.
     via inline env), `s3_rclone_copy_files`, `s3_rclone_delete_files`
     (`--files-from-raw --no-traverse`), `_s3_rclone_is_not_found` (treats
     `rclone` exit codes `3`/`4` as genuine not-found).
-  - `fetch_project_stage(target_root, profile, stage_type)`: fetches and
-    verifies clearsigned `${stage_type}-${profile_slug}.latest.asc` against
-    `SIGNING_PUBLIC_KEY_FILE` via `verify_clearsigned_text`, validates the
-    resolved `stages/<profile_slug>/<version>/<stage_filename>` key with
-    `validate_relative_path`/`validate_path_segment`, falls back to legacy
-    bucket-root keys only when the pointer is genuinely absent (`rclone` exit
-    `3`/`4`), and downloads/verifies/extracts the matched archive and `.sig`.
+  - `fetch_project_stage(target_root, profile, stage_type)`: checks
+    bucket-root pointer existence with
+    `s3_rclone lsf --files-only --max-depth 1` on `:s3:${S3_BUCKET_NAME}`
+    (stripping trailing `\r` for exact filename matching), falls back to
+    legacy bucket-root keys only when `${stage_type}-${profile_slug}.latest.asc`
+    is absent from `lsf` output or `lsf` exits `3`/`4`, fails closed on other
+    `lsf` errors, and when the pointer exists fetches it via `s3_rclone cat`,
+    verifies it against `SIGNING_PUBLIC_KEY_FILE` via
+    `verify_clearsigned_text` (failing closed on `cat` errors, 0-byte/invalid
+    pointers, or bad signatures), validates the resolved
+    `stages/<profile_slug>/<version>/<stage_filename>` key with
+    `validate_relative_path`/`validate_path_segment`, and
+    downloads/verifies/extracts the matched archive and `.sig`.
 - **Portage (`lib/common/portage.sh`) & chroot (`lib/common/chroot.sh`)**:
   - `remove_portage_configuration`, `configure_portage_profile`,
     `configure_portage_overlay_masks`, `load_binpkg_repositories`,
