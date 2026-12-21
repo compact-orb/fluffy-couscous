@@ -240,6 +240,49 @@ register_failure_hook() {
     _failure_hooks+=("${1}")
 }
 
+_exit_hooks=()
+register_exit_hook() {
+    local hook="${1:-}"
+    if [[ -n "${hook}" ]]; then
+        _exit_hooks+=("${hook}")
+    fi
+}
+
+_active_temp_paths=()
+
+register_temp_path() {
+    local path="${1:-}"
+    if [[ -n "${path}" ]]; then
+        _active_temp_paths+=("${path}")
+    fi
+}
+
+unregister_temp_path() {
+    local target="${1:-}"
+    if [[ -z "${target}" ]]; then
+        return 0
+    fi
+    local -a remaining=()
+    local path
+    for path in "${_active_temp_paths[@]}"; do
+        if [[ "${path}" != "${target}" ]]; then
+            remaining+=("${path}")
+        fi
+    done
+    _active_temp_paths=("${remaining[@]}")
+}
+
+cleanup_temp_paths() {
+    local i path
+    for (( i=${#_active_temp_paths[@]}-1; i>=0; i-- )); do
+        path="${_active_temp_paths[$i]}"
+        if [[ -n "${path}" && ( -e "${path}" || -L "${path}" ) ]]; then
+            force_remove "${path}" 2> /dev/null || true
+        fi
+    done
+    _active_temp_paths=()
+}
+
 _active_secret_temp_files=()
 _active_secret_temp_dirs=()
 
@@ -292,6 +335,12 @@ managed_cleanup_all() {
             fi
         done
     fi
+    local i
+    for (( i=${#_exit_hooks[@]}-1; i>=0; i-- )); do
+        if ! "${_exit_hooks[$i]}" "${exit_code}"; then
+            log_warn "Cleanup exit hook ${_exit_hooks[$i]} failed"
+        fi
+    done
     if ! cancel_ebuild_repositories_download; then
         log_warn "Failed to cancel ebuild repositories download"
     fi
@@ -305,7 +354,6 @@ managed_cleanup_all() {
             log_warn "Failed to cancel binary packages upload"
         fi
     fi
-    local i
     for (( i=${#_registered_mount_arrays[@]}-1; i>=0; i-- )); do
         if ! managed_unmount_all "${_registered_mount_arrays[$i]}"; then
             log_warn "Failed to unmount ${_registered_mount_arrays[$i]}"
@@ -327,6 +375,9 @@ managed_cleanup_all() {
         if ! cleanup_binary_packages_dir; then
             log_warn "Failed to clean up binary packages directory"
         fi
+    fi
+    if ! cleanup_temp_paths; then
+        log_warn "Failed to clean up temp paths"
     fi
     if ! cleanup_secret_temp_paths; then
         log_warn "Failed to clean up secret temp paths"

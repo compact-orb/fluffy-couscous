@@ -19,6 +19,7 @@ try:
         bash_prelude,
         generate_gpg_keypair,
         kill_gpg,
+        stub_missing_common_commands,
     )
 except ModuleNotFoundError:
     from helpers import (
@@ -26,6 +27,7 @@ except ModuleNotFoundError:
         bash_prelude,
         generate_gpg_keypair,
         kill_gpg,
+        stub_missing_common_commands,
     )
 
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -904,7 +906,8 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         self.assertIn('--use-compress-program="zstd --threads=0"', text)
         self.assertIn("BINPKGS_HOST_DIR", text)
         self.assertIn("prewarm_binary_packages_mount", text)
-        self.assertIn("trap cleanup_resume_restore EXIT", text)
+        self.assertIn("register_exit_hook cleanup_resume_restore", text)
+        self.assertNotIn("trap cleanup_resume_restore EXIT", text)
         self.assertNotIn("zstd --decompress", text)
         self.assertNotIn("s3_rclone mount", text)
         self.assertIn("--daemon", binpkgs_text)
@@ -2004,6 +2007,7 @@ exit 0
 """
             shim.write_text(body, encoding="utf-8")
             shim.chmod(0o755)
+        stub_missing_common_commands(bin_dir)
 
         raw_script = RESTORE_RESUME_SH.read_text(encoding="utf-8")
         # Rewrite host paths (/tmp/resume, /tmp/resume-extract, /btrfs.img,
@@ -2552,6 +2556,7 @@ class TestFinalAttemptExhaustion(unittest.TestCase):
                     encoding="utf-8",
                 )
                 sudo_shim.chmod(0o755)
+                stub_missing_common_commands(bin_dir)
                 env = os.environ.copy()
                 env.update(
                     {
@@ -2641,6 +2646,7 @@ class TestFinalAttemptExhaustion(unittest.TestCase):
             encoding="utf-8",
         )
         sudo_shim.chmod(0o755)
+        stub_missing_common_commands(bin_dir)
         env = os.environ.copy()
         env.pop("BINPKGS_HOST_DIR", None)
         env.update(
@@ -3397,6 +3403,232 @@ source "{REPO_ROOT}/lib/workaround.sh"
                         ),
                         "clang++-19",
                     )
+
+
+class TestResumableActionHardening(unittest.TestCase):
+    """Verify exit hooks, command checks, and CR stripping in action scripts."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="resumable-hardening-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _build_restricted_path(
+        dest_dir: Path,
+        *,
+        omit: set[str],
+    ) -> str:
+        """Populate dest_dir with symlinks/stubs for commands except omit."""
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        # Provide real binaries for core commands needed to source lib/common.sh
+        for cmd in (
+            "awk",
+            "basename",
+            "bash",
+            "cat",
+            "chmod",
+            "chown",
+            "cp",
+            "dirname",
+            "env",
+            "find",
+            "git",
+            "gpg",
+            "gpgconf",
+            "id",
+            "ln",
+            "mkdir",
+            "mkfifo",
+            "mktemp",
+            "mv",
+            "openssl",
+            "python3",
+            "readlink",
+            "realpath",
+            "rm",
+            "rmdir",
+            "sed",
+            "shred",
+            "sleep",
+            "stat",
+            "tar",
+            "tee",
+            "tr",
+        ):
+            if cmd in omit:
+                continue
+            resolved = shutil.which(cmd)
+            if resolved:
+                target = dest_dir / cmd
+                if not target.exists():
+                    target.symlink_to(resolved)
+        stub_missing_common_commands(
+            dest_dir,
+            extra=(
+                "chmod",
+                "chown",
+                "id",
+                "mkdir",
+                "mkfifo",
+                "mount",
+                "sed",
+                "sudo",
+                "tee",
+                "tr",
+                "umount",
+            ),
+        )
+        for cmd in omit:
+            (dest_dir / cmd).unlink(missing_ok=True)
+        return str(dest_dir)
+
+    def test_restore_resume_runs_managed_cleanup_all_on_failure(self) -> None:
+        root_dir = self.tmp / "restore-fail"
+        bin_dir = root_dir / "bin"
+        bin_dir.mkdir(parents=True)
+        resume_dir = root_dir / "resume"
+        resume_extract_dir = root_dir / "resume-extract"
+        secret_file = root_dir / "secret.key"
+        secret_file.write_text("secret-data\n", encoding="utf-8")
+        events_log = root_dir / "events.log"
+
+        sudo_shim = bin_dir / "sudo"
+        sudo_shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'exec "$@"\n',
+            encoding="utf-8",
+        )
+        sudo_shim.chmod(0o755)
+        stub_missing_common_commands(bin_dir)
+
+        host_tmp = f"{os.sep}tmp"
+        raw_script = RESTORE_RESUME_SH.read_text(encoding="utf-8")
+        rewritten = (
+            raw_script.replace(
+                f"{host_tmp}/resume-extract", str(resume_extract_dir)
+            )
+            .replace(f"{host_tmp}/resume", str(resume_dir))
+            .replace(
+                "register_exit_hook cleanup_resume_restore\n",
+                "register_exit_hook cleanup_resume_restore\n"
+                f'register_secret_temp_file "{secret_file}"\n'
+                "cleanup_ephemeral_gnupghome() {\n"
+                f'    printf "ephemeral_gpg_cleaned\\n" >> "{events_log}"\n'
+                "}\n"
+                "s3_rclone_copy_files() { return 1; }\n",
+            )
+        )
+        script_path = root_dir / "restore-resume.sh"
+        script_path.write_text(rewritten, encoding="utf-8")
+
+        env = os.environ.copy()
+        env.update(
+            {
+                "GITHUB_ENV": str(root_dir / "gh.env"),
+                "GITHUB_RUN_ID": "4242",
+                "GITHUB_WORKSPACE": str(root_dir / "ws"),
+                "MODE": "bootstrap",
+                "PATH": f"{bin_dir}:{env.get('PATH', '')}",
+                "RESUME_ENCRYPTION_KEY": "k",
+                "RESUME_STAGE": "stage1",
+                "S3_SECRET_ACCESS_KEY": "k",
+                "SUDO_PRESERVE_ENV": (
+                    "S3_SECRET_ACCESS_KEY,RESUME_ENCRYPTION_KEY"
+                ),
+                "TARGET_PROFILE": "automatic-journey:amd64/x86-64-v3/gnome",
+            }
+        )
+        res = subprocess.run(
+            ["bash", str(script_path)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(secret_file.exists())
+        self.assertFalse(resume_dir.exists())
+        self.assertFalse(resume_extract_dir.exists())
+        self.assertIn(
+            "ephemeral_gpg_cleaned",
+            events_log.read_text(encoding="utf-8"),
+        )
+
+    def test_restore_resume_enforces_check_required_commands(self) -> None:
+        restricted_bin = self.tmp / "restore-missing-chown"
+        restricted_path = self._build_restricted_path(
+            restricted_bin, omit={"chown"}
+        )
+        env = os.environ.copy()
+        env.update(
+            {
+                "PATH": restricted_path,
+                "SUDO_PRESERVE_ENV": "S3_SECRET_ACCESS_KEY",
+            }
+        )
+        res = subprocess.run(
+            ["bash", str(RESTORE_RESUME_SH)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Missing required commands:", res.stderr)
+        self.assertIn("chown", res.stderr)
+
+    def test_run_attempt_enforces_check_required_commands(self) -> None:
+        restricted_bin = self.tmp / "run-attempt-missing-mkdir"
+        restricted_path = self._build_restricted_path(
+            restricted_bin, omit={"mkdir"}
+        )
+        env = os.environ.copy()
+        env.update(
+            {
+                "PATH": restricted_path,
+                "SUDO_PRESERVE_ENV": "SIGNING_KEY",
+            }
+        )
+        res = subprocess.run(
+            ["bash", str(RUN_ATTEMPT_SH)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Missing required commands:", res.stderr)
+        self.assertIn("mkdir", res.stderr)
+
+    def test_strip_env_carriage_returns_strips_multiple_vars(self) -> None:
+        script = (
+            bash_prelude(strict=True)
+            + """
+VAR_A=$'hello\\r\\nworld\\r'
+VAR_B=$'clean\\rvalue'
+unset VAR_UNSET || true
+strip_env_carriage_returns " VAR_A , , VAR_UNSET , VAR_B "
+printf 'A=[%s]\\nB=[%s]\\n' "${VAR_A}" "${VAR_B}"
+if [[ -v VAR_UNSET ]]; then
+    echo "UNSET_WAS_SET"
+    exit 1
+fi
+"""
+        )
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertNotIn("\r", res.stdout)
+        self.assertEqual(res.stdout, "A=[hello\nworld]\nB=[cleanvalue]\n")
 
 
 if __name__ == "__main__":

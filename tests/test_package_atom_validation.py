@@ -17,6 +17,7 @@ try:
         REPO_ROOT,
         bash_prelude,
         run_bash,
+        stub_missing_common_commands,
         write_mock_executable,
     )
 except ModuleNotFoundError:
@@ -24,6 +25,7 @@ except ModuleNotFoundError:
         REPO_ROOT,
         bash_prelude,
         run_bash,
+        stub_missing_common_commands,
         write_mock_executable,
     )
 
@@ -406,6 +408,7 @@ printf '0\\n' > {shlex.quote(str(exit_file))}
             encoding="utf-8",
         )
         sudo_shim.chmod(0o755)
+        stub_missing_common_commands(bin_dir)
 
         gh_out = self.tmp / "gh-output"
         gh_out.write_text("", encoding="utf-8")

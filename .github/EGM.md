@@ -77,11 +77,15 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
     `build/.<stage>.criu` state persist across runner attempts without
     shadowing `/usr/local/bin`.
   - **Resume restore (`attempt > 1`, `restore-resume.sh`)**: sources
-    `lib/common.sh` and `lib/build/binpkgs-mount.sh`; pre-warms root-owned
-    `rclone mount --daemon` + async `rclone rc vfs/refresh` under
-    `/tmp/fluffy-binpkgs.XXXXXX` via shared `prewarm_binary_packages_mount` for
-    `build`, `update`, and `bootstrap` `stage3`/`stage3-init`; downloads only
-    `.sig` to `/tmp/resume`; streams
+    `lib/common.sh` and `lib/build/binpkgs-mount.sh`, runs
+    `check_required_commands` and
+    `strip_env_carriage_returns "${SUDO_PRESERVE_ENV:-}"`, and registers
+    `cleanup_resume_restore` via `register_exit_hook` (preserving
+    `managed_cleanup_all` for ephemeral GnuPG and secret temp paths);
+    pre-warms root-owned `rclone mount --daemon` + async `rclone rc
+    vfs/refresh` under `/tmp/fluffy-binpkgs.XXXXXX` via shared
+    `prewarm_binary_packages_mount` for `build`, `update`, and `bootstrap`
+    `stage3`/`stage3-init`; downloads only `.sig` to `/tmp/resume`; streams
     `${RESUME_STAGE}-${profile_slug}-resume-${GITHUB_RUN_ID}.img.tar.zst.gpg`
     with bounded retries (`RESUME_MAX_ATTEMPTS:-3`, backoff
     `RESUME_RETRY_DELAY:-5`) that clean `/tmp/resume-extract` and recreate the
@@ -92,12 +96,13 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
     `verify_file` against `keys/signing.asc`; moves `btrfs.img` to `/btrfs.img`
     only after `PIPESTATUS` and `verify_file` pass; exports `BINPKGS_HOST_DIR`
     via `GITHUB_ENV`/`SUDO_PRESERVE_ENV`; tears down staging dirs and any
-    pre-warmed mount on error via an `EXIT` trap.
+    pre-warmed mount on error via the registered exit hook.
   - **Execution & outputs (`run-attempt.sh`)**: sources `lib/core.sh`, runs
-    `check_required_commands`, and normalizes/validates `packages`,
-    `pre_packages`, and `usepkg_exclude` via canonical
-    `validate_package_atoms` (`lib/common/validate.sh`) before `sudo`, maps
-    positive `fix_binhost != 'true'` to `--skip-binhost-fix`, runs
+    `check_required_commands` and
+    `strip_env_carriage_returns "${SUDO_PRESERVE_ENV:-}"`, and
+    normalizes/validates `packages`, `pre_packages`, and `usepkg_exclude` via
+    canonical `validate_package_atoms` (`lib/common/validate.sh`) before
+    `sudo`, maps positive `fix_binhost != 'true'` to `--skip-binhost-fix`, runs
     `bin/{bootstrap,build,update}.sh` with `--start-time=${JOB_START_TIME}` and
     `--timeout=${BUILD_TIMEOUT}` (adding `--resume-id=${GITHUB_RUN_ID}` only
     when `github_hosted == 'true'`, plus `--no-resume-save` when
@@ -182,8 +187,10 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
   and `python3-yaml` with `DEBIAN_FRONTEND=noninteractive` if absent, running
   `./lint.sh --lint-only` (`bash -n`, `shellcheck`, zero tabs, `<=80` columns,
   4-space indentation on all `*.sh` including colocated composite action
-  scripts, plus YAML parsing and inline `run:` `bash -n`/width/tab checks on
-  `.github/workflows/*.yml` and `.github/actions/*/action.yml`),
+  scripts, static invariant checks rejecting unused `required_commands=(`
+  declarations and top-level `EXIT` trap overwrites in scripts sourcing
+  `lib/common.sh`, plus YAML parsing and inline `run:` `bash -n`/width/tab
+  checks on `.github/workflows/*.yml` and `.github/actions/*/action.yml`),
   `PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py` (parallel stdlib
   runner over `tests/test_*.py`), `./tests/test_binpkg_upload.sh`, and
   `./tests/test_sparse_packaging.sh`.

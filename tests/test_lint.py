@@ -214,5 +214,106 @@ class TestLintStyleRules(unittest.TestCase):
         self.assertIn("ERROR: ... and 5 more style violations", res.stderr)
 
 
+class TestLintShellInvariants(unittest.TestCase):
+    """Exercise check_shell_invariants in lint.sh."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="lint-invariants-test-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_fixture(self, rel_path: str, content: str) -> Path:
+        path = self.tmp / rel_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def _run_invariants(self) -> subprocess.CompletedProcess[str]:
+        script = (
+            f'cd "{self.tmp}"\n'
+            f'source "{LINT_SH}"\n'
+            "check_shell_invariants\n"
+        )
+        return run_bash(script, strict=True)
+
+    def test_rejects_required_commands_without_check_call(self) -> None:
+        self._write_fixture(
+            "bin/missing-check.sh",
+            "#!/usr/bin/env bash\n"
+            "required_commands=(\n"
+            '    "rm"\n'
+            ")\n"
+            "source lib/common.sh\n"
+            "echo done\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "bin/missing-check.sh:2: declares required_commands=("
+            " without calling check_required_commands",
+            res.stderr,
+        )
+
+    def test_rejects_top_level_exit_trap_overwrite_with_common_sh(
+        self,
+    ) -> None:
+        self._write_fixture(
+            "bin/trap-overwrite.sh",
+            "#!/usr/bin/env bash\n"
+            "required_commands=()\n"
+            "source lib/common.sh\n"
+            "check_required_commands\n"
+            "cleanup() { :; }\n"
+            'trap cleanup "EXIT"\n',
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "bin/trap-overwrite.sh:6: top-level EXIT trap overwrites"
+            " lib/common.sh; use register_exit_hook",
+            res.stderr,
+        )
+
+    def test_accepts_valid_scripts_subshell_traps_and_standalone(self) -> None:
+        self._write_fixture(
+            "lib/common.sh",
+            'trap managed_cleanup_all "EXIT"\n',
+        )
+        self._write_fixture(
+            "bin/good-direct.sh",
+            "#!/usr/bin/env bash\n"
+            'required_commands=("rm")\n'
+            "source lib/common.sh\n"
+            "check_required_commands\n"
+            "register_exit_hook my_cleanup\n"
+            "(\n"
+            "    trap '_cleanup_background_worker' EXIT\n"
+            ")\n",
+        )
+        self._write_fixture(
+            "bin/good-stage.sh",
+            "#!/usr/bin/env bash\n"
+            'required_commands=("realpath")\n'
+            "source lib/common.sh\n"
+            "init_stage_build\n",
+        )
+        self._write_fixture(
+            "bin/standalone.sh",
+            "#!/usr/bin/env bash\n"
+            "trap cleanup EXIT\n",
+        )
+        self._write_fixture(
+            "tests/harness.sh",
+            "#!/usr/bin/env bash\n"
+            "required_commands=()\n"
+            "trap cleanup EXIT\n"
+            "source lib/common.sh\n",
+        )
+        res = self._run_invariants()
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Shell invariant checks passed for 4 files.", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

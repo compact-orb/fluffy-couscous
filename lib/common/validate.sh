@@ -272,3 +272,23 @@ normalize_target_root() {
         out_display="${out_root}"
     fi
 }
+
+# Strips carriage return characters from comma-separated environment variables.
+strip_env_carriage_returns() {
+    local _cr_list="${1-}"
+    local -a _cr_vars=()
+    local _cr_var
+    IFS="," read -r -a _cr_vars <<< "${_cr_list}"
+    for _cr_var in "${_cr_vars[@]}"; do
+        _cr_var="${_cr_var//[[:space:]]/}"
+        if [[ -z "${_cr_var}" ]]; then
+            continue
+        fi
+        if [[ -v "${_cr_var}" ]]; then
+            # shellcheck disable=SC2178 # Nameref updates env var by name.
+            local -n _cr_ref="${_cr_var}"
+            _cr_ref="${_cr_ref//$'\r'/}"
+            unset -n _cr_ref
+        fi
+    done
+}

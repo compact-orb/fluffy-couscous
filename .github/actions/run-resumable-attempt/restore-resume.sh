@@ -1,22 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-IFS="," read -r -a preserve_vars <<< "${SUDO_PRESERVE_ENV}"
-for var in "${preserve_vars[@]}"; do
-    var="${var//[[:space:]]/}"
-    if [[ -z "${var}" ]]; then
-        continue
-    fi
-    if [[ -v "${var}" ]]; then
-        # shellcheck disable=SC2178 # Nameref updates env var by name.
-        declare -n ref="${var}"
-        ref="${ref//$'\r'/}"
-    fi
-done
-unset -n ref
-
 required_commands=(
     "chmod"
+    "chown"
     "git"
     "id"
     "mkdir"
@@ -36,10 +23,13 @@ required_commands=(
 source lib/common.sh
 source lib/build/binpkgs-mount.sh
 
+check_required_commands
+strip_env_carriage_returns "${SUDO_PRESERVE_ENV:-}"
+
 restore_complete=0
 prewarm_binpkgs_dir=""
 cleanup_resume_restore() {
-    local rc="${?}"
+    local rc="${1:-0}"
     sudo rm --force --recursive /tmp/resume /tmp/resume-extract \
         2> /dev/null || true
     if (( rc != 0 || restore_complete == 0 )); then
@@ -49,10 +39,8 @@ cleanup_resume_restore() {
                 2> /dev/null || true
         fi
     fi
-    cleanup_ephemeral_gnupghome 2> /dev/null || true
-    exit "${rc}"
 }
-trap cleanup_resume_restore EXIT
+register_exit_hook cleanup_resume_restore
 
 parsed_profile="$(parse_profile "${TARGET_PROFILE}")"
 IFS=" " read -r _ repo_profile <<< "${parsed_profile}"
