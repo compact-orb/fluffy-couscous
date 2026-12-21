@@ -1079,10 +1079,10 @@ finish_stage_build() {{
                 msg=events,
             )
             self.assertIn(
-                "clear_resume_stage stage3-init stage1 seed-ready seed-update",
+                "clear_resume_stage stage3 stage3-init stage1 seed-ready"
+                " seed-update",
                 events,
             )
-            self.assertIn("clear_resume_stage stage3", events)
             self.assertIn("upload_binpkgs", events)
             self.assertIn("unmount_binpkgs", events)
 
