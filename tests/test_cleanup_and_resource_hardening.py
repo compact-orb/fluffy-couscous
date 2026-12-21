@@ -77,8 +77,8 @@ cleanup_ephemeral_gnupghome() {{
     printf "gpg_cleanup\\n" >> "{events_log}"
     return 1
 }}
-cleanup_ansible_temp_dirs() {{
-    printf "ansible_cleanup\\n" >> "{events_log}"
+cleanup_temp_paths() {{
+    printf "temp_cleanup\\n" >> "{events_log}"
     return 1
 }}
 
@@ -96,7 +96,7 @@ exit 42
                     "crypt_close",
                     "loop_detach",
                     "gpg_cleanup",
-                    "ansible_cleanup",
+                    "temp_cleanup",
                 ],
             )
             self.assertIn(
@@ -567,11 +567,13 @@ prepare_target_subvolumes "/dev/fake"
             umount_lines = [e for e in events if e.startswith("umount ")]
             self.assertEqual(len(mount_lines), 1, msg=events)
             self.assertEqual(len(umount_lines), 1, msg=events)
+            mount_target = mount_lines[0].split(" ", 1)[1]
             self.assertEqual(
-                mount_lines[0].split(" ", 1)[1],
+                mount_target,
                 umount_lines[0].split(" ", 1)[1],
             )
             self.assertEqual(proc_mounts.read_text(encoding="utf-8"), "")
+            self.assertFalse(Path(mount_target).exists())
 
     def test_managed_losetup_detach_retries_and_fails_closed(self) -> None:
         devs = _find_block_devices(1)
@@ -949,6 +951,225 @@ unregister_temp_path "{parent_tmp}"
             self.assertTrue(ready_file.exists())
             self.assertEqual(list(worker_tmp.iterdir()), [])
             self.assertTrue(parent_tmp.exists())
+
+    def test_fetch_seed_stage_cleans_download_dir_on_abort(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
+            stage_tmp = root / "stage-tmp"
+            stage_tmp.mkdir()
+            out_dir = root / "seed-out"
+
+            script = f"""
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
+export TMPDIR="{stage_tmp}"
+curl() {{
+    printf '20260101T000000Z/stage3-amd64-openrc-20260101T000000Z.tar.xz\\n'
+}}
+verify_clearsigned_text() {{
+    cat
+}}
+aria2c() {{
+    return 22
+}}
+
+fetch_seed_stage "{out_dir}" "amd64" "stage3-amd64-openrc"
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(list(stage_tmp.iterdir()), [])
+
+    def test_fetch_project_stage_cleans_download_dir_on_sigterm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, build_sh = prepare_isolated_workdir(root)
+            stage_tmp = root / "stage-tmp"
+            stage_tmp.mkdir()
+            target_root = root / "target"
+
+            script = f"""
+export PARENT_SHELL_PID="$$"
+trap 'exit 143' TERM
+{base_s3_prelude(common_sh, build_sh)}
+export TMPDIR="{stage_tmp}"
+df() {{
+    printf 'Avail\\n10737418240\\n'
+}}
+s3_rclone() {{
+    kill -TERM "${{PARENT_SHELL_PID}}"
+    sleep 5
+}}
+
+fetch_project_stage "{target_root}" \\
+    "automatic-journey:amd64/x86-64-v3/gnome" "stage3"
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertEqual(res.returncode, 143, msg=res.stderr)
+            self.assertEqual(list(stage_tmp.iterdir()), [])
+
+    def test_chroot_write_atomic_file_unregisters_temp_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, _ = prepare_isolated_workdir(root)
+            target_root = root / "target"
+            (target_root / "etc").mkdir(parents=True)
+
+            script = f"""
+{bash_prelude(common_sh=common_sh)}
+chroot_create_file "{target_root}" "{target_root}/etc/ok.conf" "hello"
+printf "after_ok=%s\\n" "${{#_active_temp_paths[@]}}"
+
+mv() {{
+    return 1
+}}
+rc=0
+chroot_create_file "{target_root}" "{target_root}/etc/fail.conf" "bad" \\
+    || rc="${{?}}"
+printf "fail_rc=%s\\n" "${{rc}}"
+printf "after_fail=%s\\n" "${{#_active_temp_paths[@]}}"
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("after_ok=0", res.stdout)
+            self.assertIn("fail_rc=1", res.stdout)
+            self.assertIn("after_fail=0", res.stdout)
+            etc_entries = sorted(
+                p.name for p in (target_root / "etc").iterdir()
+            )
+            self.assertEqual(etc_entries, ["ok.conf"])
+
+    def test_run_verified_ansible_guards_chroot_remove_and_cleans_host_repo(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, _ = prepare_isolated_workdir(root)
+            target_root = root / "target"
+            (target_root / "var" / "tmp").mkdir(parents=True)
+            host_tmp = root / "host-tmp"
+            host_tmp.mkdir()
+            key_file = root / "repo.asc"
+            key_file.write_text("dummy-key\n", encoding="utf-8")
+            events_log = root / "events.log"
+
+            script = f"""
+{bash_prelude(common_sh=common_sh)}
+export TMPDIR="{host_tmp}"
+
+git_network_retry() {{
+    return 0
+}}
+verify_git_commit() {{
+    return 0
+}}
+chroot_managed_mount() {{
+    return 0
+}}
+chroot_run() {{
+    return 0
+}}
+managed_unmount_all() {{
+    return 0
+}}
+recursive_copy() {{
+    mkdir --parents "$2"
+}}
+chroot_chmod() {{
+    return 0
+}}
+chroot_remove() {{
+    printf "chroot_remove %s\\n" "$2" >> "{events_log}"
+    if [[ "$2" == *fluffy-ansible-pull.* ]]; then
+        return 1
+    fi
+    rm --force --recursive -- "$2"
+}}
+
+run_verified_ansible "{target_root}" "https://example.invalid/repo.git" \\
+    "{key_file}"
+printf "tracked_count=%s\\n" "${{#_active_temp_paths[@]}}"
+printf "tracked=%s\\n" "${{_active_temp_paths[*]}}"
+printf "host_tmp_left=%s\\n" "$(ls -A "{host_tmp}" | wc -l)"
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("host_tmp_left=0", res.stdout)
+            self.assertIn("tracked_count=1", res.stdout)
+            self.assertIn("fluffy-ansible-pull.", res.stdout)
+            self.assertNotIn("fluffy-ansible-repo.", res.stdout)
+            self.assertIn("Failed to remove Ansible pull directory", res.stderr)
+            # EXIT trap removes the remaining tracked pull directory.
+            self.assertEqual(list((target_root / "var" / "tmp").iterdir()), [])
+
+    def test_run_verified_ansible_retains_mount_dir_on_unmount_failure(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, common_sh, _ = prepare_isolated_workdir(root)
+            target_root = root / "target"
+            (target_root / "var" / "tmp").mkdir(parents=True)
+            host_tmp = root / "host-tmp"
+            host_tmp.mkdir()
+            key_file = root / "repo.asc"
+            key_file.write_text("dummy-key\n", encoding="utf-8")
+            mount_dir_file = root / "mount_dir.txt"
+
+            script = f"""
+{bash_prelude(common_sh=common_sh)}
+export TMPDIR="{host_tmp}"
+unmount_calls=0
+
+git_network_retry() {{
+    return 0
+}}
+verify_git_commit() {{
+    return 0
+}}
+chroot_managed_mount() {{
+    local mount_target="${{*: -1}}"
+    printf '%s\\n' "${{mount_target}}" > "{mount_dir_file}"
+    _active_ansible_mounts+=("${{mount_target}}")
+    register_mount_array "_active_ansible_mounts"
+    return 0
+}}
+chroot_run() {{
+    return 0
+}}
+managed_unmount_all() {{
+    unmount_calls=$(( unmount_calls + 1 ))
+    if (( unmount_calls == 1 )); then
+        return 32
+    fi
+    _active_ansible_mounts=()
+    return 0
+}}
+
+rc=0
+run_verified_ansible "{target_root}" "https://example.invalid/repo.git" \\
+    "{key_file}" || rc="${{?}}"
+mount_dir="$(<"{mount_dir_file}")"
+printf "ansible_rc=%s\\n" "${{rc}}"
+printf "tracked_count=%s\\n" "${{#_active_temp_paths[@]}}"
+printf "tracked=%s\\n" "${{_active_temp_paths[*]}}"
+if [[ -d "${{mount_dir}}" ]]; then
+    printf "mount_dir_exists_after_call=yes\\n"
+fi
+printf "host_tmp_left=%s\\n" "$(ls -A "{host_tmp}" | wc -l)"
+"""
+            res = run_bash(script, timeout=15.0)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("ansible_rc=32", res.stdout)
+            self.assertIn("tracked_count=1", res.stdout)
+            self.assertIn("fluffy-ansible-src.", res.stdout)
+            self.assertIn("mount_dir_exists_after_call=yes", res.stdout)
+            self.assertIn("host_tmp_left=0", res.stdout)
+            # EXIT trap retried unmount and cleaned up chroot_mount_dir.
+            mount_dir = Path(
+                mount_dir_file.read_text(encoding="utf-8").strip()
+            )
+            self.assertFalse(mount_dir.exists())
+            self.assertEqual(list((target_root / "var" / "tmp").iterdir()), [])
 
 
 if __name__ == "__main__":

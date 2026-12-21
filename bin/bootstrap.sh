@@ -327,25 +327,13 @@ CHROOT_TIMEOUT="$(get_remaining_timeout "${TIMEOUT}")" \
 # === Stage 3 Timeout & Completion Handling ===
 
 if (( stage3_exit == 124 )); then
-    if [[ -n "${RESUME_ID}" ]]; then
-        if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-            "stage3-init" "stage1" "seed-ready" "seed-update"; then
-            log_warn "Failed to clear prior resume snapshots;" \
-                "continuing timeout cleanup"
-        fi
-    fi
     handle_build_timeout "${STAGE_DIR}" "${PROFILE}" \
-        "${TIMEOUT}" "${RESUME_ID}" "${NO_RESUME_SAVE}"
+        "${TIMEOUT}" "${RESUME_ID}" "${NO_RESUME_SAVE}" \
+        "stage3-init" "stage1" "seed-ready" "seed-update"
 elif (( stage3_exit != 0 )); then
-    if [[ -n "${RESUME_ID}" ]]; then
-        if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-            "stage3-init" "stage1" "seed-ready" "seed-update"; then
-            log_warn "Failed to clear prior resume snapshots;" \
-                "continuing failure cleanup"
-        fi
-    fi
     handle_build_failure "${STAGE_DIR}" "${PROFILE}" \
-        "${RESUME_ID}" "${stage3_exit}"
+        "${RESUME_ID}" "${stage3_exit}" \
+        "stage3-init" "stage1" "seed-ready" "seed-update"
 fi
 
 finish_stage_build "${STAGE_DIR}" "${PROFILE}" "${RESUME_ID}" "stage3" \

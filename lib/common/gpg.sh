@@ -19,9 +19,11 @@ _create_private_gnupg_dir() {
     # Prefer RAM-backed /run when writable; chroot_run mounts a private tmpfs
     # on /run inside its mount namespace, so host /run is never shared.
     if [[ -d "/run" && -w "/run" ]]; then
+        # lint: allow-untracked-mktemp (dedicated GnuPG tracker)
         _gpg_dir="$(mktemp --directory --tmpdir="/run" \
             "${_gpg_dir_prefix}.XXXXXX")"
     else
+        # lint: allow-untracked-mktemp (dedicated GnuPG tracker)
         _gpg_dir="$(mktemp --directory --tmpdir \
             "${_gpg_dir_prefix}.XXXXXX")"
     fi
@@ -237,6 +239,7 @@ verify_clearsigned_text() {
 
     local status_file=""
     status_file="$(mktemp --tmpdir "fluffy-gpg-status.XXXXXX")"
+    register_temp_path "${status_file}"
     chmod 0600 "${status_file}"
 
     local decrypted=""
@@ -249,6 +252,7 @@ verify_clearsigned_text() {
         status_output="$(<"${status_file}")"
     fi
     _gpg_remove_path "${status_file}"
+    unregister_temp_path "${status_file}"
     cleanup_isolated_gnupghome "${tmp_gnupg}"
 
     if (( gpg_rc != 0 )); then

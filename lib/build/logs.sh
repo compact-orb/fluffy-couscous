@@ -165,6 +165,7 @@ upload_portage_failure_logs() {
     log_warn "Build failed; collecting Portage failure logs..."
     local archive_dir archive_name archive
     archive_dir="$(mktemp --directory)"
+    register_temp_path "${archive_dir}"
     archive_name="portage-failure-logs-$(date +%Y%m%d%H%M%S).tar.zst"
     archive="${archive_dir}/${archive_name}"
 
@@ -183,4 +184,5 @@ upload_portage_failure_logs() {
     fi
 
     force_remove "${archive_dir}"
+    unregister_temp_path "${archive_dir}"
 }

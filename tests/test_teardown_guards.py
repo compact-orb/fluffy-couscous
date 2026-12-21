@@ -105,10 +105,10 @@ class TeardownGuardsTests(unittest.TestCase):
             iso_gpg_1.mkdir()
             iso_gpg_2 = root / "iso-gpg-2"
             iso_gpg_2.mkdir()
-            ansible_1 = root / "ansible-1"
-            ansible_1.mkdir()
-            ansible_2 = root / "ansible-2"
-            ansible_2.mkdir()
+            temp_1 = root / "temp-1"
+            temp_1.mkdir()
+            temp_2 = root / "temp-2"
+            temp_2.mkdir()
             binpkgs_dir = root / "binpkgs"
             binpkgs_dir.mkdir()
             events_log = root / "events.log"
@@ -117,9 +117,10 @@ class TeardownGuardsTests(unittest.TestCase):
 {bash_prelude(common_sh=common_sh, build_sh=build_sh)}
 register_secret_temp_file "{secret_file}"
 register_secret_temp_dir "{secret_dir}"
+register_temp_path "{temp_1}"
+register_temp_path "{temp_2}"
 _ephemeral_gnupghome="{gpg_dir}"
 _active_isolated_gnupghomes=("{iso_gpg_1}" "{iso_gpg_2}")
-_active_ansible_tmp_dirs=("{ansible_1}" "{ansible_2}")
 _host_binpkgs_dir="{binpkgs_dir}"
 _test_mounts=("{root}/mnt")
 register_mount_array "_test_mounts"
@@ -151,14 +152,13 @@ exit 53
             self.assertIn(f"force_remove {gpg_dir}", events)
             self.assertIn(f"force_remove {iso_gpg_1}", events)
             self.assertIn(f"force_remove {iso_gpg_2}", events)
-            self.assertIn(f"force_remove {ansible_1}", events)
-            self.assertIn(f"force_remove {ansible_2}", events)
+            self.assertIn(f"force_remove {temp_1}", events)
+            self.assertIn(f"force_remove {temp_2}", events)
             self.assertIn(f"force_remove {binpkgs_dir}", events)
             self.assertIn(f"force_remove {secret_dir}", events)
             self.assertIn(
                 "Failed to remove ephemeral GnuPG directory", res.stderr
             )
-            self.assertIn("Failed to remove Ansible temp directory", res.stderr)
             self.assertIn(
                 "Failed to remove binary packages directory", res.stderr
             )
@@ -409,6 +409,140 @@ handle_bootstrap_timeout "{seed_dir}" \\
                     self.assertEqual(events, expected)
                     self.assertIn(
                         "Failed to unmount ebuild repositories", res.stderr
+                    )
+
+    def test_handle_build_timeout_unmount_behavior(self) -> None:
+        # Publish path: pre-snapshot unmount failures must fail closed.
+        for mode, chroot_rc, repos_rc, expected_events in (
+            (
+                "publish_chroot_fail_closed",
+                1,
+                0,
+                ["unmount_binary_packages_chroot"],
+            ),
+            (
+                "publish_repos_fail_closed",
+                0,
+                1,
+                ["unmount_binary_packages_chroot", "unmount_repos"],
+            ),
+        ):
+            with self.subTest(mode=mode):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    build_dir, common_sh, build_sh = _prepare_isolated_workdir(
+                        root
+                    )
+                    stage_dir = build_dir / "stage"
+                    stage_dir.mkdir(parents=True)
+                    events_log = root / "events.log"
+
+                    script = f"""
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
+unmount_binary_packages_chroot() {{
+    printf "unmount_binary_packages_chroot\\n" >> "{events_log}"
+    return {chroot_rc}
+}}
+unmount_repos() {{
+    printf "unmount_repos\\n" >> "{events_log}"
+    return {repos_rc}
+}}
+upload_mounted_binary_packages() {{
+    printf "upload_mounted_binary_packages %s\\n" "$*" >> "{events_log}"
+}}
+publish_resume_stage() {{
+    printf "publish_resume_stage %s\\n" "$*" >> "{events_log}"
+}}
+unmount_binary_packages() {{
+    printf "unmount_binary_packages\\n" >> "{events_log}"
+}}
+
+handle_build_timeout "{stage_dir}" \\
+    "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "330m" "resume-42" 0
+"""
+                    res = _run_bash(script)
+                    self.assertEqual(res.returncode, 1, msg=res.stderr)
+                    events = events_log.read_text(
+                        encoding="utf-8"
+                    ).splitlines()
+                    self.assertEqual(events, expected_events)
+
+        # Non-publish timeout paths: unmount failures warn and preserve 124.
+        for label, resume_id, no_resume_save in (
+            ("no_resume_save", "resume-42", 1),
+            ("no_resume_id", "", 0),
+        ):
+            with self.subTest(mode=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    build_dir, common_sh, build_sh = _prepare_isolated_workdir(
+                        root
+                    )
+                    stage_dir = build_dir / "stage"
+                    stage_dir.mkdir(parents=True)
+                    events_log = root / "events.log"
+
+                    script = f"""
+{bash_prelude(common_sh=common_sh, build_sh=build_sh)}
+unmount_binary_packages_chroot() {{
+    printf "unmount_binary_packages_chroot\\n" >> "{events_log}"
+    return 1
+}}
+unmount_repos() {{
+    printf "unmount_repos\\n" >> "{events_log}"
+    return 1
+}}
+clear_resume_stage() {{
+    printf "clear_resume_stage %s\\n" "$*" >> "{events_log}"
+    return 1
+}}
+upload_mounted_binary_packages() {{
+    printf "upload_mounted_binary_packages %s\\n" "$*" >> "{events_log}"
+}}
+publish_resume_stage() {{
+    printf "publish_resume_stage %s\\n" "$*" >> "{events_log}"
+}}
+unmount_binary_packages() {{
+    printf "unmount_binary_packages\\n" >> "{events_log}"
+    return 1
+}}
+
+handle_build_timeout "{stage_dir}" \\
+    "automatic-journey:amd64/x86-64-v3/gnome" \\
+    "330m" "{resume_id}" {no_resume_save}
+"""
+                    res = _run_bash(script)
+                    self.assertEqual(res.returncode, 124, msg=res.stderr)
+                    events = events_log.read_text(
+                        encoding="utf-8"
+                    ).splitlines()
+                    expected = [
+                        "unmount_binary_packages_chroot",
+                        "unmount_repos",
+                    ]
+                    if no_resume_save == 1 and resume_id:
+                        expected.append(
+                            "clear_resume_stage "
+                            "automatic-journey:amd64/x86-64-v3/gnome "
+                            "resume-42 stage3"
+                        )
+                    expected.extend(
+                        [
+                            f"upload_mounted_binary_packages {stage_dir} "
+                            "automatic-journey:amd64/x86-64-v3/gnome",
+                            "unmount_binary_packages",
+                        ]
+                    )
+                    self.assertEqual(events, expected)
+                    self.assertIn(
+                        "Failed to unmount chroot binary packages", res.stderr
+                    )
+                    self.assertIn(
+                        "Failed to unmount ebuild repositories", res.stderr
+                    )
+                    self.assertIn(
+                        "Failed to unmount binary packages", res.stderr
                     )
 
     def test_upload_to_storageto_interrupt_shreds_secret_dir_on_exit(

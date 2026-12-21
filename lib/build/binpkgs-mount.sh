@@ -188,6 +188,7 @@ _ensure_host_binpkgs_dir() {
         _host_binpkgs_dir="${custom_base}"
         create_directory "${_host_binpkgs_dir}"
     else
+        # lint: allow-untracked-mktemp (cleanup_binary_packages_dir)
         _host_binpkgs_dir="$(mktemp --directory \
             --tmpdir="/tmp" "fluffy-binpkgs.XXXXXX")"
     fi

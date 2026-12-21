@@ -330,6 +330,7 @@ _chroot_write_atomic_file() {
     local tmp_file
     tmp_file="$(mktemp --tmpdir="${parent_dir}" ".fluffy-tmp.XXXXXX")" || \
         return 1
+    register_temp_path "${tmp_file}"
 
     local write_ok=1
     case "${write_kind}" in
@@ -357,8 +358,10 @@ _chroot_write_atomic_file() {
         ! chmod "${mode}" "${tmp_file}" || \
         ! mv --no-target-directory "${tmp_file}" "${file_path}"; then
         rm --force "${tmp_file}"
+        unregister_temp_path "${tmp_file}"
         return 1
     fi
+    unregister_temp_path "${tmp_file}"
 }
 
 chroot_create_empty_file() {

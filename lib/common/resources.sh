@@ -368,9 +368,6 @@ managed_cleanup_all() {
     if ! cleanup_ephemeral_gnupghome; then
         log_warn "Failed to clean up ephemeral GnuPG directories"
     fi
-    if ! cleanup_ansible_temp_dirs; then
-        log_warn "Failed to clean up Ansible temp directories"
-    fi
     if declare -F cleanup_binary_packages_dir > /dev/null 2>&1; then
         if ! cleanup_binary_packages_dir; then
             log_warn "Failed to clean up binary packages directory"
