@@ -454,39 +454,49 @@ omitting optional image/`storage.to` tools), sources `logs.sh`, `keys.sh`,
     cancelling the background binpkg mount on any error before
     `finish_binary_packages_mount`), `prepare_stage_environment` (delegates its
     resume branch to `prepare_stage3_mounts_and_keys`).
+  - `_clear_resume_stages_warn(profile, resume_id, warn_msg, stages...)`:
+    skips empty `resume_id` or empty stage lists, calls `clear_resume_stage`,
+    and logs `warn_msg` via `log_warn` on failure without aborting the caller.
+  - `_cleanup_final_attempt_timeout(profile, resume_id, phase_label,
+    resume_stage, prior_stages...)`: logs the final-attempt timeout error and
+    delegates clearing `resume_stage` and `prior_stages` to
+    `_clear_resume_stages_warn`.
+  - `handoff_resume_stage([--upload-binpkgs], target_dir, profile, resume_id,
+    resume_stage, prior_stages...)`: publishes `resume_stage` directly (or
+    overlapped with `upload_mounted_binary_packages` via
+    `_upload_binpkgs_with_publish` when `--upload-binpkgs` is passed), clears
+    any `prior_stages` via `_clear_resume_stages_warn` on publish success, and
+    exits with the handoff status (`0` on success).
   - `handle_bootstrap_timeout`: accepts `target_dir`, `profile`, `timeout`,
     `resume_id`, `no_resume_save` (default `0`), `phase_label`, `resume_stage`,
     and optional `prior_stages...`; when `resume_id` is set and
-    `no_resume_save=0`, fails closed on `unmount_repos` before
-    `publish_resume_stage`, clears any `prior_stages` with a warning guard, and
-    exits `0`; on non-publish timeout exits (`no_resume_save=1` or empty
-    `resume_id`), guards `unmount_repos` with a warning, clears `resume_stage`
-    and `prior_stages` when `no_resume_save=1` and `resume_id` is set, and
-    exits `124`.
+    `no_resume_save=0`, fails closed on `unmount_repos` and delegates to
+    `handoff_resume_stage`; on non-publish timeout exits (`no_resume_save=1` or
+    empty `resume_id`), guards `unmount_repos` with a warning, delegates
+    `no_resume_save=1` cleanup to `_cleanup_final_attempt_timeout`, and exits
+    `124`.
   - `handle_bootstrap_failure`: accepts `target_dir`, `profile`, `resume_id`,
-    `exit_code`, and optional `resume_stages...`; wraps `clear_resume_stage`,
-    `unmount_repos`, `unmount_signing_keys`, `upload_portage_failure_logs`, and
-    `force_remove` on `target_dir` and its CRIU directory in warning guards,
-    then exits with the original `exit_code`.
+    `exit_code`, and optional `resume_stages...`; delegates snapshot clearing
+    to `_clear_resume_stages_warn`, wraps `unmount_repos`,
+    `unmount_signing_keys`, `upload_portage_failure_logs`, and `force_remove`
+    on `target_dir` and its CRIU directory in warning guards, then exits with
+    the original `exit_code`.
   - `handle_build_timeout`: accepts `stage_dir`, `profile`, `timeout`,
     `resume_id`, optional `no_resume_save` defaulting to `0`, and optional
     `prior_stages...`; when `resume_id` is set and `no_resume_save=0`, fails
-    closed on `unmount_binary_packages_chroot` and `unmount_repos` before
-    overlapping background `upload_mounted_binary_packages` with parent-shell
-    `publish_resume_stage` via `_upload_binpkgs_with_publish` (cancelling upload
-    on publish failure), clears any `prior_stages` with a warning guard only
-    after `_upload_binpkgs_with_publish` succeeds, and exits `0`; when
-    `no_resume_save=1` or `resume_id` is empty, guards
-    `unmount_binary_packages_chroot`, `unmount_repos`, and post-upload
-    `unmount_binary_packages` with warnings, skips `publish_resume_stage`,
-    clears `stage3` together with any `prior_stages` in one
-    `clear_resume_stage` call if `no_resume_save=1` and `resume_id` is
-    non-empty, uploads built binpkgs, and exits `124`.
+    closed on `unmount_binary_packages_chroot` and `unmount_repos` and
+    delegates to `handoff_resume_stage --upload-binpkgs` (overlapping
+    `upload_mounted_binary_packages` with `publish_resume_stage` via
+    `_upload_binpkgs_with_publish`); when `no_resume_save=1` or `resume_id` is
+    empty, guards `unmount_binary_packages_chroot`, `unmount_repos`, and
+    post-upload `unmount_binary_packages` with warnings, delegates
+    `no_resume_save=1` cleanup to `_cleanup_final_attempt_timeout`, uploads
+    built binpkgs, and exits `124`.
   - `handle_build_failure` (accepts `stage_dir`, `profile`, `resume_id`,
-    `exit_code`, and optional `prior_stages...`; batches `stage3` and
-    `prior_stages` in one `clear_resume_stage` call when `resume_id` is set,
-    guards every best-effort cleanup step with warnings, still removes stage
-    and CRIU directories, and exits with the caller's original `exit_code`),
+    `exit_code`, and optional `prior_stages...`; delegates batched `stage3` and
+    `prior_stages` clearing to `_clear_resume_stages_warn`, guards every
+    best-effort cleanup step with warnings, still removes stage and CRIU
+    directories, and exits with the caller's original `exit_code`),
     `finish_stage_build` (unmounts
     repos/Portage/signing keys first, overlaps background
     `upload_mounted_binary_packages` with parent-shell `publish_stage_archive`

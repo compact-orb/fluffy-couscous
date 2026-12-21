@@ -295,46 +295,75 @@ _upload_binpkgs_with_publish() {
     unmount_binary_packages
 }
 
+_clear_resume_stages_warn() {
+    local profile="${1}" resume_id="${2}" warn_msg="${3}"
+    shift 3
+    if [[ -z "${resume_id}" ]] || (( $# == 0 )); then
+        return 0
+    fi
+    clear_resume_stage "${profile}" "${resume_id}" "${@}" \
+        || log_warn "${warn_msg}"
+}
+
+_cleanup_final_attempt_timeout() {
+    local profile="${1}" resume_id="${2}" phase_label="${3}"
+    local resume_stage="${4}" err_prefix="Final attempt timed out"
+    shift 4
+    if [[ -n "${phase_label}" ]]; then
+        err_prefix+=" during ${phase_label}"
+    fi
+    log_error "${err_prefix}; skipping resume snapshot upload"
+    local warn_msg="Failed to clear ${resume_stage} resume snapshot for"
+    warn_msg+=" ${profile} (${resume_id}); continuing timeout cleanup"
+    _clear_resume_stages_warn "${profile}" "${resume_id}" "${warn_msg}" \
+        "${resume_stage}" "${@}"
+}
+
+handoff_resume_stage() {
+    local upload_binpkgs=0
+    if [[ "${1:-}" == "--upload-binpkgs" ]]; then
+        upload_binpkgs=1
+        shift
+    fi
+    local target_dir="${1}" profile="${2}" resume_id="${3}"
+    local resume_stage="${4}" handoff_rc=0
+    shift 4
+    if (( upload_binpkgs == 1 )); then
+        _upload_binpkgs_with_publish "${target_dir}" "${profile}" \
+            "Resume stage publish" publish_resume_stage "${target_dir}" \
+            "${profile}" "${resume_id}" "${resume_stage}" || handoff_rc="${?}"
+    else
+        publish_resume_stage "${target_dir}" "${profile}" \
+            "${resume_id}" "${resume_stage}" || exit 1
+    fi
+    if (( handoff_rc == 0 )); then
+        local warn_msg="Failed to clear prior ${resume_stage} resume"
+        warn_msg+=" snapshots; continuing ${resume_stage} handoff"
+        _clear_resume_stages_warn "${profile}" "${resume_id}" \
+            "${warn_msg}" "${@}"
+    fi
+    exit "${handoff_rc}"
+}
+
 handle_bootstrap_timeout() {
-    local target_dir="${1}"
-    local profile="${2}"
-    local timeout="${3}"
-    local resume_id="${4}"
-    local no_resume_save="${5:-0}"
-    local phase_label="${6}"
-    local resume_stage="${7}"
+    local target_dir="${1}" profile="${2}" timeout="${3}" resume_id="${4}"
+    local no_resume_save="${5:-0}" phase_label="${6}" resume_stage="${7}"
     shift 7
     local -a prior_stages=("${@}")
 
     log_warn "${phase_label} timed out (${timeout} budget)"
     if [[ -n "${resume_id}" ]] && (( no_resume_save == 0 )); then
         unmount_repos || exit 1
-        publish_resume_stage "${target_dir}" "${profile}" \
-            "${resume_id}" "${resume_stage}" || exit 1
-        if (( ${#prior_stages[@]} > 0 )); then
-            if ! clear_resume_stage "${profile}" "${resume_id}" \
-                "${prior_stages[@]}"; then
-                log_warn "Failed to clear prior ${resume_stage} resume" \
-                    "snapshots; continuing ${resume_stage} handoff"
-            fi
-        fi
-        exit 0
+        handoff_resume_stage "${target_dir}" "${profile}" \
+            "${resume_id}" "${resume_stage}" "${prior_stages[@]}"
     fi
 
-    if ! unmount_repos; then
-        log_warn "Failed to unmount ebuild repositories after" \
+    unmount_repos \
+        || log_warn "Failed to unmount ebuild repositories after" \
             "${phase_label} timeout"
-    fi
     if (( no_resume_save == 1 )); then
-        log_error "Final attempt timed out during ${phase_label};" \
-            "skipping resume snapshot upload"
-        if [[ -n "${resume_id}" ]]; then
-            if ! clear_resume_stage "${profile}" "${resume_id}" \
-                "${resume_stage}" "${prior_stages[@]}"; then
-                log_warn "Failed to clear ${resume_stage} resume" \
-                    "snapshots; continuing timeout cleanup"
-            fi
-        fi
+        _cleanup_final_attempt_timeout "${profile}" "${resume_id}" \
+            "${phase_label}" "${resume_stage}" "${prior_stages[@]}"
     fi
     exit 124
 }
@@ -350,20 +379,11 @@ _remove_failed_build_criu() {
 }
 
 handle_bootstrap_failure() {
-    local target_dir="${1}"
-    local profile="${2}"
-    local resume_id="${3}"
-    local exit_code="${4}"
+    local target_dir="${1}" profile="${2}" resume_id="${3}" exit_code="${4}"
     shift 4
-    local -a resume_stages=("${@}")
-
-    if [[ -n "${resume_id}" ]] && (( ${#resume_stages[@]} > 0 )); then
-        if ! clear_resume_stage "${profile}" "${resume_id}" \
-            "${resume_stages[@]}"; then
-            log_warn "Failed to clear resume snapshots for" \
-                "${profile} (${resume_id}); continuing failure cleanup"
-        fi
-    fi
+    local warn_msg="Failed to clear resume snapshots for"
+    warn_msg+=" ${profile} (${resume_id}); continuing failure cleanup"
+    _clear_resume_stages_warn "${profile}" "${resume_id}" "${warn_msg}" "${@}"
     unmount_repos \
         || log_warn "Failed to unmount ebuild repositories after" \
             "bootstrap failure"
@@ -378,36 +398,17 @@ handle_bootstrap_failure() {
 }
 
 handle_build_timeout() {
-    local stage_dir="${1}"
-    local profile="${2}"
-    local timeout="${3}"
-    local resume_id="${4}"
+    local stage_dir="${1}" profile="${2}" timeout="${3}" resume_id="${4}"
     local no_resume_save="${5:-0}"
-    if (( $# >= 5 )); then
-        shift 5
-    else
-        shift $#
-    fi
+    shift "$(( $# >= 5 ? 5 : $# ))"
     local -a prior_stages=("${@}")
 
     log_warn "Build timed out (${timeout} budget)"
-
     if [[ -n "${resume_id}" ]] && (( no_resume_save == 0 )); then
         unmount_binary_packages_chroot || exit 1
         unmount_repos || exit 1
-        local handoff_rc=0
-        _upload_binpkgs_with_publish "${stage_dir}" "${profile}" \
-            "Resume stage publish" \
-            publish_resume_stage "${stage_dir}" "${profile}" "${resume_id}" \
-            "stage3" || handoff_rc="${?}"
-        if (( handoff_rc == 0 && ${#prior_stages[@]} > 0 )); then
-            if ! clear_resume_stage "${profile}" "${resume_id}" \
-                "${prior_stages[@]}"; then
-                log_warn "Failed to clear prior stage3 resume" \
-                    "snapshots; continuing stage3 handoff"
-            fi
-        fi
-        exit "${handoff_rc}"
+        handoff_resume_stage --upload-binpkgs "${stage_dir}" "${profile}" \
+            "${resume_id}" "stage3" "${prior_stages[@]}"
     fi
 
     unmount_binary_packages_chroot \
@@ -415,16 +416,9 @@ handle_build_timeout() {
             "build timeout"
     unmount_repos \
         || log_warn "Failed to unmount ebuild repositories after build timeout"
-
     if (( no_resume_save == 1 )); then
-        log_error "Final attempt timed out; skipping resume snapshot upload"
-        if [[ -n "${resume_id}" ]]; then
-            if ! clear_resume_stage "${profile}" "${resume_id}" \
-                "stage3" "${prior_stages[@]}"; then
-                log_warn "Failed to clear stage3 resume snapshot for" \
-                    "${profile} (${resume_id}); continuing timeout cleanup"
-            fi
-        fi
+        _cleanup_final_attempt_timeout "${profile}" "${resume_id}" \
+            "" "stage3" "${prior_stages[@]}"
     fi
 
     local upload_rc=0
@@ -444,22 +438,14 @@ handle_build_timeout() {
 }
 
 handle_build_failure() {
-    local stage_dir="${1}"
-    local profile="${2}"
-    local resume_id="${3}"
-    local exit_code="${4}"
+    local stage_dir="${1}" profile="${2}" resume_id="${3}" exit_code="${4}"
     shift 4
-    local -a prior_stages=("${@}")
-
     log_warn "Build failed with exit code ${exit_code};" \
         "uploading built packages"
-    if [[ -n "${resume_id}" ]]; then
-        if ! clear_resume_stage "${profile}" "${resume_id}" \
-            "stage3" "${prior_stages[@]}"; then
-            log_warn "Failed to clear stage3 resume snapshot for" \
-                "${profile} (${resume_id}); continuing failure cleanup"
-        fi
-    fi
+    local warn_msg="Failed to clear stage3 resume snapshot for"
+    warn_msg+=" ${profile} (${resume_id}); continuing failure cleanup"
+    _clear_resume_stages_warn "${profile}" "${resume_id}" "${warn_msg}" \
+        "stage3" "${@}"
     upload_mounted_binary_packages "${stage_dir}" "${profile}" \
         || log_warn "Failed to upload built binary packages after build failure"
     unmount_binary_packages \
