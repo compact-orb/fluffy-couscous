@@ -385,10 +385,10 @@ handle_build_timeout() {
     local no_resume_save="${5:-0}"
 
     log_warn "Build timed out (${timeout} budget)"
-    unmount_binary_packages_chroot
-    unmount_repos
 
     if [[ -n "${resume_id}" ]] && (( no_resume_save == 0 )); then
+        unmount_binary_packages_chroot || exit 1
+        unmount_repos || exit 1
         local handoff_rc=0
         _upload_binpkgs_with_publish "${stage_dir}" "${profile}" \
             "Resume stage publish" \
@@ -396,6 +396,12 @@ handle_build_timeout() {
             "stage3" || handoff_rc="${?}"
         exit "${handoff_rc}"
     fi
+
+    unmount_binary_packages_chroot \
+        || log_warn "Failed to unmount chroot binary packages after" \
+            "build timeout"
+    unmount_repos \
+        || log_warn "Failed to unmount ebuild repositories after build timeout"
 
     if (( no_resume_save == 1 )); then
         log_error "Final attempt timed out; skipping resume snapshot upload"
@@ -418,7 +424,8 @@ handle_build_timeout() {
         fi
         exit "${upload_rc}"
     fi
-    unmount_binary_packages
+    unmount_binary_packages \
+        || log_warn "Failed to unmount binary packages after build timeout"
     exit 124
 }
 
