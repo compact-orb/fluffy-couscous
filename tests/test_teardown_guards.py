@@ -895,6 +895,150 @@ install_secureboot_keys() {{
                 self.assertIn("Usage:", res.stderr)
                 self.assertNotIn("unbound variable", res.stderr)
 
+    def test_clear_resume_stages_warn_guards_empty_and_failures(self) -> None:
+        logging_sh = REPO_ROOT / "lib" / "common" / "logging.sh"
+        lifecycle_sh = REPO_ROOT / "lib" / "build" / "lifecycle.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            events_log = Path(tmp) / "events.log"
+            script = f"""
+source "{logging_sh}"
+source "{lifecycle_sh}"
+clear_rc=0
+clear_resume_stage() {{
+    local IFS=' '
+    printf "clear %s\\n" "$*" >> "{events_log}"
+    return "${{clear_rc}}"
+}}
+_clear_resume_stages_warn "prof" "" "should-not-warn-empty-id" "stage1"
+_clear_resume_stages_warn "prof" "rid-1" "should-not-warn-empty-stages"
+_clear_resume_stages_warn "prof" "rid-1" "should-not-warn-ok" "stage1" "seed"
+clear_rc=1
+_clear_resume_stages_warn "prof" "rid-2" "warn-on-clear-fail" "stage3"
+printf "survived=1\\n"
+"""
+            res = _run_bash(script)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("survived=1", res.stdout)
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                events,
+                [
+                    "clear prof rid-1 stage1 seed",
+                    "clear prof rid-2 stage3",
+                ],
+            )
+            self.assertNotIn("should-not-warn", res.stderr)
+            self.assertIn("warn-on-clear-fail", res.stderr)
+
+    def test_cleanup_final_attempt_timeout_logs_and_clears(self) -> None:
+        logging_sh = REPO_ROOT / "lib" / "common" / "logging.sh"
+        lifecycle_sh = REPO_ROOT / "lib" / "build" / "lifecycle.sh"
+        cases = (
+            ("bootstrap_ok", "rid-1", "Stage 1 build", "stage1", 0),
+            ("bootstrap_clear_fail", "rid-1", "Stage 1 build", "stage1", 1),
+            ("build_clear_fail", "rid-2", "", "stage3", 1),
+            ("empty_resume_id", "", "Seed update", "seed-update", 0),
+        )
+        for label, resume_id, phase_label, stage, clear_rc in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    events_log = Path(tmp) / "events.log"
+                    script = f"""
+source "{logging_sh}"
+source "{lifecycle_sh}"
+clear_resume_stage() {{
+    local IFS=' '
+    printf "clear %s\\n" "$*" >> "{events_log}"
+    return {clear_rc}
+}}
+_cleanup_final_attempt_timeout "prof" "{resume_id}" "{phase_label}" \\
+    "{stage}" "seed-ready"
+printf "done=1\\n"
+"""
+                    res = _run_bash(script)
+                    self.assertEqual(res.returncode, 0, msg=res.stderr)
+                    self.assertIn("done=1", res.stdout)
+                    if phase_label:
+                        self.assertIn(
+                            f"Final attempt timed out during {phase_label};",
+                            res.stderr,
+                        )
+                    else:
+                        self.assertIn(
+                            "Final attempt timed out; skipping resume",
+                            res.stderr,
+                        )
+                    events = (
+                        events_log.read_text(encoding="utf-8").splitlines()
+                        if events_log.exists()
+                        else []
+                    )
+                    if resume_id:
+                        expected_clear = (
+                            f"clear prof {resume_id} {stage} seed-ready"
+                        )
+                        self.assertEqual(events, [expected_clear])
+                    else:
+                        self.assertEqual(events, [])
+                    if resume_id and clear_rc != 0:
+                        self.assertIn(
+                            f"Failed to clear {stage} resume snapshot for",
+                            res.stderr,
+                        )
+
+    def test_handoff_resume_stage_and_bootstrap_delegation(self) -> None:
+        logging_sh = REPO_ROOT / "lib" / "common" / "logging.sh"
+        lifecycle_sh = REPO_ROOT / "lib" / "build" / "lifecycle.sh"
+        cases = (
+            ("ok_with_prior", 0, 0, ("seed-update",), 0),
+            ("clear_fail_nonfatal", 0, 1, ("stage1", "seed-ready"), 0),
+            ("ok_no_prior", 0, 0, (), 0),
+            ("publish_fail", 1, 0, ("seed-update",), 1),
+        )
+        for label, pub_rc, clr_rc, priors, expected_rc in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    events_log = Path(tmp) / "events.log"
+                    prior_args = " ".join(f'"{p}"' for p in priors)
+                    script = f"""
+source "{logging_sh}"
+source "{lifecycle_sh}"
+publish_resume_stage() {{
+    local IFS=' '
+    printf "publish %s\\n" "$*" >> "{events_log}"
+    return {pub_rc}
+}}
+clear_resume_stage() {{
+    local IFS=' '
+    printf "clear %s\\n" "$*" >> "{events_log}"
+    return {clr_rc}
+}}
+handoff_resume_stage "/tmp/dir" "prof" "rid-9" "seed-ready" {prior_args}
+"""
+                    res = _run_bash(script)
+                    self.assertEqual(
+                        res.returncode, expected_rc, msg=res.stderr
+                    )
+                    events = events_log.read_text(encoding="utf-8").splitlines()
+                    expected = ["publish /tmp/dir prof rid-9 seed-ready"]
+                    if pub_rc == 0 and priors:
+                        expected.append(
+                            "clear prof rid-9 " + " ".join(priors)
+                        )
+                    self.assertEqual(events, expected)
+                    if pub_rc == 0 and clr_rc != 0 and priors:
+                        self.assertIn(
+                            "continuing seed-ready handoff", res.stderr
+                        )
+
+        bootstrap_text = BOOTSTRAP_SH.read_text(encoding="utf-8")
+        self.assertNotIn("publish_resume_stage", bootstrap_text)
+        self.assertNotIn("clear_resume_stage", bootstrap_text)
+        self.assertEqual(bootstrap_text.count("handoff_resume_stage"), 2)
+
+        lifecycle_text = lifecycle_sh.read_text(encoding="utf-8")
+        self.assertEqual(lifecycle_text.count("clear_resume_stage "), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

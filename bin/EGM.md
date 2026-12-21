@@ -55,8 +55,11 @@ for teardown; `sync-overlay.sh` sources the lightweight `../lib/core.sh` facade
     searches resume stages in order `stage3`, `stage3-init`, `stage1`,
     `seed-ready`, `seed-update`. Both `seed-ready` and `stage3-init`
     checkpoints trigger only when `RESUME_ID` is set, `NO_RESUME_SAVE=0`, and
-    10 minutes or less remain (`! has_enough_timeout 600`); otherwise execution
-    continues directly into the next phase in the same attempt. Early-phase
+    10 minutes or less remain (`! has_enough_timeout 600`), delegating
+    snapshot publish, non-fatal prior-stage clearing, and exit handling to
+    `handoff_resume_stage` in `lib/build/lifecycle.sh` (with `unmount_repos`
+    before `seed-ready`); otherwise execution continues directly into the next
+    phase in the same attempt. Early-phase
     timeouts and failures (`seed-update`, `stage1`) delegate to
     `handle_bootstrap_timeout` and `handle_bootstrap_failure`; Phase 3
     mount/key setup delegates to `prepare_stage3_mounts_and_keys`, and Phase 3

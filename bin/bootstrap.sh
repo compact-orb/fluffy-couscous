@@ -213,14 +213,8 @@ if [[ "${resume_phase}" != "stage3" && \
             log_info "Seed update finished with <= 10m remaining;" \
                 "uploading seed-ready snapshot and stopping."
             unmount_repos
-            publish_resume_stage "${SEED_DIR}" "${PROFILE}" \
-                "${RESUME_ID}" "seed-ready" || exit 1
-            if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-                "seed-update"; then
-                log_warn "Failed to clear seed-update resume snapshot;" \
-                    "continuing seed-ready handoff"
-            fi
-            exit 0
+            handoff_resume_stage "${SEED_DIR}" "${PROFILE}" \
+                "${RESUME_ID}" "seed-ready" "seed-update"
         fi
     fi
 
@@ -278,14 +272,9 @@ if [[ "${resume_phase}" != "stage3" && \
         ! has_enough_timeout 600; then
         log_info "Stage 1 finished with <= 10m remaining;" \
             "uploading stage3-init snapshot and stopping."
-        publish_resume_stage "${STAGE_DIR}" "${PROFILE}" \
-            "${RESUME_ID}" "stage3-init" || exit 1
-        if ! clear_resume_stage "${PROFILE}" "${RESUME_ID}" \
-            "stage1" "seed-ready" "seed-update"; then
-            log_warn "Failed to clear prior stage1 resume snapshots;" \
-                "continuing stage3-init handoff"
-        fi
-        exit 0
+        handoff_resume_stage "${STAGE_DIR}" "${PROFILE}" \
+            "${RESUME_ID}" "stage3-init" \
+            "stage1" "seed-ready" "seed-update"
     fi
 fi
 
