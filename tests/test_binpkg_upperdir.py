@@ -191,26 +191,77 @@ class TestBinpkgUpperdir(unittest.TestCase):
         )
         self.assertEqual(mode, "sync")
 
-    def test_cli_invocation_prints_mode_and_writes_lists(self) -> None:
-        (self.upper / "Packages").write_text("IDX\n", encoding="utf-8")
-        (self.upper / "a.gpkg.tar").write_text("A", encoding="utf-8")
-        proc = subprocess.run(
+    def _run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
             [
                 sys.executable,
                 str(REPO_ROOT / "lib" / "binpkg_upperdir.py"),
-                str(self.upper),
-                str(self.lower),
-                str(self.upload_list),
-                str(self.delete_list),
+                *args,
             ],
             capture_output=True,
             text=True,
             check=False,
         )
+
+    def test_cli_invocation_prints_mode_and_writes_lists(self) -> None:
+        (self.upper / "Packages").write_text("IDX\n", encoding="utf-8")
+        (self.upper / "a.gpkg.tar").write_text("A", encoding="utf-8")
+        proc = self._run_cli(
+            str(self.upper),
+            str(self.lower),
+            str(self.upload_list),
+            str(self.delete_list),
+        )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertEqual(proc.stdout.strip(), "copy_both")
         self.assertEqual(self._read_lines(self.upload_list), ["a.gpkg.tar"])
         self.assertEqual(self._read_lines(self.delete_list), [])
+
+    def test_cli_help_flags_exit_zero_and_document_arguments(self) -> None:
+        short_proc = self._run_cli("-h")
+        long_proc = self._run_cli("--help")
+        self.assertEqual(short_proc.returncode, 0, msg=short_proc.stderr)
+        self.assertEqual(long_proc.returncode, 0, msg=long_proc.stderr)
+        self.assertEqual(short_proc.stderr, "")
+        self.assertEqual(long_proc.stderr, "")
+        self.assertEqual(short_proc.stdout, long_proc.stdout)
+        for token in (
+            "usage:",
+            "upperdir",
+            "lowerdir",
+            "upload_list",
+            "delete_list",
+            "copy_both",
+            "delta_delete",
+        ):
+            self.assertIn(token, short_proc.stdout)
+
+    def test_cli_rejects_missing_unknown_and_extra_arguments(self) -> None:
+        cases = (
+            (),
+            ("--unknown",),
+            ("-x",),
+            (
+                str(self.upper),
+                str(self.lower),
+                str(self.upload_list),
+                str(self.delete_list),
+                "extra",
+            ),
+        )
+        for argv in cases:
+            with self.subTest(argv=argv):
+                proc = self._run_cli(*argv)
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(proc.stdout, "")
+                self.assertIn("usage:", proc.stderr)
+
+    def test_cli_accepts_empty_optional_arguments(self) -> None:
+        (self.upper / "Packages").write_text("IDX\n", encoding="utf-8")
+        proc = self._run_cli(str(self.upper), "", "", "")
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "copy_packages_only")
+        self.assertEqual(proc.stderr, "")
 
 
 if __name__ == "__main__":

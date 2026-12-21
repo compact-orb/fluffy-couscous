@@ -370,22 +370,40 @@ run_offline_tests() {
     ./tests/test_sparse_packaging.sh
 }
 
+usage() {
+    cat <<'EOF'
+Usage: ./lint.sh [options]
+
+Run offline lint, style, shell invariant, workflow YAML, and test checks for
+fluffy-couscous.
+
+Options:
+  --help, -h   Show this help message and exit
+  --lint-only  Run only static lint, style, invariant, and YAML checks
+
+Exit codes:
+  0  All selected checks passed
+  1  Check failed, required tool missing, or invalid option
+EOF
+}
+
 main() {
     cd "${REPO_ROOT}"
 
     local lint_only=0
     while (( ${#} > 0 )); do
         case "${1}" in
+            -h|--help)
+                usage
+                exit 0
+                ;;
             --lint-only)
                 lint_only=1
                 shift
                 ;;
-            --help)
-                echo "Usage: ./lint.sh [--lint-only]"
-                exit 0
-                ;;
             *)
                 echo "ERROR: Unknown option: ${1}" >&2
+                usage >&2
                 exit 1
                 ;;
         esac
