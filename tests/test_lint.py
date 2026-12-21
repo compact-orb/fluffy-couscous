@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for check_style_rules in lint.sh."""
+"""Unit tests for lint.sh checks."""
 
 from __future__ import annotations
 
@@ -381,6 +381,132 @@ class TestLintShellInvariants(unittest.TestCase):
         res = self._run_invariants()
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         self.assertIn("Shell invariant checks passed for 3 files.", res.stdout)
+
+    def test_rejects_multiline_common_sh_exit_trap_overwrite(self) -> None:
+        self._write_fixture(
+            "bin/multiline-trap.sh",
+            "#!/usr/bin/env bash\n"
+            "required_commands=()\n"
+            'source "$(realpath \\\n'
+            '    "$(dirname "$(realpath "${BASH_SOURCE[0]}")")'
+            '/../lib/common.sh")"\n'
+            "check_required_commands\n"
+            "cleanup() { :; }\n"
+            "trap cleanup EXIT\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "bin/multiline-trap.sh:7: top-level EXIT trap overwrites"
+            " lib/common.sh; use register_exit_hook",
+            res.stderr,
+        )
+
+    def test_continuation_resets_on_comments_blanks_heredocs_and_quotes(
+        self,
+    ) -> None:
+        self._write_fixture(
+            "bin/standalone-breaks.sh",
+            "#!/usr/bin/env bash\n"
+            "echo source \\\n"
+            "# comment resets continuation\n"
+            "lib/common.sh\n"
+            "echo source \\\n"
+            "\n"
+            "lib/common.sh\n"
+            "cat <<'EOF'\n"
+            "source \\\n"
+            "lib/common.sh\n"
+            "EOF\n"
+            "msg='source \\\n"
+            "lib/common.sh'\n"
+            "trap cleanup EXIT\n",
+        )
+        res = self._run_invariants()
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Shell invariant checks passed for 1 files.", res.stdout)
+
+    def test_rejects_unregistered_mktemp_and_sudo_mktemp_in_bin_and_lib(
+        self,
+    ) -> None:
+        self._write_fixture(
+            "bin/cli-leak.sh",
+            "#!/usr/bin/env bash\n"
+            'source "$(realpath \\\n'
+            '    "$(dirname "$(realpath "${BASH_SOURCE[0]}")")'
+            '/../lib/common.sh")"\n'
+            'tmp_file="$(mktemp)"\n'
+            'root_dir="$(sudo mktemp --directory)"\n',
+        )
+        self._write_fixture(
+            "lib/facade-leak.sh",
+            "do_work() {\n"
+            "    local tmp_file root_dir\n"
+            '    tmp_file="$(mktemp)"\n'
+            '    root_dir="$(sudo mktemp --directory)"\n'
+            "}\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "bin/cli-leak.sh:4: mktemp assignment 'tmp_file' is not "
+            "registered",
+            res.stderr,
+        )
+        self.assertIn(
+            "bin/cli-leak.sh:5: mktemp assignment 'root_dir' is not "
+            "registered",
+            res.stderr,
+        )
+        self.assertIn(
+            "lib/facade-leak.sh:3: mktemp assignment 'tmp_file' is not "
+            "registered",
+            res.stderr,
+        )
+        self.assertIn(
+            "lib/facade-leak.sh:4: mktemp assignment 'root_dir' is not "
+            "registered",
+            res.stderr,
+        )
+
+    def test_accepts_registered_bin_sudo_mktemp_and_standalone_scripts(
+        self,
+    ) -> None:
+        self._write_fixture(
+            "bin/cli-good.sh",
+            "#!/usr/bin/env bash\n"
+            'source "$(realpath \\\n'
+            '    "$(dirname "$(realpath "${BASH_SOURCE[0]}")")'
+            '/../lib/common.sh")"\n'
+            'sec_file="$(mktemp)"\n'
+            'register_secret_temp_file "${sec_file}"\n'
+            "# lint: allow-untracked-mktemp (owned by exit hook)\n"
+            'root_dir="$(sudo mktemp --directory)"\n',
+        )
+        self._write_fixture(
+            "bin/standalone-mktemp.sh",
+            "#!/usr/bin/env bash\n"
+            'tmp_dir="$(mktemp --directory)"\n'
+            'root_dir="$(sudo mktemp --directory)"\n'
+            'trap \'rm --force --recursive "${tmp_dir}" "${root_dir}"\' EXIT\n',
+        )
+        res = self._run_invariants()
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Shell invariant checks passed for 2 files.", res.stdout)
+
+
+class TestLintShellSyntaxAndLint(unittest.TestCase):
+    """Exercise check_shell_syntax_and_lint prerequisite checks in lint.sh."""
+
+    def test_missing_shellcheck_reports_clear_error(self) -> None:
+        script = (
+            f'source "{LINT_SH}"\n'
+            'PATH=""\n'
+            "check_shell_syntax_and_lint\n"
+        )
+        res = run_bash(script, strict=True)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("ERROR: shellcheck is required", res.stderr)
 
 
 if __name__ == "__main__":

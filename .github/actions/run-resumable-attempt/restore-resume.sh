@@ -60,6 +60,7 @@ case "${MODE}" in
 esac
 
 if (( prewarm_binpkgs == 1 )); then
+    # lint: allow-untracked-mktemp (cleanup_resume_restore)
     prewarm_binpkgs_dir="$(sudo mktemp --directory --tmpdir="/tmp" \
         "fluffy-binpkgs.XXXXXX")"
     prewarm_binary_packages_mount "${repo_profile}" "${prewarm_binpkgs_dir}"
