@@ -23,6 +23,11 @@ collect_shell_scripts() {
 }
 
 check_shell_syntax_and_lint() {
+    if ! command -v shellcheck >/dev/null 2>&1; then
+        echo "ERROR: shellcheck is required" >&2
+        return 1
+    fi
+
     local -a scripts=()
     local script
     while IFS= read -r -d '' script; do
@@ -161,7 +166,7 @@ top_trap_exit_re = re.compile(
 func_start_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\(\)\s*\{")
 mktemp_assign_re = re.compile(
     r"^\s*(?:(?:local|declare|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)="
-    r"['\"]?\$\(\s*mktemp\b"
+    r"['\"]?\$\(\s*(?:sudo\s+)?mktemp\b"
 )
 temp_reg_re = re.compile(
     r"\bregister_(?:temp_path|secret_temp_file|secret_temp_dir)\s+"
@@ -171,10 +176,10 @@ exempt_marker = "lint: allow-untracked-mktemp"
 
 for path in shell_files:
     rel_path = path.as_posix().lstrip("./")
-    is_lib_module = rel_path.startswith(("lib/common/", "lib/build/"))
     lines = path.read_text(encoding="utf-8").splitlines()
     heredoc_end = None
     in_single_quote = False
+    logical_line = ""
     declares_req_line = None
     calls_req_check = False
     sources_common = False
@@ -186,49 +191,59 @@ for path in shell_files:
 
     for lineno, line in enumerate(lines, start=1):
         if heredoc_end is not None:
+            logical_line = ""
             if line.strip() == heredoc_end:
                 heredoc_end = None
             continue
 
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
+            logical_line = ""
             continue
 
         if not in_single_quote:
+            continues = (len(line) - len(line.rstrip("\\"))) % 2 == 1
+            logical_line += line[:-1] if continues else line
             if declares_req_line is None and req_decl_re.search(line):
                 declares_req_line = lineno
             if req_call_re.search(line):
                 calls_req_check = True
-            if source_common_re.search(line):
+            if source_common_re.search(logical_line):
                 sources_common = True
             if top_trap_exit_re.search(line):
                 trap_exit_lines.append(lineno)
-            if is_lib_module:
-                if func_start_re.match(line):
-                    scope_id = next_scope_id
-                    next_scope_id += 1
-                elif line.startswith("}"):
-                    scope_id = 0
-                mk_match = mktemp_assign_re.match(line)
-                if mk_match:
-                    prev_line = lines[lineno - 2] if lineno >= 2 else ""
-                    if (
-                        exempt_marker not in line
-                        and exempt_marker not in prev_line
-                    ):
-                        mktemp_assigns.append(
-                            (scope_id, lineno, mk_match.group(1))
-                        )
-                for reg_match in temp_reg_re.finditer(line):
-                    temp_regs.append((scope_id, lineno, reg_match.group(1)))
+            if func_start_re.match(line):
+                scope_id = next_scope_id
+                next_scope_id += 1
+            elif line.startswith("}"):
+                scope_id = 0
+            mk_match = mktemp_assign_re.match(line)
+            if mk_match:
+                prev_line = lines[lineno - 2] if lineno >= 2 else ""
+                if (
+                    exempt_marker not in line
+                    and exempt_marker not in prev_line
+                ):
+                    mktemp_assigns.append(
+                        (scope_id, lineno, mk_match.group(1))
+                    )
+            for reg_match in temp_reg_re.finditer(line):
+                temp_regs.append((scope_id, lineno, reg_match.group(1)))
+            if not continues:
+                logical_line = ""
+        else:
+            logical_line = ""
 
         if line.count("'") % 2 == 1:
             in_single_quote = not in_single_quote
+            if in_single_quote:
+                logical_line = ""
 
         if not in_single_quote:
             match = heredoc_re.search(line)
             if match:
                 heredoc_end = match.group(1)
+                logical_line = ""
 
     if declares_req_line is not None and not calls_req_check:
         errors.append(
@@ -244,21 +259,22 @@ for path in shell_files:
                 " lib/common.sh; use register_exit_hook"
             )
 
-    for assign_scope, assign_line, var_name in mktemp_assigns:
-        registered = any(
-            reg_scope == assign_scope
-            and reg_var == var_name
-            and reg_line > assign_line
-            and (assign_scope != 0 or reg_line <= assign_line + 10)
-            for reg_scope, reg_line, reg_var in temp_regs
-        )
-        if not registered:
-            errors.append(
-                f"{path}:{assign_line}: mktemp assignment '{var_name}' is not "
-                "registered; call register_temp_path/"
-                "register_secret_temp_{file,dir} or add "
-                "'# lint: allow-untracked-mktemp'"
+    if rel_path.startswith("lib/") or sources_common:
+        for assign_scope, assign_line, var_name in mktemp_assigns:
+            registered = any(
+                reg_scope == assign_scope
+                and reg_var == var_name
+                and reg_line > assign_line
+                and (assign_scope != 0 or reg_line <= assign_line + 10)
+                for reg_scope, reg_line, reg_var in temp_regs
             )
+            if not registered:
+                errors.append(
+                    f"{path}:{assign_line}: mktemp assignment '{var_name}'"
+                    " is not registered; call register_temp_path/"
+                    "register_secret_temp_{file,dir} or add "
+                    "'# lint: allow-untracked-mktemp'"
+                )
 
 if errors:
     for err in errors[:50]:
