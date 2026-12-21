@@ -9,7 +9,9 @@ blueprints here alongside user-facing [`README.md`](./README.md)).
 A full lifecycle starts with [`bin/bootstrap.sh`](./bin/bootstrap.sh) fetching
 an upstream Gentoo or custom project `stage3` seed, compiling a Stage 1
 toolchain inside the seed chroot via [`bin/build.py`](./bin/build.py), and
-rebuilding `@system` into a signed `stage3-<profile>.tar.zst` on BunnyCDN S3.
+rebuilding `@system` into a versioned `stages/<profile_slug>/<version>/`
+archive with a `.sig` file and clearsigned `stage3-<profile_slug>.latest.asc`
+pointer on BunnyCDN S3.
 From there, [`bin/update.sh`](./bin/update.sh) refreshes `@system` and
 republishes `stage3`, [`bin/build.sh`](./bin/build.sh) compiles profile package
 sets into an OverlayFS-backed S3 binary package host, and four target builders
@@ -184,7 +186,9 @@ flowchart TD
   directories, loop devices, LUKS2 `/dev/mapper/root`,
   Btrfs/FAT32/OverlayFS/rclone FUSE mounts, and `/btrfs.img` + `/mnt/btrfs`
   resume images.
-- Reads/writes BunnyCDN S3 (`stage3-*.tar.zst(.sig)`, `binpkgs/<profile>/`,
+- Reads/writes BunnyCDN S3 (`stages/<profile_slug>/<version>/` archives and
+  `.sig` files, clearsigned `stage3-<profile_slug>.latest.asc` pointers with
+  legacy root `stage3-<profile_slug>.tar.zst` fallback, `binpkgs/<profile>/`,
   `resumes/`, `logs/`), uploads signed release images to `storage.to` (`7d`
   expiry), and pushes/PRs GitHub overlay forks via `sync.yml`.
 - `bin/install.sh` destructively wipes and repartitions the target
