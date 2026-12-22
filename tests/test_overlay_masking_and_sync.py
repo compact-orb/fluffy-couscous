@@ -1297,6 +1297,103 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
                 self.assertIn(expected_var, res.stderr)
                 self.assertIn(expected_val, res.stderr)
 
+    def test_special_char_sensitive_paths_open_pr_and_sanitize_body(
+        self,
+    ) -> None:
+        cases = (
+            (
+                "double_quote",
+                'profiles/marker"test',
+                'profiles/marker"test',
+            ),
+            (
+                "backslash",
+                r"eclass/test\file.eclass",
+                r"eclass/test\file.eclass",
+            ),
+            (
+                "newline",
+                "profiles/line1\n- injected",
+                r"profiles/line1\n- injected",
+            ),
+            (
+                "backtick_and_control",
+                "profiles/bad`tick\r\t\x07file",
+                r"profiles/bad\x60tick\r\t?file",
+            ),
+        )
+        for label, rel_path, expected_display in cases:
+            with self.subTest(case=label):
+                _git(self.work, "reset", "--hard", "--quiet", self.base_sha)
+                _git(self.work, "clean", "-fd", "--quiet")
+                sens_sha = _commit_file(
+                    self.work, rel_path, "# test\n", f"add {label}"
+                )
+                _git(
+                    self.work,
+                    "push",
+                    "--force",
+                    "--quiet",
+                    "upstream",
+                    "master",
+                )
+                if self.gh_log.exists():
+                    self.gh_log.unlink()
+                self.gh_state.write_text(
+                    json.dumps({"open_pr": ""}), encoding="utf-8"
+                )
+
+                self._run_sync("guru")
+
+                fork_head = _git(
+                    self.fork_bare, "rev-parse", "refs/heads/master"
+                )
+                sync_head = _git(
+                    self.fork_bare,
+                    "rev-parse",
+                    "refs/heads/sync/upstream-master",
+                )
+                self.assertEqual(fork_head, self.base_sha)
+                self.assertEqual(sync_head, sens_sha)
+
+                gh_calls = self._gh_calls()
+                self.assertEqual(len(gh_calls), 2)
+                self.assertEqual(gh_calls[1][:2], ["pr", "create"])
+                body = gh_calls[1][gh_calls[1].index("--body") + 1]
+                self.assertIn(f"- `{expected_display}`\n", body)
+                list_lines = [
+                    line
+                    for line in body.splitlines()
+                    if line.startswith("- ")
+                ]
+                self.assertEqual(len(list_lines), 1)
+                self.assertEqual(list_lines[0].count("`"), 2)
+                self.assertFalse(
+                    any(
+                        ord(ch) < 32 or ord(ch) == 127
+                        for ch in list_lines[0]
+                    )
+                )
+
+        # Normal non-sensitive commits still sync directly without a PR.
+        _git(self.work, "reset", "--hard", "--quiet", self.base_sha)
+        _git(self.work, "clean", "-fd", "--quiet")
+        normal_sha = _commit_file(
+            self.work,
+            "app-misc/normal/normal-1.0.ebuild",
+            "EAPI=8\n",
+            "add normal package",
+        )
+        _git(self.work, "push", "--force", "--quiet", "upstream", "master")
+        if self.gh_log.exists():
+            self.gh_log.unlink()
+
+        self._run_sync("guru")
+
+        fork_head = _git(self.fork_bare, "rev-parse", "refs/heads/master")
+        self.assertEqual(fork_head, normal_sha)
+        self.assertEqual(self._gh_calls(), [])
+
 
 class SyncWorkflowParallelTests(unittest.TestCase):
     """Verify concurrent execution and failure propagation in sync.yml."""

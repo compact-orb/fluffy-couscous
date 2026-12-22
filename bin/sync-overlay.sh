@@ -336,15 +336,16 @@ elif [[ "${FORK_SHA}" == "${UPSTREAM_SHA}" ]]; then
     exit 0
 fi
 
-CHANGED_PATHS_RAW="$(
-    git diff --name-only --no-renames "${FORK_SHA}" "${UPSTREAM_SHA}"
-)"
 MATCHED_PATHS=()
-while IFS= read -r changed_path; do
+while IFS= read -r -d '' changed_path; do
     if [[ -n "${changed_path}" ]] && is_sensitive_path "${changed_path}"; then
         MATCHED_PATHS+=("${changed_path}")
     fi
-done <<< "${CHANGED_PATHS_RAW}"
+done < <(
+    git diff --name-only --no-renames -z "${FORK_SHA}" "${UPSTREAM_SHA}"
+)
+diff_pid=$!
+wait "${diff_pid}"
 
 if (( ${#MATCHED_PATHS[@]} == 0 )); then
     printf 'No allowlisted, eclass/, metadata/, or profiles/ changes '
@@ -402,8 +403,15 @@ build_pr_body() {
     printf 'Profile Paths (%d)\n\n' "${total}"
 
     local idx
+    local safe_path
     for (( idx = 0; idx < shown; idx++ )); do
-        printf -- '- `%s`\n' "${MATCHED_PATHS[idx]}"
+        safe_path="${MATCHED_PATHS[idx]}"
+        safe_path="${safe_path//$'\n'/\\n}"
+        safe_path="${safe_path//$'\r'/\\r}"
+        safe_path="${safe_path//$'\t'/\\t}"
+        safe_path="${safe_path//[[:cntrl:]]/?}"
+        safe_path="${safe_path//\`/\\x60}"
+        printf -- '- `%s`\n' "${safe_path}"
     done
 
     if (( total > MAX_LISTED )); then
