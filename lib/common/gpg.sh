@@ -422,6 +422,48 @@ encrypt_resume_file() {
     fi
 }
 
+_check_decryption_status() {
+    local status_output="${1:-}"
+
+    awk '
+        $1 == "[GNUPG:]" && $2 == "BEGIN_DECRYPTION" { began = 1 }
+        $1 == "[GNUPG:]" && $2 == "DECRYPTION_OKAY" { okay = 1 }
+        END { exit (began && okay ? 0 : 1) }
+    ' <<< "${status_output}"
+}
+
+_gpg_validate_symmetric_header_file() {
+    local input_file="${1}"
+
+    python3 -c '
+import sys
+try:
+    with open(sys.argv[1], "rb") as fh:
+        b = fh.read(1)
+except OSError:
+    sys.exit(1)
+if not b or (b[0] & 0x80) == 0:
+    sys.exit(1)
+tag = (b[0] & 0x3F) if (b[0] & 0x40) else ((b[0] >> 2) & 0x0F)
+if tag not in (3, 18, 20):
+    sys.exit(1)
+' "${input_file}"
+}
+
+_gpg_stream_symmetric_packet() {
+    python3 -c '
+import os, sys
+b = os.read(0, 1)
+if not b or (b[0] & 0x80) == 0:
+    sys.exit(1)
+tag = (b[0] & 0x3F) if (b[0] & 0x40) else ((b[0] >> 2) & 0x0F)
+if tag not in (3, 18, 20):
+    sys.exit(1)
+os.write(1, b)
+os.execvp("cat", ["cat"])
+'
+}
+
 decrypt_resume_file() {
     local input_file="${1:-}"
     local output_file="${2:-}"
@@ -435,27 +477,61 @@ decrypt_resume_file() {
         return 1
     fi
 
+    if [[ "${input_file}" != "-" ]] \
+        && ! _gpg_validate_symmetric_header_file "${input_file}"; then
+        if [[ -n "${output_file}" && "${output_file}" != "-" ]]; then
+            _gpg_remove_path "${output_file}"
+        fi
+        log_error "Resume archive ${input_file} is not symmetrically encrypted"
+        return 1
+    fi
+
     local tmp_gnupg=""
     _create_resume_gnupghome tmp_gnupg || return 1
+
+    local status_file=""
+    status_file="$(mktemp --tmpdir "fluffy-gpg-status.XXXXXX")"
+    register_temp_path "${status_file}"
+    chmod 0600 "${status_file}"
 
     local -a out_args=()
     if [[ -n "${output_file}" && "${output_file}" != "-" ]]; then
         out_args=(--output "${output_file}" --yes)
     fi
-    local -a in_args=()
-    if [[ "${input_file}" != "-" ]]; then
-        in_args=(-- "${input_file}")
+
+    local header_rc=0
+    local gpg_rc=0
+    if [[ "${input_file}" == "-" ]]; then
+        local -a pipe_status=()
+        if _gpg_stream_symmetric_packet \
+            | gpg --batch --decrypt --homedir "${tmp_gnupg}" \
+                --no-symkey-cache "${out_args[@]}" --passphrase-fd 3 \
+                --pinentry-mode loopback --quiet --status-fd 4 \
+                3<<< "${RESUME_ENCRYPTION_KEY}" 4>"${status_file}"; then
+            pipe_status=("${PIPESTATUS[@]}")
+        else
+            pipe_status=("${PIPESTATUS[@]}")
+        fi
+        header_rc="${pipe_status[0]:-1}"
+        gpg_rc="${pipe_status[1]:-1}"
+    else
+        gpg --batch --decrypt --homedir "${tmp_gnupg}" --no-symkey-cache \
+            "${out_args[@]}" --passphrase-fd 3 --pinentry-mode loopback \
+            --quiet --status-fd 4 -- "${input_file}" \
+            3<<< "${RESUME_ENCRYPTION_KEY}" 4>"${status_file}" \
+            || gpg_rc="${?}"
     fi
 
-    local gpg_rc=0
-    gpg --batch --decrypt --homedir "${tmp_gnupg}" --no-symkey-cache \
-        "${out_args[@]}" --passphrase-fd 3 --pinentry-mode loopback \
-        --quiet "${in_args[@]}" 3<<< "${RESUME_ENCRYPTION_KEY}" \
-        || gpg_rc="${?}"
-
+    local status_output=""
+    if [[ -f "${status_file}" ]]; then
+        status_output="$(<"${status_file}")"
+    fi
+    _gpg_remove_path "${status_file}"
+    unregister_temp_path "${status_file}"
     cleanup_isolated_gnupghome "${tmp_gnupg}"
 
-    if (( gpg_rc != 0 )); then
+    if (( header_rc != 0 || gpg_rc != 0 )) \
+        || ! _check_decryption_status "${status_output}"; then
         if [[ -n "${output_file}" && "${output_file}" != "-" ]]; then
             _gpg_remove_path "${output_file}"
         fi

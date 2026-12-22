@@ -103,8 +103,10 @@ sourced individually with no load-time traps or `readonly` mutations.
     `RESUME_ENCRYPTION_KEY` via FD 3): `encrypt_resume_file(in, out)` (`-` for
     stdin/stdout; OpenPGP AEAD AES-256-OCB via `gpg --cipher-algo AES256
     --compress-algo none --force-ocb --symmetric`),
-    `decrypt_resume_file(in, [out])` (`-` for stdin/stdout; `gpg --decrypt`
-    supporting both AEAD OCB and legacy CFB archives).
+    `decrypt_resume_file(in, [out])` (`-` for stdin/stdout; validates leading
+    OpenPGP symmetric packet header tags 3/18/20 before stdout, enforces
+    `--status-fd` `BEGIN_DECRYPTION` + `DECRYPTION_OKAY`, removes partial output
+    files on failure, and supports both AEAD OCB and legacy CFB archives).
 - **Validators & profile/package resolvers (`lib/common/validate.sh`)**:
   - `validate_path_segment`, `validate_non_negative_integer`,
     `validate_username`, `validate_relative_path`, `validate_package_atoms`,
