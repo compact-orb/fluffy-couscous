@@ -48,6 +48,7 @@ EXPECTED_UNMASKED = {
     "dev-python/icoextract::guru",
     "dev-vcs/fvs2::guru",
     "games-util/bottles::guru",
+    "games-util/chiaki-ng::guru",
     "games-util/umu-launcher::guru",
     "media-gfx/vkbasalt-cli::guru",
     "games-util/steam-launcher::steam-overlay",
