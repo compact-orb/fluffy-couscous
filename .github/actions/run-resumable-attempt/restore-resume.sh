@@ -12,6 +12,7 @@ required_commands=(
     "mount"
     "mv"
     "rm"
+    "sha256sum"
     "sleep"
     "sudo"
     "tar"
@@ -79,16 +80,15 @@ s3_rclone_copy_files ":s3:${S3_BUCKET_NAME}/resumes" /tmp/resume \
     "${sig_filename}"
 
 verify_fifo="/tmp/resume/verify.fifo"
-resume_attempt=1
+verify_hash_file="/tmp/resume/verified.sha256"
 resume_max_attempts="${RESUME_MAX_ATTEMPTS:-3}"
+resume_attempt=1
 resume_delay="${RESUME_RETRY_DELAY:-5}"
-resume_restored=0
+resume_verified=0
+verified_sha256=""
 
 while (( resume_attempt <= resume_max_attempts )); do
-    sudo rm --force --recursive /tmp/resume-extract
-    sudo mkdir --parents /tmp/resume-extract
-    sudo chmod 0700 /tmp/resume-extract
-    rm --force "${verify_fifo}"
+    rm --force "${verify_fifo}" "${verify_hash_file}"
     mkfifo --mode=0600 "${verify_fifo}"
 
     verify_file "/tmp/resume/${sig_filename}" - \
@@ -98,9 +98,7 @@ while (( resume_attempt <= resume_max_attempts )); do
     pipe_status=()
     if s3_rclone cat ":s3:${S3_BUCKET_NAME}/resumes/${image_filename}" \
         | tee "${verify_fifo}" \
-        | decrypt_resume_file - \
-        | sudo tar --directory="/tmp/resume-extract" --extract --file="-" \
-            --sparse --use-compress-program="zstd --threads=0"; then
+        | sha256sum > "${verify_hash_file}"; then
         pipe_status=("${PIPESTATUS[@]}")
     else
         pipe_status=("${PIPESTATUS[@]}")
@@ -122,17 +120,98 @@ while (( resume_attempt <= resume_max_attempts )); do
     verify_rc=0
     wait "${verify_pid}" || verify_rc="${?}"
 
-    if (( pipeline_failed == 0 && verify_rc == 0 )) \
-        && sudo test -f /tmp/resume-extract/btrfs.img \
-        && ! sudo test -L /tmp/resume-extract/btrfs.img; then
-        resume_restored=1
-        break
+    if (( pipeline_failed == 0 && verify_rc == 0 )); then
+        verified_sha256=""
+        if [[ -f "${verify_hash_file}" ]]; then
+            IFS=" " read -r verified_sha256 _ < "${verify_hash_file}" || true
+        fi
+        if [[ "${verified_sha256}" =~ ^[0-9a-f]{64}$ ]]; then
+            resume_verified=1
+            break
+        fi
     fi
 
     # Fail closed immediately on signature failure for a complete stream.
     if (( pipeline_failed == 0 && verify_rc != 0 )); then
         log_error "Resume snapshot signature verification failed"
         exit 1
+    fi
+
+    if (( resume_attempt < resume_max_attempts )); then
+        log_warn \
+            "Resume verify attempt ${resume_attempt}/${resume_max_attempts}" \
+            "failed; retrying in ${resume_delay}s"
+        if (( resume_delay > 0 )); then
+            sleep "${resume_delay}"
+        fi
+        resume_delay=$(( resume_delay * 2 ))
+    fi
+    resume_attempt=$(( resume_attempt + 1 ))
+done
+
+if (( resume_verified == 0 )); then
+    log_error "Resume snapshot signature verification failed"
+    exit 1
+fi
+
+hash_fifo="/tmp/resume/hash.fifo"
+extract_hash_file="/tmp/resume/extract.sha256"
+resume_attempt=1
+resume_delay="${RESUME_RETRY_DELAY:-5}"
+resume_restored=0
+
+while (( resume_attempt <= resume_max_attempts )); do
+    sudo rm --force --recursive /tmp/resume-extract
+    sudo mkdir --parents /tmp/resume-extract
+    sudo chmod 0700 /tmp/resume-extract
+    rm --force "${hash_fifo}" "${extract_hash_file}"
+    mkfifo --mode=0600 "${hash_fifo}"
+
+    sha256sum < "${hash_fifo}" > "${extract_hash_file}" &
+    hash_pid="${!}"
+
+    pipe_status=()
+    if s3_rclone cat ":s3:${S3_BUCKET_NAME}/resumes/${image_filename}" \
+        | tee "${hash_fifo}" \
+        | decrypt_resume_file - \
+        | sudo tar --directory="/tmp/resume-extract" --extract --file="-" \
+            --sparse --use-compress-program="zstd --threads=0"; then
+        pipe_status=("${PIPESTATUS[@]}")
+    else
+        pipe_status=("${PIPESTATUS[@]}")
+    fi
+
+    pipeline_failed=0
+    for rc in "${pipe_status[@]}"; do
+        if (( rc != 0 )); then
+            pipeline_failed=1
+            break
+        fi
+    done
+
+    # Unblock background sha256sum if tee failed before opening FIFO.
+    if (( pipeline_failed != 0 )); then
+        kill "${hash_pid}" 2> /dev/null || true
+    fi
+
+    hash_rc=0
+    wait "${hash_pid}" || hash_rc="${?}"
+
+    if (( pipeline_failed == 0 && hash_rc == 0 )); then
+        extract_sha256=""
+        if [[ -f "${extract_hash_file}" ]]; then
+            IFS=" " read -r extract_sha256 _ < "${extract_hash_file}" || true
+        fi
+        if [[ "${extract_sha256}" != "${verified_sha256}" ]]; then
+            sudo rm --force --recursive /tmp/resume-extract
+            log_error "Resume snapshot digest changed after verification"
+            exit 1
+        fi
+        if sudo test -f /tmp/resume-extract/btrfs.img \
+            && ! sudo test -L /tmp/resume-extract/btrfs.img; then
+            resume_restored=1
+            break
+        fi
     fi
 
     if (( resume_attempt < resume_max_attempts )); then

@@ -85,18 +85,19 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
     pre-warms root-owned `rclone mount --daemon` + async `rclone rc
     vfs/refresh` under `/tmp/fluffy-binpkgs.XXXXXX` via shared
     `prewarm_binary_packages_mount` for `build`, `update`, and `bootstrap`
-    `stage3`/`stage3-init`; downloads only `.sig` to `/tmp/resume`; streams
+    `stage3`/`stage3-init`; downloads only `.sig` to `/tmp/resume`; runs a
+    dedicated verification pass over
     `${RESUME_STAGE}-${profile_slug}-resume-${GITHUB_RUN_ID}.img.tar.zst.gpg`
     with bounded retries (`RESUME_MAX_ATTEMPTS:-3`, backoff
-    `RESUME_RETRY_DELAY:-5`) that clean `/tmp/resume-extract` and recreate the
-    `0600` `verify.fifo` before each attempt via `s3_rclone cat | tee <0600
-    verify.fifo> | decrypt_resume_file - | sudo tar
-    --directory=/tmp/resume-extract --extract --sparse
-    --use-compress-program="zstd --threads=0"` with concurrent fail-closed
-    `verify_file` against `keys/signing.asc`; moves `btrfs.img` to `/btrfs.img`
-    only after `PIPESTATUS` and `verify_file` pass; exports `BINPKGS_HOST_DIR`
-    via `GITHUB_ENV`/`SUDO_PRESERVE_ENV`; tears down staging dirs and any
-    pre-warmed mount on error via the registered exit hook.
+    `RESUME_RETRY_DELAY:-5`) via `s3_rclone cat | tee <0600 verify.fifo> |
+    sha256sum` with fail-closed `verify_file` against `keys/signing.asc` before
+    starting a second streaming pass (`s3_rclone cat | tee <0600 hash.fifo> |
+    decrypt_resume_file - | sudo tar --directory=/tmp/resume-extract --extract
+    --sparse --use-compress-program="zstd --threads=0"`) that pins the
+    ciphertext SHA-256 digest to reject TOCTOU swaps; moves `btrfs.img` to
+    `/btrfs.img` only after `PIPESTATUS` and the pinned digest match; exports
+    `BINPKGS_HOST_DIR` via `GITHUB_ENV`/`SUDO_PRESERVE_ENV`; tears down staging
+    dirs and any pre-warmed mount on error via the registered exit hook.
   - **Execution & outputs (`run-attempt.sh`)**: sources `lib/core.sh`, runs
     `check_required_commands` and
     `strip_env_carriage_returns "${SUDO_PRESERVE_ENV:-}"`, and

@@ -240,44 +240,58 @@ out="$(decrypt_resume_file - < "{enc_file}")"
         )
         self.assertNotEqual(wrong_pass.returncode, 0)
 
-    def _run_action_download_step(
+    def _prepare_s3_resume_object(
         self,
         *,
-        mode: str = "build",
-        resume_stage: str = "stage3",
-        profile: str = "automatic-journey:amd64/x86-64-v3/gnome",
-        run_id: str = "55555",
-        tamper_stream: bool = False,
-        sign_with_other_key: bool = False,
-        fail_stage: str = "",
-        fail_cat_times: int = 0,
-        stream_sleep: float = 0.0,
-        verify_sleep: float = 0.0,
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, Path]]:
-        case_dir = Path(tempfile.mkdtemp(dir=self.tmp, prefix="case-"))
-        s3_dir = case_dir / "s3"
-        s3_dir.mkdir()
-        root_dir = case_dir / "root"
-        tmp_dir = root_dir / "tmp"
-        tmp_dir.mkdir(parents=True)
-        resume_dir = tmp_dir / "resume"
-        resume_extract_dir = tmp_dir / "resume-extract"
-        workspace = case_dir / "workspace"
-        workspace.mkdir()
-        github_env = case_dir / "github_env"
-        github_env.write_text("", encoding="utf-8")
-        events_log = case_dir / "events.log"
-        resume_dir_listing = case_dir / "resume_listing.log"
-        cat_attempts_file = case_dir / "cat_attempts.txt"
-        bin_dir = case_dir / "bin"
-        bin_dir.mkdir()
+        case_dir: Path,
+        s3_dir: Path,
+        image_filename: str,
+        tamper_stream: bool,
+        sign_with_other_key: bool,
+        verify_sleep: float,
+        literal_packet: bool,
+        swap_on_second_cat: bool,
+    ) -> None:
+        if literal_packet:
+            raw_tar = case_dir / "literal.tar"
+            img_src = case_dir / "btrfs.img"
+            img_src.write_bytes(b"forged-unencrypted-payload")
+            subprocess.run(
+                [
+                    "tar",
+                    "--create",
+                    "--file",
+                    str(raw_tar),
+                    "-C",
+                    str(case_dir),
+                    "btrfs.img",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            enc_path = s3_dir / image_filename
+            subprocess.run(
+                [
+                    "gpg",
+                    "--batch",
+                    "--homedir",
+                    str(self.gnupg),
+                    "--output",
+                    str(enc_path),
+                    "--store",
+                    "--yes",
+                    "--",
+                    str(raw_tar),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            (s3_dir / f"{image_filename}.sig").write_text(
+                "forged-sig", encoding="utf-8"
+            )
+            return
 
-        repo_profile = profile.split(":", 1)[1]
-        stage_prefix = f"{resume_stage}-{repo_profile.replace('/', '-')}"
-        image_filename = f"{stage_prefix}-resume-{run_id}.img.tar.zst.gpg"
         if verify_sleep > 0:
-            # Write raw uncompressed tar directly into s3_dir so the
-            # pass-through decrypt_resume_file stub feeds tar cleanly.
             raw_tar = case_dir / "raw.tar"
             img_src = case_dir / "btrfs.img"
             img_src.write_bytes(b"btrfs-image-payload-bytes")
@@ -311,10 +325,68 @@ out="$(decrypt_resume_file - < "{enc_file}")"
             buf = bytearray(enc_path.read_bytes())
             buf[0] ^= 0xFF
             enc_path.write_bytes(bytes(buf))
+        if swap_on_second_cat:
+            self._create_signed_encrypted_archive(
+                out_dir=s3_dir,
+                image_filename=f"{image_filename}.swap",
+                payload=b"swapped-toctou-btrfs-payload",
+            )
 
-        # Provide a zstd shim that passes through uncompressed test tar data.
+    def _run_action_download_step(
+        self,
+        *,
+        mode: str = "build",
+        resume_stage: str = "stage3",
+        profile: str = "automatic-journey:amd64/x86-64-v3/gnome",
+        run_id: str = "55555",
+        tamper_stream: bool = False,
+        sign_with_other_key: bool = False,
+        fail_stage: str = "",
+        fail_cat_times: int = 0,
+        stream_sleep: float = 0.0,
+        verify_sleep: float = 0.0,
+        literal_packet: bool = False,
+        swap_on_second_cat: bool = False,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, Path]]:
+        case_dir = Path(tempfile.mkdtemp(dir=self.tmp, prefix="case-"))
+        s3_dir = case_dir / "s3"
+        s3_dir.mkdir()
+        root_dir = case_dir / "root"
+        tmp_dir = root_dir / "tmp"
+        tmp_dir.mkdir(parents=True)
+        resume_dir = tmp_dir / "resume"
+        resume_extract_dir = tmp_dir / "resume-extract"
+        workspace = case_dir / "workspace"
+        workspace.mkdir()
+        github_env = case_dir / "github_env"
+        github_env.write_text("", encoding="utf-8")
+        events_log = case_dir / "events.log"
+        resume_dir_listing = case_dir / "resume_listing.log"
+        cat_attempts_file = case_dir / "cat_attempts.txt"
+        bin_dir = case_dir / "bin"
+        bin_dir.mkdir()
+
+        repo_profile = profile.split(":", 1)[1]
+        stage_prefix = f"{resume_stage}-{repo_profile.replace('/', '-')}"
+        image_filename = f"{stage_prefix}-resume-{run_id}.img.tar.zst.gpg"
+        self._prepare_s3_resume_object(
+            case_dir=case_dir,
+            s3_dir=s3_dir,
+            image_filename=image_filename,
+            tamper_stream=tamper_stream,
+            sign_with_other_key=sign_with_other_key,
+            verify_sleep=verify_sleep,
+            literal_packet=literal_packet,
+            swap_on_second_cat=swap_on_second_cat,
+        )
+
+        # Provide a zstd shim that logs invocation and passes through test tar.
         zstd_shim = bin_dir / "zstd"
-        zstd_shim.write_text("#!/usr/bin/env bash\ncat\n", encoding="utf-8")
+        zstd_shim.write_text(
+            f'#!/usr/bin/env bash\nprintf "zstd_start\\n" >> "{events_log}"\n'
+            "cat\n",
+            encoding="utf-8",
+        )
         zstd_shim.chmod(0o755)
 
         # Provide a sudo shim that strips sudo flags and executes commands.
@@ -330,6 +402,7 @@ exec "$@"
         )
         sudo_shim.chmod(0o755)
 
+        swap_flag = "1" if swap_on_second_cat else "0"
         # Provide an rclone shim for mount --daemon, rc vfs/refresh, copy, cat.
         rclone_shim = bin_dir / "rclone"
         rclone_shim.write_text(
@@ -393,14 +466,20 @@ case "$subcmd" in
     printf '%d\\n' "${{cat_count}}" > "{cat_attempts_file}"
     if [[ "{fail_stage}" == "s3_rclone_cat" ]] \
       || (( {fail_cat_times} > 0 && cat_count <= {fail_cat_times} )); then
-      : > "{resume_extract_dir}/partial.stale"
+      if [[ -d "{resume_extract_dir}" ]]; then
+        : > "{resume_extract_dir}/partial.stale"
+      fi
       exit 1
     fi
     if [[ "{stream_sleep}" != "0.0" ]]; then
       sleep {stream_sleep}
     fi
     obj="${{args[${{#args[@]}}-1]##*/}}"
-    cat "{s3_dir}/${{obj}}"
+    if [[ "{swap_flag}" == "1" ]] && (( cat_count >= 2 )); then
+      cat "{s3_dir}/${{obj}}.swap"
+    else
+      cat "{s3_dir}/${{obj}}"
+    fi
     printf 'rclone_cat_end\\n' >> "{events_log}"
     exit 0
     ;;
@@ -411,12 +490,21 @@ exit 1
         )
         rclone_shim.chmod(0o755)
 
+        real_tar = shutil.which("tar") or "/usr/bin/tar"
+        tar_shim = bin_dir / "tar"
         if fail_stage == "tar":
-            tar_shim = bin_dir / "tar"
             tar_shim.write_text(
-                "#!/usr/bin/env bash\nexit 1\n", encoding="utf-8"
+                f'#!/usr/bin/env bash\nprintf "tar_start\\n" >> "{events_log}"'
+                "\nexit 1\n",
+                encoding="utf-8",
             )
-            tar_shim.chmod(0o755)
+        else:
+            tar_shim.write_text(
+                f'#!/usr/bin/env bash\nprintf "tar_start\\n" >> "{events_log}"'
+                f'\nexec "{real_tar}" "$@"\n',
+                encoding="utf-8",
+            )
+        tar_shim.chmod(0o755)
 
         for cmd_name in ("mount", "umount", "chown", "git"):
             shim = bin_dir / cmd_name
@@ -473,12 +561,24 @@ verify_file() {{
     return 0
 }}
 decrypt_resume_file() {{
+    printf 'decrypt_start\\n' >> "{events_log}"
     cat
 }}
 """
-        if fail_stage == "decrypt":
-            extra_overrides += "decrypt_resume_file() { return 1; }\n"
-        elif fail_stage == "tee":
+        elif fail_stage == "decrypt":
+            extra_overrides += (
+                f'decrypt_resume_file() {{ printf "decrypt_start\\n"'
+                f' >> "{events_log}"; return 1; }}\n'
+            )
+        else:
+            extra_overrides += f"""
+eval "_orig_$(declare -f decrypt_resume_file)"
+decrypt_resume_file() {{
+    printf 'decrypt_start\\n' >> "{events_log}"
+    _orig_decrypt_resume_file "$@"
+}}
+"""
+        if fail_stage == "tee":
             extra_overrides += "tee() { return 1; }\n"
 
         if extra_overrides:
@@ -632,7 +732,7 @@ decrypt_resume_file() {{
                     paths["github_env"].read_text(encoding="utf-8").strip(), ""
                 )
 
-    def test_verify_and_stream_overlap_concurrently(self) -> None:
+    def test_verify_completes_before_decrypt_and_extract(self) -> None:
         phase_sleep = 0.60
         proc, paths = self._run_action_download_step(
             mode="build",
@@ -649,25 +749,33 @@ decrypt_resume_file() {{
         ]
         self.assertEqual(
             len(cat_start_indices),
-            1,
-            msg=f"Expected one rclone_cat_start event: {events}",
+            2,
+            msg=f"Expected two rclone_cat_start events: {events}",
         )
         self.assertIn("verify_start", events)
-        self.assertIn("rclone_cat_end", events)
         self.assertIn("verify_end", events)
-        cat_start = cat_start_indices[0]
-        verify_start = events.index("verify_start")
-        cat_end = events.index("rclone_cat_end")
+        self.assertIn("decrypt_start", events)
+        self.assertIn("tar_start", events)
         verify_end = events.index("verify_end")
+        second_cat_start = cat_start_indices[1]
+        decrypt_start = events.index("decrypt_start")
+        tar_start = events.index("tar_start")
         self.assertLess(
-            verify_start,
-            cat_end,
-            msg=f"verify_file did not start before stream ended: {events}",
+            verify_end,
+            second_cat_start,
+            msg=f"Pass 2 started before verify_file finished: {events}",
         )
         self.assertLess(
-            cat_start,
             verify_end,
-            msg=f"rclone cat did not start before verify ended: {events}",
+            decrypt_start,
+            msg=(
+                f"decrypt_resume_file ran before verify_file finished: {events}"
+            ),
+        )
+        self.assertLess(
+            verify_end,
+            tar_start,
+            msg=f"tar ran before verify_file finished: {events}",
         )
 
     def test_streaming_restore_retries_transient_s3_cat_and_cleans_extract(
@@ -681,11 +789,151 @@ decrypt_resume_file() {{
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         events = paths["events_log"].read_text(encoding="utf-8").splitlines()
         cat_starts = [e for e in events if e.startswith("rclone_cat_start ")]
-        self.assertEqual(len(cat_starts), 3)
+        # 2 failed Pass 1 attempts + 1 successful Pass 1 + 1 Pass 2.
+        self.assertEqual(len(cat_starts), 4)
         self.assertTrue((paths["root_dir"] / "btrfs.img").is_file())
         self.assertFalse(
             (paths["root_dir"] / "tmp" / "resume-extract").exists()
         )
+
+    def test_failed_verification_never_invokes_decrypt_zstd_or_tar(
+        self,
+    ) -> None:
+        cases = (
+            ("tampered_archive", {"tamper_stream": True}),
+            ("wrong_signing_key", {"sign_with_other_key": True}),
+            ("forged_literal_packet", {"literal_packet": True}),
+        )
+        for label, kwargs in cases:
+            with self.subTest(case=label):
+                proc, paths = self._run_action_download_step(
+                    mode="build", resume_stage="stage3", **kwargs
+                )
+                self.assertNotEqual(proc.returncode, 0, msg=proc.stdout)
+                events = (
+                    paths["events_log"].read_text(encoding="utf-8").splitlines()
+                )
+                self.assertNotIn("decrypt_start", events)
+                self.assertNotIn("zstd_start", events)
+                self.assertNotIn("tar_start", events)
+                self.assertFalse((paths["root_dir"] / "btrfs.img").exists())
+                self.assertFalse(
+                    (paths["root_dir"] / "tmp" / "resume-extract").exists()
+                )
+
+    def test_toctou_swap_between_verify_and_extract_fails_closed(self) -> None:
+        proc, paths = self._run_action_download_step(
+            mode="build",
+            resume_stage="stage3",
+            swap_on_second_cat=True,
+        )
+        self.assertNotEqual(proc.returncode, 0, msg=proc.stdout)
+        self.assertIn("digest changed after verification", proc.stderr)
+        self.assertFalse((paths["root_dir"] / "btrfs.img").exists())
+        self.assertFalse(
+            (paths["root_dir"] / "tmp" / "resume-extract").exists()
+        )
+        self.assertEqual(
+            list((paths["root_dir"] / "tmp").glob("fluffy-binpkgs.*")),
+            [],
+        )
+
+    def test_decrypt_resume_file_rejects_unencrypted_literal_packet(
+        self,
+    ) -> None:
+        marker_dir = self.tmp / "literal-src"
+        marker_dir.mkdir()
+        (marker_dir / "marker.txt").write_text("forged\n", encoding="utf-8")
+        raw_tar = self.tmp / "literal.tar"
+        subprocess.run(
+            [
+                "tar",
+                "--create",
+                "--file",
+                str(raw_tar),
+                "-C",
+                str(marker_dir),
+                "marker.txt",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        for label, extra in (
+            ("compressed_store", []),
+            ("uncompressed_store", ["--compress-algo", "none"]),
+        ):
+            with self.subTest(packet=label):
+                literal_gpg = self.tmp / f"{label}.gpg"
+                subprocess.run(
+                    [
+                        "gpg",
+                        "--batch",
+                        *extra,
+                        "--homedir",
+                        str(self.gnupg),
+                        "--output",
+                        str(literal_gpg),
+                        "--store",
+                        "--yes",
+                        "--",
+                        str(raw_tar),
+                    ],
+                    check=True,
+                    capture_output=True,
+                )
+
+                # Stdin mode must fail before plaintext reaches stdout/tar.
+                extract_dir = self.tmp / f"extract-{label}"
+                extract_dir.mkdir()
+                stdin_res = subprocess.run(
+                    [
+                        "bash",
+                        "-c",
+                        f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"'
+                        '; export RESUME_ENCRYPTION_KEY="wrong-passphrase-test"'
+                        f'; decrypt_resume_file - < "{literal_gpg}"'
+                        f' | tar --directory="{extract_dir}" --extract'
+                        ' --file="-"',
+                    ],
+                    capture_output=True,
+                    check=False,
+                    text=True,
+                )
+                self.assertNotEqual(stdin_res.returncode, 0)
+                self.assertFalse((extract_dir / "marker.txt").exists())
+
+                # File mode to stdout must fail and emit no plaintext.
+                file_stdout = subprocess.run(
+                    [
+                        "bash",
+                        "-c",
+                        f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"'
+                        '; export RESUME_ENCRYPTION_KEY="wrong-passphrase-test"'
+                        f'; decrypt_resume_file "{literal_gpg}"',
+                    ],
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(file_stdout.returncode, 0)
+                self.assertEqual(file_stdout.stdout, b"")
+
+                # File mode to output file must fail and remove output file.
+                out_file = self.tmp / f"out-{label}.tar"
+                out_file.write_bytes(b"stale-partial-output")
+                file_out = subprocess.run(
+                    [
+                        "bash",
+                        "-c",
+                        f'set -euo pipefail; source "{REPO_ROOT}/lib/common.sh"'
+                        '; export RESUME_ENCRYPTION_KEY="wrong-passphrase-test"'
+                        f'; decrypt_resume_file "{literal_gpg}" "{out_file}"',
+                    ],
+                    capture_output=True,
+                    check=False,
+                    text=True,
+                )
+                self.assertNotEqual(file_out.returncode, 0)
+                self.assertFalse(out_file.exists())
 
 
 if __name__ == "__main__":
