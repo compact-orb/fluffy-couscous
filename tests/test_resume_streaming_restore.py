@@ -239,6 +239,10 @@ out="$(decrypt_resume_file - < "{enc_file}")"
             text=True,
         )
         self.assertNotEqual(wrong_pass.returncode, 0)
+        self.assertIn(
+            "Failed to decrypt resume archive -",
+            wrong_pass.stderr,
+        )
 
     def _prepare_s3_resume_object(
         self,
@@ -712,6 +716,11 @@ decrypt_resume_file() {{
                     mode="build", resume_stage="stage3", **kwargs
                 )
                 self.assertNotEqual(proc.returncode, 0, msg=proc.stdout)
+                if label in ("decrypt_error", "tar_error"):
+                    self.assertIn(
+                        "Resume snapshot decryption or extraction failed",
+                        proc.stderr,
+                    )
                 self.assertFalse(
                     (paths["root_dir"] / "tmp" / "resume").exists()
                 )
@@ -900,6 +909,10 @@ decrypt_resume_file() {{
                     text=True,
                 )
                 self.assertNotEqual(stdin_res.returncode, 0)
+                self.assertIn(
+                    "is not symmetrically encrypted",
+                    stdin_res.stderr,
+                )
                 self.assertFalse((extract_dir / "marker.txt").exists())
 
                 # File mode to stdout must fail and emit no plaintext.
