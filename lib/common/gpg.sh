@@ -432,6 +432,8 @@ _check_decryption_status() {
     ' <<< "${status_output}"
 }
 
+# OpenPGP header: 0x80=packet marker, 0x40=new/old tag format;
+# tags 3=SKESK, 18=SEIPD, 20=AEAD.
 _gpg_validate_symmetric_header_file() {
     local input_file="${1}"
 
@@ -450,15 +452,16 @@ if tag not in (3, 18, 20):
 ' "${input_file}"
 }
 
+# Same OpenPGP 0x80/0x40/tag (3,18,20) check; exits 2 on reject.
 _gpg_stream_symmetric_packet() {
     python3 -c '
 import os, sys
 b = os.read(0, 1)
 if not b or (b[0] & 0x80) == 0:
-    sys.exit(1)
+    sys.exit(2)
 tag = (b[0] & 0x3F) if (b[0] & 0x40) else ((b[0] >> 2) & 0x0F)
 if tag not in (3, 18, 20):
-    sys.exit(1)
+    sys.exit(2)
 os.write(1, b)
 os.execvp("cat", ["cat"])
 '
@@ -535,7 +538,12 @@ decrypt_resume_file() {
         if [[ -n "${output_file}" && "${output_file}" != "-" ]]; then
             _gpg_remove_path "${output_file}"
         fi
-        log_error "Failed to decrypt resume archive ${input_file}"
+        if (( header_rc == 2 )); then
+            log_error \
+                "Resume archive ${input_file} is not symmetrically encrypted"
+        else
+            log_error "Failed to decrypt resume archive ${input_file}"
+        fi
         return 1
     fi
 }

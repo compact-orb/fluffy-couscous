@@ -227,7 +227,7 @@ while (( resume_attempt <= resume_max_attempts )); do
 done
 
 if (( resume_restored == 0 )); then
-    log_error "Resume snapshot verification or extraction failed"
+    log_error "Resume snapshot decryption or extraction failed"
     exit 1
 fi
 
