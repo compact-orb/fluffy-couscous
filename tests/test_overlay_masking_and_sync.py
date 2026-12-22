@@ -46,6 +46,7 @@ SYNC_SCRIPT = REPO_ROOT / "bin" / "sync-overlay.sh"
 COMMUNITY_OVERLAYS = ("guru", "steam-overlay", "gentoo-zh")
 EXPECTED_UNMASKED = {
     "dev-python/icoextract::guru",
+    "dev-libs/nanopb::guru",
     "dev-vcs/fvs2::guru",
     "games-util/bottles::guru",
     "games-util/chiaki-ng::guru",
