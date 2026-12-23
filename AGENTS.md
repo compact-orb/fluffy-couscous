@@ -74,7 +74,8 @@ Sibling checkouts may exist alongside this repo at `../<repo>`:
   (enforced by `./lint.sh`).
 - **Python (`lib/chroot_proc.py`, `lib/binpkg_upperdir.py`,
   `lib/check_overlay_allowlist.py`, `tests/*.py`):**
-  Python 3 standard library only (`unittest`), `<=80` columns.
+  Python 3 standard library only (`unittest`, plus `PyYAML` in
+  `lib/check_overlay_allowlist.py`), `<=80` columns.
 - **GitHub Actions YAML (`.github/`):** Never interpolate `${{ inputs.* }}`
   directly inside `run:` shell blocks; pass via `env:` and validate before
   `sudo`.

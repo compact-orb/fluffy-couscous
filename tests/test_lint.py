@@ -509,6 +509,43 @@ class TestLintShellSyntaxAndLint(unittest.TestCase):
         self.assertIn("ERROR: shellcheck is required", res.stderr)
 
 
+class TestLintPythonSyntax(unittest.TestCase):
+    """Exercise check_python_syntax in lint.sh."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="lint-py-syntax-test-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run_py_syntax(self) -> subprocess.CompletedProcess[str]:
+        script = (
+            f'cd "{self.tmp}"\n'
+            f'source "{LINT_SH}"\n'
+            "check_python_syntax\n"
+        )
+        return run_bash(script, strict=True)
+
+    def test_valid_python_files_pass_without_pycache(self) -> None:
+        (self.tmp / "ok.py").write_text("x = 1 + 2\n", encoding="utf-8")
+        res = self._run_py_syntax()
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Checked 1 Python files with py_compile.", res.stdout)
+        self.assertEqual(list(self.tmp.rglob("__pycache__")), [])
+
+    def test_syntax_broken_python_file_fails_without_pycache(self) -> None:
+        (self.tmp / "broken.py").write_text("def bad(:\n", encoding="utf-8")
+        res = self._run_py_syntax()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("SyntaxError", res.stderr)
+        self.assertEqual(list(self.tmp.rglob("__pycache__")), [])
+
+    def test_missing_python_files_errors(self) -> None:
+        res = self._run_py_syntax()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("ERROR: No .py files found", res.stderr)
+
+
 class TestLintCli(unittest.TestCase):
     """Exercise lint.sh CLI help and option error handling."""
 

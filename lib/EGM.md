@@ -601,19 +601,21 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
     - **Flags**: `--target-root` (req), `--proc-root` (`"/proc"`).
     - **Behavior**: refuses `/` or empty root; sends `SIGCONT` to any stopped
       (`T`/`t`) chroot processes after `criu restore`.
-- **`lib/check_overlay_allowlist.py`** (stdlib Python 3 CLI invoked by the
-  `overlay-allowlist-drift` job in `.github/workflows/ci.yml`):
+- **`lib/check_overlay_allowlist.py`** (PyYAML-backed Python 3 CLI invoked by
+  the `overlay-allowlist-drift` job in `.github/workflows/ci.yml`):
   - **Flags**: `--defaults-file <path>` (req), `--mask-file <path>` (optional),
     `--unmask-file <path>` (req), `--warn-only` (optional flag).
-  - **Behavior**: parses `category/package::repo` atoms from `--unmask-file`
-    (and `*/*::<overlay>` masks from `--mask-file` when provided, rejecting
-    unmasked overlays absent from the mask file), parses
-    `portage_ebuild_repositories` entries with `community_overlay: true` and
-    their `unmask_packages` from `--defaults-file`, and compares both the
-    community overlay sets and `category/package::repo` atom sets. Exits `0` on
-    match, `2` on I/O or parse errors (even with `--warn-only`), and on drift
-    prints a sorted diff and either emits `::warning::` with exit `0`
-    (`--warn-only`) or `::error::` with exit `1` (strict mode).
+  - **Behavior**: parses `category/package::repo` atoms (including single-word
+    categories like `virtual/*`) from `--unmask-file` (and `*/*::<overlay>`
+    masks from `--mask-file` when provided, rejecting unmasked overlays absent
+    from the mask file), loads `--defaults-file` with `yaml.safe_load` and
+    strict schema validation (requiring boolean `community_overlay`, rejecting
+    duplicate repo names, allowing `null` or empty `unmask_packages`), and
+    compares both the community overlay sets and `category/package::repo` atom
+    sets. Exits `0` on match, `2` on I/O, YAML, or schema errors (even with
+    `--warn-only`), and on drift prints a sorted diff and either emits
+    `::warning::` with exit `0` (`--warn-only`) or `::error::` with exit `1`
+    (strict mode).
 - **`lib/workaround.sh`**: guards against direct execution (falling back to
   stderr when `log_error` is undefined), requires non-empty `SEED_DIR`,
   `PROFILE`, `make_jobs`, `emerge_jobs`, and `cpus`, validates optional

@@ -243,6 +243,121 @@ trailing_top_level: true
             drift.parse_unmask_file(self.unmask_file, self.mask_file)
         self.assertIn("steam-overlay", str(ctx.exception))
 
+    def test_unmask_packages_first_key_null_empty_flow_and_bare_dash(
+        self,
+    ) -> None:
+        self._write(
+            self.mask_file,
+            "*/*::guru\n*/*::steam-overlay\n*/*::empty-null\n"
+            "*/*::empty-list\n*/*::empty-omitted\n",
+        )
+        self._write(
+            self.unmask_file,
+            "dev-libs/nanopb::guru\n"
+            "virtual/ffmpeg::guru\n"
+            "games-util/steam-launcher::steam-overlay\n"
+            "virtual/vulkan::steam-overlay\n",
+        )
+        edge_defaults = """\
+---
+portage_ebuild_repositories:
+  - unmask_packages:
+      -
+        dev-libs/nanopb
+      - virtual/ffmpeg
+    name: guru
+    community_overlay: true
+  -
+    name: steam-overlay
+    community_overlay: true
+    unmask_packages: [
+      games-util/steam-launcher,
+      virtual/vulkan,
+    ]
+  - name: empty-null
+    community_overlay: true
+    unmask_packages: null
+  - name: empty-list
+    community_overlay: true
+    unmask_packages: []
+  - name: empty-omitted
+    community_overlay: true
+"""
+        self._write(self.defaults_file, edge_defaults)
+
+        proc = self._run_cli()
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("5 overlays, 4 atoms", proc.stdout)
+
+    def test_virtual_and_invalid_category_atoms(self) -> None:
+        self._write(self.mask_file, "*/*::guru\n")
+        self._write(self.unmask_file, "virtual/ffmpeg::guru\n")
+        defaults = """\
+---
+portage_ebuild_repositories:
+  - name: guru
+    community_overlay: true
+    unmask_packages:
+      - virtual/ffmpeg
+"""
+        self._write(self.defaults_file, defaults)
+        proc = self._run_cli()
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+        for bad_atom in ("-bad/pkg", "bad-/pkg", "Virtual/ffmpeg"):
+            with self.subTest(bad_atom=bad_atom):
+                self._write(self.unmask_file, f"{bad_atom}::guru\n")
+                bad = self._run_cli("--warn-only")
+                self.assertEqual(bad.returncode, 2)
+                self.assertIn("invalid overlay atom", bad.stderr)
+
+    def test_string_booleans_rejected_with_exit_2(self) -> None:
+        self._write(self.mask_file, "*/*::guru\n")
+        self._write(self.unmask_file, "dev-libs/nanopb::guru\n")
+        for raw_bool in ('"true"', '"false"', "'true'", "'false'", "1"):
+            with self.subTest(raw_bool=raw_bool):
+                defaults = (
+                    "---\n"
+                    "portage_ebuild_repositories:\n"
+                    "  - name: guru\n"
+                    f"    community_overlay: {raw_bool}\n"
+                    "    unmask_packages:\n"
+                    "      - dev-libs/nanopb\n"
+                )
+                self._write(self.defaults_file, defaults)
+                proc = self._run_cli("--warn-only")
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("non-boolean community_overlay", proc.stderr)
+
+    def test_duplicate_repo_names_rejected_with_exit_2(self) -> None:
+        self._write(self.mask_file, "*/*::guru\n")
+        self._write(self.unmask_file, "dev-libs/nanopb::guru\n")
+        dup_defaults = """\
+---
+portage_ebuild_repositories:
+  - name: guru
+    community_overlay: true
+    unmask_packages:
+      - dev-libs/nanopb
+  - name: guru
+    community_overlay: false
+"""
+        self._write(self.defaults_file, dup_defaults)
+        proc = self._run_cli("--warn-only")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("duplicate repository name 'guru'", proc.stderr)
+
+    def test_malformed_yaml_exits_2_even_with_warn_only(self) -> None:
+        self._write(self.mask_file, BASE_MASK)
+        self._write(self.unmask_file, BASE_UNMASK)
+        self._write(
+            self.defaults_file,
+            "portage_ebuild_repositories: [unclosed\n",
+        )
+        proc = self._run_cli("--warn-only")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("ERROR:", proc.stderr)
+
     def test_real_stage3_files_parse_cleanly(self) -> None:
         state = drift.parse_unmask_file(STAGE3_UNMASK, STAGE3_MASK)
         self.assertEqual(
@@ -267,6 +382,18 @@ class TestCiDriftWorkflowWiring(unittest.TestCase):
         self.assertIn("--warn-only", text)
         self.assertIn("EVENT_NAME: ${{ github.event_name }}", text)
         self.assertIn('[[ "${EVENT_NAME}" == "pull_request" ]]', text)
+
+        drift_job = text.split("overlay-allowlist-drift:", 1)[1]
+        self.assertIn(
+            "uses: ./.github/actions/configure-apt-retries", drift_job
+        )
+        self.assertIn("python3-yaml", drift_job)
+        self.assertIn("DEBIAN_FRONTEND=noninteractive", drift_job)
+        self.assertIn(
+            "continue-on-error: ${{ github.event_name == 'pull_request' }}",
+            drift_job,
+        )
+        self.assertIn("CHECKOUT_OUTCOME:", drift_job)
 
 
 if __name__ == "__main__":
