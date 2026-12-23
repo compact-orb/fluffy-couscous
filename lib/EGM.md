@@ -646,10 +646,11 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
     `lib/` and `lib/common.sh` callers (matching code outside inline comments
     while honoring `# lint: allow-untracked-mktemp`), feeds the pre-scanned
     lines into `check_errexit_suppression`, and runs `check_proc_subst_waits`
-    to flag unchecked `done < <(...)` process-substitution loops across
-    non-test `*.sh` files unless the producer PID (`$!`) is awaited via `wait`
-    or annotated with `# lint: allow-unchecked` (50-error cap with overflow
-    summary).
+    to reject unannotated `done < <(...)` loops and verify `exec {fd}< <(...)`
+    process-substitution descriptors across non-test `*.sh` files capture the
+    producer PID (`$!`) immediately and await it via `wait` in the same scope
+    unless annotated with `# lint: allow-unchecked` (50-error cap with
+    overflow summary).
   - **`lib/lint/errexit_parser.py` & `lib/lint/errexit.py`**: parses logical
     statements and function definitions from pre-scanned lines and flags
     unchecked non-tail commands inside shell functions reachable from

@@ -82,29 +82,46 @@ _install_portage_config_tree() {
     if [[ -n "${target_root}" ]]; then
         chroot_create_directory "${target_root}" "${portage_conf_dir}" \
             || return 1
-        local rel_path find_pid
-        while IFS= read -r -d '' rel_path; do
+        local rel_path find_fd find_pid
+        exec {find_fd}< <(
+            cd "${src_conf_dir}" && find -L . -mindepth 1 -type d -print0
+        )
+        find_pid="${!}"
+        while IFS= read -r -d '' rel_path <&"${find_fd}"; do
             rel_path="${rel_path#./}"
-            chroot_create_directory "${target_root}" \
-                "${portage_conf_dir}/${rel_path}" || return 1
-        done < <(cd "${src_conf_dir}" && \
-            find -L . -mindepth 1 -type d -print0)
-        find_pid=$!
+            if ! chroot_create_directory "${target_root}" \
+                "${portage_conf_dir}/${rel_path}"; then
+                exec {find_fd}<&-
+                wait "${find_pid}" || true
+                return 1
+            fi
+        done
+        exec {find_fd}<&-
         wait "${find_pid}" || return 1
-        while IFS= read -r -d '' rel_path; do
+        exec {find_fd}< <(
+            cd "${src_conf_dir}" && \
+                find -L . -mindepth 1 \( -type f -o -type l \) -print0
+        )
+        find_pid="${!}"
+        while IFS= read -r -d '' rel_path <&"${find_fd}"; do
             rel_path="${rel_path#./}"
             if [[ -L "${src_conf_dir}/${rel_path}" && \
                 ! -e "${src_conf_dir}/${rel_path}" ]]; then
                 log_error "Dangling Portage config symlink:" \
                     "${src_conf_dir}/${rel_path}"
+                exec {find_fd}<&-
+                wait "${find_pid}" || true
                 return 1
             fi
-            chroot_install_file "${target_root}" \
+            if ! chroot_install_file "${target_root}" \
                 "${src_conf_dir}/${rel_path}" \
-                "${portage_conf_dir}/${rel_path}" || return 1
-        done < <(cd "${src_conf_dir}" && \
-            find -L . -mindepth 1 \( -type f -o -type l \) -print0)
-        find_pid=$!
+                "${portage_conf_dir}/${rel_path}"; then
+                exec {find_fd}<&-
+                wait "${find_pid}" || true
+                return 1
+            fi
+        done
+        exec {find_fd}<&-
         wait "${find_pid}" || return 1
     else
         cp --dereference --recursive --remove-destination \

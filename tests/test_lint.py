@@ -611,27 +611,51 @@ class TestLintShellInvariants(unittest.TestCase):
     def test_rejects_unchecked_process_substitution_loops(self) -> None:
         self._write_fixture(
             "lib/common/unchecked-proc.sh",
-            "missing_wait() {\n"
+            "done_with_post_wait() {\n"
+            "    local item find_pid\n"
+            "    while IFS= read -r item; do\n"
+            '        echo "${item}"\n'
+            "    done < <(find . -type f)\n"
+            "    find_pid=$!\n"
+            '    wait "${find_pid}" || return 1\n'
+            "}\n"
+            "done_with_direct_wait() {\n"
             "    local item\n"
             "    while IFS= read -r item; do\n"
             '        echo "${item}"\n'
             "    done < <(find . -type f)\n"
+            '    wait "$!" || return 1\n'
             "}\n"
-            "captured_without_wait() {\n"
-            "    local item pid\n"
-            "    while IFS= read -r item; do\n"
+            "exec_missing_capture() {\n"
+            "    local fd item\n"
+            "    exec {fd}< <(find . -type f)\n"
+            '    while IFS= read -r item <&"${fd}"; do\n'
             '        echo "${item}"\n'
-            "    done < <(find . -type f)\n"
-            "    pid=$!\n"
-            "    echo ok\n"
+            "    done\n"
+            "    exec {fd}<&-\n"
             "}\n"
-            "wrong_pid_wait() {\n"
-            "    local item pid other_pid\n"
-            "    while IFS= read -r item; do\n"
-            '        echo "${item}"\n'
-            "    done < <(find . -type f)\n"
-            "    pid=$!\n"
+            "exec_missing_wait() {\n"
+            "    local fd pid\n"
+            "    exec {fd}< <(find . -type f)\n"
+            '    pid="${!}"\n'
+            "    exec {fd}<&-\n"
+            "}\n"
+            "exec_wrong_pid_wait() {\n"
+            "    local fd pid other_pid\n"
+            "    exec {fd}< <(find . -type f)\n"
+            '    pid="${!}"\n'
+            "    exec {fd}<&-\n"
             '    wait "${other_pid}" || return 1\n'
+            "}\n"
+            "exec_reassigned_before_wait() {\n"
+            "    local fd pid\n"
+            "    exec {fd}< <(find . -type f)\n"
+            '    pid="${!}"\n'
+            "    exec {fd}<&-\n"
+            "    exec {fd}< <(find . -type d)\n"
+            '    pid="${!}"\n'
+            "    exec {fd}<&-\n"
+            '    wait "${pid}" || return 1\n'
             "}\n",
         )
         self._write_fixture(
@@ -641,24 +665,52 @@ class TestLintShellInvariants(unittest.TestCase):
             '    echo "${line}"\n'
             "done < <(\n"
             "    find . -type f\n"
-            ")\n",
+            ")\n"
+            "exec {diff_fd}< <(\n"
+            "    find . -type f\n"
+            ")\n"
+            "exec {diff_fd}<&-\n",
         )
         res = self._run_invariants()
         self.assertNotEqual(res.returncode, 0)
         self.assertIn(
-            "lib/common/unchecked-proc.sh:5: unchecked process substitution",
+            "lib/common/unchecked-proc.sh:5: unchecked process substitution"
+            " loop",
             res.stderr,
         )
         self.assertIn(
-            "lib/common/unchecked-proc.sh:11: unchecked process substitution",
+            "lib/common/unchecked-proc.sh:13: unchecked process substitution"
+            " loop",
             res.stderr,
         )
         self.assertIn(
-            "lib/common/unchecked-proc.sh:19: unchecked process substitution",
+            "lib/common/unchecked-proc.sh:18: unchecked process substitution"
+            " descriptor",
             res.stderr,
         )
         self.assertIn(
-            "bin/top-level-unchecked.sh:4: unchecked process substitution",
+            "lib/common/unchecked-proc.sh:26: unchecked process substitution"
+            " descriptor",
+            res.stderr,
+        )
+        self.assertIn(
+            "lib/common/unchecked-proc.sh:32: unchecked process substitution"
+            " descriptor",
+            res.stderr,
+        )
+        self.assertIn(
+            "lib/common/unchecked-proc.sh:39: unchecked process substitution"
+            " descriptor",
+            res.stderr,
+        )
+        self.assertIn(
+            "bin/top-level-unchecked.sh:4: unchecked process substitution"
+            " loop",
+            res.stderr,
+        )
+        self.assertIn(
+            "bin/top-level-unchecked.sh:7: unchecked process substitution"
+            " descriptor",
             res.stderr,
         )
 
@@ -667,31 +719,6 @@ class TestLintShellInvariants(unittest.TestCase):
     ) -> None:
         self._write_fixture(
             "lib/common/checked-proc.sh",
-            "with_pid_var() {\n"
-            "    local item find_pid\n"
-            "    while IFS= read -r item; do\n"
-            '        echo "${item}"\n'
-            "    done < <(find . -type f)\n"
-            "    find_pid=$!\n"
-            '    wait "${find_pid}" || return 1\n'
-            "}\n"
-            "with_if_wait() {\n"
-            "    local item find_pid\n"
-            "    while IFS= read -r item; do\n"
-            '        echo "${item}"\n'
-            "    done < <(find . -type f)\n"
-            "    find_pid=$!\n"
-            '    if ! wait "${find_pid}"; then\n'
-            "        return 1\n"
-            "    fi\n"
-            "}\n"
-            "with_direct_wait() {\n"
-            "    local item\n"
-            "    while IFS= read -r item; do\n"
-            '        echo "${item}"\n'
-            "    done < <(find . -type f)\n"
-            '    wait "$!" || return 1\n'
-            "}\n"
             "with_opt_out() {\n"
             "    local item\n"
             "    while IFS= read -r item; do\n"
@@ -701,17 +728,57 @@ class TestLintShellInvariants(unittest.TestCase):
             "    while IFS= read -r item; do\n"
             '        echo "${item}"\n'
             "    done < <(compgen -e) # lint: allow-unchecked\n"
+            "    local fd\n"
+            "    # lint: allow-unchecked (best-effort)\n"
+            "    exec {fd}< <(find . -type f)\n"
+            "    exec {fd}<&-\n"
             "}\n"
             "with_exec_fd() {\n"
-            "    local proc_fd proc_pid\n"
+            "    local proc_fd proc_pid item\n"
             "    exec {proc_fd}< <(find . -type f)\n"
-            "    proc_pid=$!\n"
+            '    proc_pid="${!}"\n'
+            '    while IFS= read -r item <&"${proc_fd}"; do\n'
+            '        echo "${item}"\n'
+            "    done\n"
+            "    exec {proc_fd}<&-\n"
             '    wait "${proc_pid}" || return 1\n'
+            "}\n"
+            "with_two_exec_loops() {\n"
+            "    local find_fd find_pid item\n"
+            "    exec {find_fd}< <(find . -type d)\n"
+            '    find_pid="${!}"\n'
+            '    while IFS= read -r item <&"${find_fd}"; do\n'
+            '        echo "${item}"\n'
+            "    done\n"
+            "    exec {find_fd}<&-\n"
+            '    if ! wait "${find_pid}"; then\n'
+            "        return 1\n"
+            "    fi\n"
+            "    exec {find_fd}< <(find . -type f)\n"
+            '    find_pid="${!}"\n'
+            '    while IFS= read -r item <&"${find_fd}"; do\n'
+            '        echo "${item}"\n'
+            "    done\n"
+            "    exec {find_fd}<&-\n"
+            '    wait "${find_pid}" || return 1\n'
             "}\n",
+        )
+        self._write_fixture(
+            "bin/top-level-checked.sh",
+            "#!/usr/bin/env bash\n"
+            "exec {diff_fd}< <(\n"
+            "    find . -type f\n"
+            ")\n"
+            'diff_pid="${!}"\n'
+            'while IFS= read -r line <&"${diff_fd}"; do\n'
+            '    echo "${line}"\n'
+            "done\n"
+            "exec {diff_fd}<&-\n"
+            'wait "${diff_pid}"\n',
         )
         res = self._run_invariants()
         self.assertEqual(res.returncode, 0, msg=res.stderr)
-        self.assertIn("Shell invariant checks passed for 1 files.", res.stdout)
+        self.assertIn("Shell invariant checks passed for 2 files.", res.stdout)
 
     def test_detects_bare_assignment_and_piped_cmd_subst_callees(
         self,
