@@ -435,7 +435,9 @@ omitting optional image/`storage.to` tools), sources `logs.sh`, `keys.sh`,
     validates paths via `_criu_validate_paths`, resolves verbosity via
     `_criu_resolve_verbosity`, and delegates to `_tail_safe_chroot_file`,
     `_stop_chroot_log_tail`, `_criu_restore_chroot` (reusing
-    `_cleanup_criu_gpg_sockets`), `_criu_stage_start_files`,
+    `_cleanup_criu_gpg_sockets`, and failing closed via `log_error`,
+    `kill_chroot_processes`, and return `1` if `chroot_proc.py resume` exits
+    non-zero), `_criu_stage_start_files`,
     `_criu_wait_for_ns_init_pid`, `_criu_launch_chroot`, `_criu_dump_chroot`,
     `_criu_wait_or_dump`, and `_criu_finalize_exit`. Restores host-side CRIU
     state only when `CHROOT_CRIU_RESUME=1`, or starts `setsid unshare` +
@@ -578,9 +580,13 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
       drivers (`ninja`, `make`, `gmake`, `samu`, and nearest non-compiler
       ancestors of active compilers) with `SIGSTOP` to drain active
       `clang`/`gcc`/`cc1` frontends (resuming paused drivers on drain timeout
-      so `criu dump` proceeds best-effort), and terminates `GPG_DAEMONS`
-      (`gpg-agent`, `scdaemon`, `dirmngr`) with `SIGTERM` escalating to
-      `SIGKILL` (returning `1` if any daemon survives).
+      so `criu dump` proceeds best-effort), re-checks `has_unsafe_process`
+      after compiler drain and after terminating `GPG_DAEMONS` (`gpg-agent`,
+      `scdaemon`, `dirmngr`) with `SIGTERM` escalating to `SIGKILL` within the
+      shared `--max-attempts` and `--compiler-drain-attempts` budgets, and
+      resumes any `SIGSTOP`-paused drivers (`stopped_pids`) via `SIGCONT`
+      before retrying or failing closed with `1` on unsafe-process timeout or
+      surviving GPG daemons.
   - `kill`:
     - **Flags**: `--target-root` (req), `--proc-root` (`"/proc"`),
       `--term-attempts` (`30`), `--kill-attempts` (`10`), `--poll-interval`
@@ -653,14 +659,17 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
   `ebuild.sh` phases, or open file descriptors (`FDs`) to binpkgs, distfiles,
   or keys clear, pauses build drivers (`SIGSTOP`) to drain active C/C++
   compiler frontends (avoiding post-restore Btrfs `st_dev` `#pragma once`
-  mismatches), kills GnuPG daemons, removes `S.*` Unix sockets, and runs
-  `criu dump`; `_criu_restore_chroot` calls `chroot_proc.py resume` (`SIGCONT`)
-  right after `criu restore`. `chroot_run_criu` returns sentinel exit code
-  `124` (checkpointed cleanly, skipping failure-log upload) so non-final hosted
-  attempts upload `/btrfs.img` to S3 `resumes/` via `publish_resume_stage` and
-  exit `0`, while final hosted attempts (`--no-resume-save`) and
-  non-resumable/self-hosted runs skip snapshot upload, upload built binpkgs,
-  clear prior snapshots when `resume_id` is set, and exit `124`.
+  mismatches), kills GnuPG daemons, re-verifies `has_unsafe_process` after
+  compiler drain and GPG daemon shutdown (resuming `stopped_pids` on retry or
+  failure), removes `S.*` Unix sockets, and runs `criu dump`;
+  `_criu_restore_chroot` calls `chroot_proc.py resume` (`SIGCONT`) right after
+  `criu restore` and fails closed via `kill_chroot_processes` if resume fails.
+  `chroot_run_criu` returns sentinel exit code `124` (checkpointed cleanly,
+  skipping failure-log upload) so non-final hosted attempts upload `/btrfs.img`
+  to S3 `resumes/` via `publish_resume_stage` and exit `0`, while final hosted
+  attempts (`--no-resume-save`) and non-resumable/self-hosted runs skip
+  snapshot upload, upload built binpkgs, clear prior snapshots when
+  `resume_id` is set, and exit `124`.
 - **Temp-path registration (`lint.sh:check_shell_invariants`,
   `lib/` and `lib/common.sh` callers)**: Every `mktemp` and `sudo mktemp`
   assignment in scripts under `lib/` or any caller that sources `lib/common.sh`
