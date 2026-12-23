@@ -603,6 +603,111 @@ class TestLintShellInvariants(unittest.TestCase):
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         self.assertIn("Shell invariant checks passed for 1 files.", res.stdout)
 
+    def test_rejects_unchecked_process_substitution_loops(self) -> None:
+        self._write_fixture(
+            "lib/common/unchecked-proc.sh",
+            "missing_wait() {\n"
+            "    local item\n"
+            "    while IFS= read -r item; do\n"
+            '        echo "${item}"\n'
+            "    done < <(find . -type f)\n"
+            "}\n"
+            "captured_without_wait() {\n"
+            "    local item pid\n"
+            "    while IFS= read -r item; do\n"
+            '        echo "${item}"\n'
+            "    done < <(find . -type f)\n"
+            "    pid=$!\n"
+            "    echo ok\n"
+            "}\n"
+            "wrong_pid_wait() {\n"
+            "    local item pid other_pid\n"
+            "    while IFS= read -r item; do\n"
+            '        echo "${item}"\n'
+            "    done < <(find . -type f)\n"
+            "    pid=$!\n"
+            '    wait "${other_pid}" || return 1\n'
+            "}\n",
+        )
+        self._write_fixture(
+            "bin/top-level-unchecked.sh",
+            "#!/usr/bin/env bash\n"
+            "while IFS= read -r line; do\n"
+            '    echo "${line}"\n'
+            "done < <(\n"
+            "    find . -type f\n"
+            ")\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "lib/common/unchecked-proc.sh:5: unchecked process substitution",
+            res.stderr,
+        )
+        self.assertIn(
+            "lib/common/unchecked-proc.sh:11: unchecked process substitution",
+            res.stderr,
+        )
+        self.assertIn(
+            "lib/common/unchecked-proc.sh:19: unchecked process substitution",
+            res.stderr,
+        )
+        self.assertIn(
+            "bin/top-level-unchecked.sh:4: unchecked process substitution",
+            res.stderr,
+        )
+
+    def test_accepts_awaited_annotated_and_exec_process_substitutions(
+        self,
+    ) -> None:
+        self._write_fixture(
+            "lib/common/checked-proc.sh",
+            "with_pid_var() {\n"
+            "    local item find_pid\n"
+            "    while IFS= read -r item; do\n"
+            '        echo "${item}"\n'
+            "    done < <(find . -type f)\n"
+            "    find_pid=$!\n"
+            '    wait "${find_pid}" || return 1\n'
+            "}\n"
+            "with_if_wait() {\n"
+            "    local item find_pid\n"
+            "    while IFS= read -r item; do\n"
+            '        echo "${item}"\n'
+            "    done < <(find . -type f)\n"
+            "    find_pid=$!\n"
+            '    if ! wait "${find_pid}"; then\n'
+            "        return 1\n"
+            "    fi\n"
+            "}\n"
+            "with_direct_wait() {\n"
+            "    local item\n"
+            "    while IFS= read -r item; do\n"
+            '        echo "${item}"\n'
+            "    done < <(find . -type f)\n"
+            '    wait "$!" || return 1\n'
+            "}\n"
+            "with_opt_out() {\n"
+            "    local item\n"
+            "    while IFS= read -r item; do\n"
+            '        echo "${item}"\n'
+            "    # lint: allow-unchecked (best-effort)\n"
+            "    done < <(find . -type f)\n"
+            "    while IFS= read -r item; do\n"
+            '        echo "${item}"\n'
+            "    done < <(compgen -e) # lint: allow-unchecked\n"
+            "}\n"
+            "with_exec_fd() {\n"
+            "    local proc_fd proc_pid\n"
+            "    exec {proc_fd}< <(find . -type f)\n"
+            "    proc_pid=$!\n"
+            '    wait "${proc_pid}" || return 1\n'
+            "}\n",
+        )
+        res = self._run_invariants()
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Shell invariant checks passed for 1 files.", res.stdout)
+
 
 class TestLintShellSyntaxAndLint(unittest.TestCase):
     """Exercise check_shell_syntax_and_lint prerequisite checks in lint.sh."""

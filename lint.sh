@@ -32,6 +32,7 @@ check_shell_syntax_and_lint() {
     local script
     while IFS= read -r -d '' script; do
         scripts+=("${script}")
+    # lint: allow-unchecked (checked below via empty-array guard)
     done < <(collect_shell_scripts)
 
     if (( ${#scripts[@]} == 0 )); then
@@ -56,6 +57,7 @@ check_python_syntax() {
     local py_file
     while IFS= read -r -d '' py_file; do
         py_files+=("${py_file}")
+    # lint: allow-unchecked (checked below via empty-array guard)
     done < <(find . -name '*.py' -not -path './.git/*' -print0 |
         sort --zero-terminated)
 

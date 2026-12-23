@@ -227,7 +227,7 @@ chroot_validate_tree() {
         return 1
     fi
 
-    local link resolved
+    local link resolved find_pid
     while IFS= read -r -d '' link; do
         resolved="$(realpath --canonicalize-missing -- "${link}" \
             2> /dev/null)" || {
@@ -240,6 +240,8 @@ chroot_validate_tree() {
             return 1
         fi
     done < <(find "${tree_path}" -type l -print0)
+    find_pid=$!
+    wait "${find_pid}" || return 1
 }
 
 chroot_create_directory() {

@@ -38,6 +38,14 @@ _TEMP_REG_RE = re.compile(
 )
 _EXEMPT_MARKER = "lint: allow-untracked-mktemp"
 _ALLOW_UNCHECKED_MARKER = "lint: allow-unchecked"
+_DONE_PROC_SUBST_RE = re.compile(r"^done\s+<\s*<\(")
+_PID_CAPTURE_RE = re.compile(
+    r"^(?:(?:local|declare)\s+)?([A-Za-z_][A-Za-z0-9_]*)="
+    r"[\"']?\$\{?!\}?[\"']?$"
+)
+_WAIT_BANG_RE = re.compile(
+    r"\bwait\s+[\"']?\$\{?!\}?[\"']?(?:\s|$|[;&|])"
+)
 _EXPR_RE = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
 _FUNC_NAME_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{")
 _VAR_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
@@ -1197,17 +1205,10 @@ def _check_suppressed_func_stmts(func: _FuncDef) -> list[str]:
 
 
 def _check_errexit_suppression(
-    shell_files: list[Path], root: Path
+    all_funcs: list[_FuncDef],
+    file_top_stmts: list[tuple[str, list[_LogicalStmt]]],
 ) -> list[str]:
     """Flag unchecked commands in functions reachable under errexit disable."""
-    all_funcs: list[_FuncDef] = []
-    file_top_stmts: list[tuple[str, list[_LogicalStmt]]] = []
-    for path in shell_files:
-        rel_path = path.relative_to(root).as_posix()
-        funcs, top_stmts = _extract_file_units(path, rel_path)
-        all_funcs.extend(funcs)
-        file_top_stmts.append((rel_path, top_stmts))
-
     by_name: dict[str, list[_FuncDef]] = {}
     for func in all_funcs:
         by_name.setdefault(func.name, []).append(func)
@@ -1220,6 +1221,74 @@ def _check_errexit_suppression(
     errors: list[str] = []
     for key in sorted(suppressed):
         errors.extend(_check_suppressed_func_stmts(suppressed[key]))
+    return errors
+
+
+def _is_done_proc_subst(stmt_code: str) -> bool:
+    """Return True if stmt_code closes a loop fed by process substitution."""
+    return any(
+        _DONE_PROC_SUBST_RE.match(sub)
+        for sub, _ in _split_top_level(stmt_code, (";",))
+    )
+
+
+def _waits_for_pid_var(stmt_code: str, pid_var: str) -> bool:
+    """Return True if stmt_code invokes wait on pid_var."""
+    pattern = (
+        rf"\bwait\s+[\"']?\$\{{?{re.escape(pid_var)}\}}?[\"']?"
+        r"(?:\s|$|[;&|])"
+    )
+    return bool(re.search(pattern, stmt_code))
+
+
+def _has_proc_subst_wait(stmts: list[_LogicalStmt], idx: int) -> bool:
+    """Return True if stmts after idx await the process substitution PID."""
+    if idx + 1 >= len(stmts):
+        return False
+    nxt = stmts[idx + 1].code
+    if _WAIT_BANG_RE.search(nxt):
+        return True
+    match = _PID_CAPTURE_RE.match(nxt)
+    if not match:
+        return False
+    pid_var = match.group(1)
+    pos = idx + 2
+    while pos < len(stmts) and stmts[pos].code.startswith("local "):
+        if _waits_for_pid_var(stmts[pos].code, pid_var):
+            return True
+        pos += 1
+    return pos < len(stmts) and _waits_for_pid_var(stmts[pos].code, pid_var)
+
+
+def _check_stmt_list_proc_subst(
+    rel_path: str, stmts: list[_LogicalStmt]
+) -> list[str]:
+    """Return unchecked process-substitution errors for one statement list."""
+    errors: list[str] = []
+    for idx, stmt in enumerate(stmts):
+        if stmt.exempt or not _is_done_proc_subst(stmt.code):
+            continue
+        if not _has_proc_subst_wait(stmts, idx):
+            errors.append(
+                f"{rel_path}:{stmt.lineno}: unchecked process substitution "
+                "loop: capture producer PID with '$!' and 'wait' or add "
+                "'# lint: allow-unchecked'"
+            )
+    return errors
+
+
+def _check_proc_subst_waits(
+    all_funcs: list[_FuncDef],
+    file_top_stmts: list[tuple[str, list[_LogicalStmt]]],
+) -> list[str]:
+    """Flag done < <(...) loops that omit wait on the producer PID."""
+    errors: list[str] = []
+    for rel_path, top_stmts in file_top_stmts:
+        errors.extend(_check_stmt_list_proc_subst(rel_path, top_stmts))
+    for func in all_funcs:
+        errors.extend(
+            _check_stmt_list_proc_subst(func.rel_path, func.stmts)
+        )
     return errors
 
 
@@ -1237,10 +1306,16 @@ def check_shell_invariants(root: Path = Path(".")) -> int:
         return 1
 
     errors: list[str] = []
+    all_funcs: list[_FuncDef] = []
+    file_top_stmts: list[tuple[str, list[_LogicalStmt]]] = []
     for path in shell_files:
         rel_path = path.relative_to(root).as_posix()
         errors.extend(_check_file_invariants(path, rel_path))
-    errors.extend(_check_errexit_suppression(shell_files, root))
+        funcs, top_stmts = _extract_file_units(path, rel_path)
+        all_funcs.extend(funcs)
+        file_top_stmts.append((rel_path, top_stmts))
+    errors.extend(_check_errexit_suppression(all_funcs, file_top_stmts))
+    errors.extend(_check_proc_subst_waits(all_funcs, file_top_stmts))
 
     if errors:
         for err in errors[:MAX_REPORTED_ERRORS]:

@@ -215,6 +215,7 @@ _prune_old_stage_versions() {
         if validate_path_segment "${entry}" "stage version" 2> /dev/null; then
             versions+=("${entry}")
         fi
+    # lint: allow-unchecked (in-memory sort of stage version list)
     done < <(printf '%s\n' "${raw_versions}" | LC_ALL=C sort)
 
     local total="${#versions[@]}"

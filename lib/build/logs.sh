@@ -66,6 +66,7 @@ _collect_root_failure_logs() {
             elif [[ -e "${build_log}" || -L "${build_log}" ]]; then
                 log_warn "Skipping unsafe chroot file: ${build_log}"
             fi
+        # lint: allow-unchecked (best-effort diagnostic log collection)
         done < <(find "${portage_dir}" -mindepth 3 -maxdepth 3 \
             -type d -name "temp" -print0 2>/dev/null)
     fi

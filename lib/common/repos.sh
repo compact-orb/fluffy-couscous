@@ -302,6 +302,7 @@ _cleanup_background_worker() {
         if [[ -n "${child_pid}" ]]; then
             kill "${child_pid}" 2> /dev/null || true
         fi
+    # lint: allow-unchecked (best-effort background worker cleanup)
     done < <(jobs -p 2> /dev/null || true)
     if declare -F cleanup_temp_paths > /dev/null 2>&1; then
         cleanup_temp_paths
