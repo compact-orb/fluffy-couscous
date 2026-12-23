@@ -12,8 +12,9 @@ entrypoints feed either the reusable CRIU-resumable pipeline
 single-job image workflows using SHA-256-pinned tools from
 [`setup-tools`](./actions/setup-tools/action.yml), or the fork/overlay
 [`sync.yml`](./workflows/sync.yml) workflow; [`ci.yml`](./workflows/ci.yml)
-runs offline validation and unit tests automatically on `pull_request` and
-`push` to `main`.
+runs offline validation and unit tests on `pull_request`, `push` to `main`,
+and `workflow_dispatch`, plus a cross-repo `overlay-allowlist-drift` check on
+`pull_request`, `push` to `main`, daily `schedule`, and `workflow_dispatch`.
 
 All eleven workflows declare `permissions: contents: read`, set
 `persist-credentials: false` on every `actions/checkout@v7` step, and scope
@@ -22,8 +23,9 @@ secrets to individual steps (no workflow-level secret `env:` or
 `concurrency` with `cancel-in-progress: false`, `ci.yml` declares PR-scoped
 `concurrency` (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`),
 reusable `workflow_call` workflows omit `concurrency`, every execution job
-declares an explicit `timeout-minutes` limit, and no workflow defines
-`schedule` triggers or input `choices`.
+declares an explicit `timeout-minutes` limit, only `ci.yml` defines a
+`schedule` trigger (for daily `overlay-allowlist-drift` checks), and no
+workflow defines input `choices`.
 
 ## Interface
 
@@ -181,23 +183,33 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
   (`stable` from `gentoo-mirror/gentoo`) and execute
   `./bin/sync-overlay.sh --sign` on `master` for `guru` (`gentoo/guru`),
   `steam-overlay` (`anyc/steam-overlay`), and `gentoo-zh` (`gentoo-zh/overlay`).
-- **`ci.yml`** (`pull_request` and `push` to `main`): declares PR-scoped
-  `concurrency` (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`)
-  and runs offline on `ubuntu-26.04` (`timeout-minutes: 15`) without secrets,
-  calling `./.github/actions/configure-apt-retries`, installing `shellcheck`
-  and `python3-yaml` with `DEBIAN_FRONTEND=noninteractive` if absent, running
-  `./lint.sh --lint-only` (requires `shellcheck` and fails closed when
-  missing; runs `bash -n`, `shellcheck`, zero tabs, `<=80` columns, 4-space
-  indentation on all `*.sh` including colocated composite action scripts,
-  static invariant checks rejecting unused `required_commands=(` declarations
-  and top-level `EXIT` trap overwrites in scripts sourcing `lib/common.sh`,
-  and enforcing `mktemp` / `sudo mktemp` registration across `lib/` and
-  `lib/common.sh` callers, plus YAML parsing and inline `run:`
-  `bash -n`/width/tab checks on `.github/workflows/*.yml` and
-  `.github/actions/*/action.yml`),
-  `PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py` (parallel stdlib
-  runner over `tests/test_*.py`), `./tests/test_binpkg_upload.sh`, and
-  `./tests/test_sparse_packaging.sh`.
+- **`ci.yml`** (`pull_request`, `push` to `main`, daily `schedule` at
+  `0 6 * * *`, and `workflow_dispatch`): declares PR-scoped `concurrency`
+  (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`) and runs
+  two jobs on `ubuntu-26.04` without secrets:
+  - `ci` (`timeout-minutes: 15`, `if: ${{ github.event_name != 'schedule' }}`):
+    runs offline, calling `./.github/actions/configure-apt-retries`, installing
+    `shellcheck` and `python3-yaml` with `DEBIAN_FRONTEND=noninteractive` if
+    absent, running `./lint.sh --lint-only` (requires `shellcheck` and fails
+    closed when missing; runs `bash -n`, `shellcheck`, zero tabs, `<=80`
+    columns, 4-space indentation on all `*.sh` including colocated composite
+    action scripts, static invariant checks rejecting unused
+    `required_commands=(` declarations and top-level `EXIT` trap overwrites in
+    scripts sourcing `lib/common.sh`, and enforcing `mktemp` / `sudo mktemp`
+    registration across `lib/` and `lib/common.sh` callers, plus YAML parsing
+    and inline `run:` `bash -n`/width/tab checks on `.github/workflows/*.yml`
+    and `.github/actions/*/action.yml`),
+    `PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py` (parallel stdlib
+    runner over `tests/test_*.py`), `./tests/test_binpkg_upload.sh`, and
+    `./tests/test_sparse_packaging.sh`.
+  - `overlay-allowlist-drift` (`timeout-minutes: 10`): checks out this
+    repository and `compact-orb/potential-memory` (both with `fetch-depth: 1`
+    and `persist-credentials: false`) and runs `lib/check_overlay_allowlist.py`
+    comparing `portage/stage3/package.{mask,unmask}/overlays` against
+    `potential-memory/roles/portage/defaults/main.yml`. On `pull_request`,
+    passes `--warn-only` so drift emits a `::warning::` annotation and exits
+    `0` without deadlocking cross-repo PRs; on `push` to `main`, `schedule`,
+    and `workflow_dispatch`, fails non-zero when the allowlists diverge.
 
 ## Invariants
 
@@ -235,9 +247,9 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
   (`_resumable-pipeline.yml`, `_resumable-profile.yml`) do not declare
   top-level or per-attempt `concurrency` locks.
 - **Explicit job timeouts**: Every execution job declares an explicit
-  `timeout-minutes` limit (`10` for `setup`, `15` for `ci`, `prune`, and
-  `cleanup`, `30` for `sync`, `180` for `build-{install,gce,oci,ps4}`, and
-  `360` for `attempt-1`..`attempt-8`).
+  `timeout-minutes` limit (`10` for `setup` and `overlay-allowlist-drift`, `15`
+  for `ci`, `prune`, and `cleanup`, `30` for `sync`, `180` for
+  `build-{install,gce,oci,ps4}`, and `360` for `attempt-1`..`attempt-8`).
 - **CRIU host compatibility**: `run-resumable-attempt` sets
   `kernel.io_uring_disabled=2` and `_resumable-profile.yml` sets
   `CRIU_CPU_CLAMP="auto"` before running resumable chroots.
@@ -302,8 +314,10 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
 ## Verification
 
 - Automated CI: `.github/workflows/ci.yml` runs `./lint.sh --lint-only` and all
-  offline Python and Bash test suites on every `pull_request` and `push` to
-  `main` (reproducible locally via `./lint.sh`).
+  offline Python and Bash test suites on `pull_request`, `push` to `main`, and
+  `workflow_dispatch` (reproducible locally via `./lint.sh`), plus the
+  cross-repo `overlay-allowlist-drift` job on `pull_request`, `push` to `main`,
+  daily `schedule`, and `workflow_dispatch`.
 - Offline workflow, tool-pinning, and dispatch validation tests:
   ```bash
   PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
@@ -315,6 +329,7 @@ declares an explicit `timeout-minutes` limit, and no workflow defines
     tests.test_resumable_workflow \
     tests.test_resumable_bootstrap \
     tests.test_resumable_hardening \
+    tests.test_overlay_allowlist_drift \
     tests.test_overlay_masking_and_sync \
     tests.test_package_atom_validation
   ```
