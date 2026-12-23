@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     from tests.helpers import REPO_ROOT, run_bash
@@ -24,6 +25,7 @@ if str(REPO_ROOT / "lib") not in sys.path:
 import lint_checks  # noqa: E402
 
 LINT_SH = REPO_ROOT / "lint.sh"
+LINT_CHECKS_PY = REPO_ROOT / "lib" / "lint_checks.py"
 HAS_YAML = importlib.util.find_spec("yaml") is not None
 
 
@@ -755,6 +757,48 @@ class TestLintScannerRegressions(unittest.TestCase):
         self.assertIn(
             "even_bs.sh:3: indentation 2 is not a multiple of 4 spaces",
             stderr,
+        )
+
+
+class TestLintChecksPyYaml(unittest.TestCase):
+    """Verify lib/lint_checks.py --help and missing-PyYAML handling."""
+
+    def test_help_succeeds_without_pyyaml(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import runpy, sys; "
+                    "sys.modules['yaml'] = None; "
+                    "sys.argv = [sys.argv[1], '--help']; "
+                    "runpy.run_path(sys.argv[0], run_name='__main__')"
+                ),
+                str(LINT_CHECKS_PY),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        self.assertIn("workflow-yaml", proc.stdout)
+
+    def test_workflow_yaml_reports_missing_pyyaml(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.dict(sys.modules, {"yaml": None}),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc = lint_checks.check_workflow_yaml(REPO_ROOT)
+        self.assertEqual(rc, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(
+            stderr.getvalue().strip(),
+            "ERROR: PyYAML (python3-yaml) is required for "
+            "workflow-yaml checks",
         )
 
 

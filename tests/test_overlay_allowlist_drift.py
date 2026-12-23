@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "lib"))
@@ -365,6 +368,57 @@ portage_ebuild_repositories:
         )
         self.assertIn("dev-libs/nanopb::guru", state.atoms)
         self.assertIn("games-util/chiaki-ng::guru", state.atoms)
+
+    def test_help_succeeds_without_pyyaml(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import runpy, sys; "
+                    "sys.modules['yaml'] = None; "
+                    "sys.argv = [sys.argv[1], '--help']; "
+                    "runpy.run_path(sys.argv[0], run_name='__main__')"
+                ),
+                str(SCRIPT_PATH),
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        self.assertIn("--defaults-file", proc.stdout)
+        self.assertIn("--unmask-file", proc.stdout)
+
+    def test_missing_pyyaml_reports_clear_error(self) -> None:
+        self._write(self.mask_file, BASE_MASK)
+        self._write(self.unmask_file, BASE_UNMASK)
+        self._write(self.defaults_file, MATCHING_DEFAULTS)
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        argv = [
+            "--defaults-file",
+            str(self.defaults_file),
+            "--mask-file",
+            str(self.mask_file),
+            "--unmask-file",
+            str(self.unmask_file),
+            "--warn-only",
+        ]
+        with (
+            mock.patch.dict(sys.modules, {"yaml": None}),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc = drift.main(argv)
+
+        self.assertEqual(rc, 2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("ERROR:", stderr.getvalue())
+        self.assertIn("PyYAML (python3-yaml)", stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
 
 
 class TestCiDriftWorkflowWiring(unittest.TestCase):

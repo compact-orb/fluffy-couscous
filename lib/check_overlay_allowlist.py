@@ -10,8 +10,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
-import yaml
-
 CATEGORY_RE = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 MASK_RE = re.compile(r"^\*/\*::([A-Za-z0-9_.-]+)$")
 UNMASK_RE = re.compile(
@@ -159,7 +157,19 @@ def _parse_repo_entry(
 
 def parse_potential_memory_defaults(path: Path) -> AllowlistState:
     """Parse community overlays and unmasked atoms from defaults/main.yml."""
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    try:
+        import yaml
+    except ModuleNotFoundError as exc:
+        raise ModuleNotFoundError(
+            "PyYAML (python3-yaml) is required to parse "
+            "potential-memory defaults",
+            name=exc.name,
+        ) from exc
+
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path}: invalid YAML: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected top-level YAML mapping")
     if "portage_ebuild_repositories" not in data:
@@ -293,7 +303,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         expected = parse_unmask_file(args.unmask_file, args.mask_file)
         actual = parse_potential_memory_defaults(args.defaults_file)
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+    except (ModuleNotFoundError, OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 

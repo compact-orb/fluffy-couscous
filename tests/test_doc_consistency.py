@@ -51,6 +51,21 @@ class TestDocConsistency(unittest.TestCase):
                         msg=f"{doc_path} omits lib/{facade}",
                     )
 
+    def test_lib_python_helpers_appear_in_top_level_docs(self) -> None:
+        helpers = sorted(
+            path.name for path in (REPO_ROOT / "lib").glob("*.py")
+        )
+        self.assertTrue(helpers, "Expected top-level lib/*.py helpers")
+        for doc_path in ("EGM.md", "AGENTS.md", "README.md", "lib/EGM.md"):
+            content = _read_doc(doc_path)
+            for helper in helpers:
+                with self.subTest(doc=doc_path, helper=helper):
+                    self.assertIn(
+                        helper,
+                        content,
+                        msg=f"{doc_path} omits lib/{helper}",
+                    )
+
     def test_lib_submodules_appear_in_lib_blueprint(self) -> None:
         doc_path = "lib/EGM.md"
         content = _read_doc(doc_path)
