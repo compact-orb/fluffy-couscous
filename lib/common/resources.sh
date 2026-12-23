@@ -52,7 +52,7 @@ managed_mount() {
     local target="${*: -1}"
 
     log_debug "Mounting ${target}"
-    mount "${@}"
+    mount "${@}" || return 1
 
     mounts_array_name+=("${target}")
     register_mount_array "${array_name}"
@@ -85,7 +85,7 @@ managed_unmount_all() {
     mounts_array_name=("${remaining_mounts[@]}")
     if (( exit_code != 0 )); then
         local remaining_str
-        remaining_str="$(printf " %s" "${remaining_mounts[@]}")"
+        remaining_str="$(printf " %s" "${remaining_mounts[@]}")" || true
         log_error "Failed to unmount one or more filesystems:${remaining_str}"
         return "${exit_code}"
     fi
@@ -103,7 +103,7 @@ managed_cryptsetup() {
         open)
             local mapper_name="${*: -1}"
             log_debug "Opening encrypted device ${mapper_name}"
-            cryptsetup open "${@}"
+            cryptsetup open "${@}" || return 1
             _active_crypt_devices+=("${mapper_name}")
             ;;
         close)
@@ -165,7 +165,8 @@ managed_losetup() {
         attach)
             local file="${2}"
             local -n out_loop_dev="${3}"
-            out_loop_dev="$(losetup --find --partscan --show "${file}")"
+            out_loop_dev="$(losetup --find --partscan --show "${file}")" \
+                || return 1
             _active_loop_devices+=("${out_loop_dev}")
             ;;
         detach)

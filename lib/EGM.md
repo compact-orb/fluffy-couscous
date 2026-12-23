@@ -630,9 +630,12 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
     plus 4-space indentation on `*.sh` files (50-error cap with overflow
     summary).
   - `invariants`: enforces `required_commands` / `check_required_commands`
-    pairing, prohibits top-level `EXIT` traps in `lib/common.sh` callers, and
+    pairing, prohibits top-level `EXIT` traps in `lib/common.sh` callers,
     requires `mktemp` / `sudo mktemp` registration in `lib/` and
-    `lib/common.sh` callers (50-error cap).
+    `lib/common.sh` callers, and flags unchecked non-tail commands inside shell
+    functions reachable from `errexit`-suppressed contexts (`||`, `&&`, `if`,
+    `if !`, `elif`, `while`, `until`, `!`, or callback wrappers) unless
+    annotated with `# lint: allow-unchecked` (50-error cap).
   - `workflow-yaml`: lazily imports `yaml` to validate `.github/workflows/*.yml`
     and `.github/actions/*/action.yml` mappings plus inline `run:` block tabs,
     80-column limits, and `bash -n` syntax (50-error cap).
@@ -709,6 +712,16 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
   attempts (`--no-resume-save`) and non-resumable/self-hosted runs skip
   snapshot upload, upload built binpkgs, clear prior snapshots when
   `resume_id` is set, and exit `124`.
+- **`errexit`-suppression safety (`lint.sh:check_shell_invariants`,
+  `lib/**/*.sh`, `bin/*.sh`)**: Bash disables `set -e` across the entire call
+  tree of any function invoked on the left-hand side of `||` / `&&`, inside
+  `if`/`elif`/`while`/`until` conditions, after `!`, or through callback
+  wrappers (`retry_command`, `_run_repo_worker_pool`,
+  `_upload_binpkgs_with_publish`). Every non-benign, non-tail command (and
+  assignment containing `$(...)`) inside such functions and their transitive
+  local callees must explicitly handle errors (`|| return 1`, `if ! ...`,
+  `|| rc=$?`, etc.) so internal failures never fall through silently;
+  intentional best-effort cleanup statements use `# lint: allow-unchecked`.
 - **Temp-path registration (`lint.sh:check_shell_invariants`,
   `lib/` and `lib/common.sh` callers)**: Every `mktemp` and `sudo mktemp`
   assignment in scripts under `lib/` or any caller that sources `lib/common.sh`

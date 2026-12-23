@@ -155,7 +155,7 @@ upload_portage_failure_logs() {
     local -a log_files=()
     local root
     for root in "${search_roots[@]}"; do
-        _collect_root_failure_logs "${root}" log_files
+        _collect_root_failure_logs "${root}" log_files || true
     done
 
     if (( ${#log_files[@]} == 0 )); then
@@ -164,9 +164,9 @@ upload_portage_failure_logs() {
 
     log_warn "Build failed; collecting Portage failure logs..."
     local archive_dir archive_name archive
-    archive_dir="$(mktemp --directory)"
+    archive_dir="$(mktemp --directory)" || return 1
     register_temp_path "${archive_dir}"
-    archive_name="portage-failure-logs-$(date +%Y%m%d%H%M%S).tar.zst"
+    archive_name="portage-failure-logs-$(date +%Y%m%d%H%M%S).tar.zst" || true
     archive="${archive_dir}/${archive_name}"
 
     tar --create --file="${archive}" \
@@ -183,6 +183,6 @@ upload_portage_failure_logs() {
         fi
     fi
 
-    force_remove "${archive_dir}"
+    force_remove "${archive_dir}" || true
     unregister_temp_path "${archive_dir}"
 }

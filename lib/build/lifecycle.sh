@@ -42,13 +42,13 @@ _fetch_chroot_stage_with_prefetch() {
     local seed_name="${6}"
     local mount_binpkgs="${7}"
 
-    load_ebuild_repositories
+    load_ebuild_repositories || return 1
 
     if (( mount_binpkgs == 1 )); then
         start_binary_packages_mount "${profile}" || return 1
     fi
 
-    start_ebuild_repositories_download
+    start_ebuild_repositories_download || return 1
 
     local stage_rc=0
     if [[ -n "${seed_arch}" ]]; then
@@ -61,13 +61,13 @@ _fetch_chroot_stage_with_prefetch() {
 
     if (( stage_rc != 0 )); then
         log_error "Stage fetch failed; cancelling background prefetch workers"
-        cancel_ebuild_repositories_download
-        cancel_binary_packages_mount
+        cancel_ebuild_repositories_download # lint: allow-unchecked
+        cancel_binary_packages_mount # lint: allow-unchecked
         return "${stage_rc}"
     fi
 
     if ! finish_ebuild_repositories_download; then
-        cancel_binary_packages_mount
+        cancel_binary_packages_mount # lint: allow-unchecked
         return 1
     fi
 }
@@ -274,7 +274,7 @@ _upload_binpkgs_with_publish() {
     if (( publish_rc != 0 )); then
         log_error \
             "${publish_label} failed; cancelling binary package upload"
-        cancel_binary_packages_upload
+        cancel_binary_packages_upload # lint: allow-unchecked
     else
         local upload_pid="${_binpkg_upload_pid}"
         _binpkg_upload_pid=""

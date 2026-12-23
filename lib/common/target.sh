@@ -64,31 +64,32 @@ prepare_target_subvolumes() {
     log_info "Creating Btrfs subvolumes on ${root_target_dev}"
 
     local btrfs_tmp_dir
-    btrfs_tmp_dir="$(mktemp --directory)"
+    btrfs_tmp_dir="$(mktemp --directory)" || return 1
     register_temp_path "${btrfs_tmp_dir}"
     managed_mount "_active_btrfs_setup_mounts" \
-        --types "btrfs" "${root_target_dev}" "${btrfs_tmp_dir}"
+        --types "btrfs" "${root_target_dev}" "${btrfs_tmp_dir}" || return 1
     # Create subvolumes for system isolation. Mark binpkgs and binhost with +C
     # (nodatacow) to avoid compression overhead on pre-compressed packages and
     # isolate high-churn package caches from root snapshots.
-    btrfs subvolume create "${btrfs_tmp_dir}/@"
-    btrfs subvolume create "${btrfs_tmp_dir}/@home"
-    btrfs subvolume create "${btrfs_tmp_dir}/@var_log"
-    btrfs subvolume create "${btrfs_tmp_dir}/@var_tmp"
-    btrfs subvolume create "${btrfs_tmp_dir}/@var_tmp_portage"
-    btrfs subvolume create "${btrfs_tmp_dir}/@var_cache_binpkgs"
-    chattr +C "${btrfs_tmp_dir}/@var_cache_binpkgs"
-    btrfs subvolume create "${btrfs_tmp_dir}/@var_cache_binhost"
-    chattr +C "${btrfs_tmp_dir}/@var_cache_binhost"
-    btrfs subvolume create "${btrfs_tmp_dir}/@swap"
+    btrfs subvolume create "${btrfs_tmp_dir}/@" || return 1
+    btrfs subvolume create "${btrfs_tmp_dir}/@home" || return 1
+    btrfs subvolume create "${btrfs_tmp_dir}/@var_log" || return 1
+    btrfs subvolume create "${btrfs_tmp_dir}/@var_tmp" || return 1
+    btrfs subvolume create "${btrfs_tmp_dir}/@var_tmp_portage" || return 1
+    btrfs subvolume create "${btrfs_tmp_dir}/@var_cache_binpkgs" || return 1
+    chattr +C "${btrfs_tmp_dir}/@var_cache_binpkgs" || return 1
+    btrfs subvolume create "${btrfs_tmp_dir}/@var_cache_binhost" || return 1
+    chattr +C "${btrfs_tmp_dir}/@var_cache_binhost" || return 1
+    btrfs subvolume create "${btrfs_tmp_dir}/@swap" || return 1
 
     local root_subvol_id
     root_subvol_id="$(btrfs subvolume list "${btrfs_tmp_dir}" | awk \
-        '$NF == "@" {print $2}')"
-    btrfs subvolume set-default "${root_subvol_id}" "${btrfs_tmp_dir}"
+        '$NF == "@" {print $2}')" || return 1
+    btrfs subvolume set-default "${root_subvol_id}" "${btrfs_tmp_dir}" \
+        || return 1
 
-    managed_unmount_all "_active_btrfs_setup_mounts"
-    remove_directory "${btrfs_tmp_dir}"
+    managed_unmount_all "_active_btrfs_setup_mounts" || return 1
+    remove_directory "${btrfs_tmp_dir}" || return 1
     unregister_temp_path "${btrfs_tmp_dir}"
 }
 
@@ -101,81 +102,81 @@ mount_target_subvolumes() {
     validate_non_negative_integer "${swap_size_gib}" "swap size" || return 1
     log_info "Mounting target subvolumes to ${target_root}"
 
-    create_directory "${target_root}"
+    create_directory "${target_root}" || return 1
     managed_mount "${array_name}" \
         --options "${ROOT_MOUNT_OPTIONS},subvol=@" \
         --types "btrfs" \
         "${root_target_dev}" \
-        "${target_root}"
+        "${target_root}" || return 1
 
     if [[ -n "${boot_partition}" ]]; then
-        create_directory "${target_root}/boot"
+        create_directory "${target_root}/boot" || return 1
         managed_mount "${array_name}" \
             --options "${BOOT_MOUNT_OPTIONS}" \
             --types "vfat" \
             "${boot_partition}" \
-            "${target_root}/boot"
+            "${target_root}/boot" || return 1
     fi
 
-    create_directory "${target_root}/home"
+    create_directory "${target_root}/home" || return 1
     managed_mount "${array_name}" \
         --options "${HOME_MOUNT_OPTIONS},subvol=@home" \
         --types "btrfs" \
         "${root_target_dev}" \
-        "${target_root}/home"
+        "${target_root}/home" || return 1
 
-    create_directory "${target_root}/var/log"
+    create_directory "${target_root}/var/log" || return 1
     managed_mount "${array_name}" \
         --options "${VAR_LOG_MOUNT_OPTIONS},subvol=@var_log" \
         --types "btrfs" \
         "${root_target_dev}" \
-        "${target_root}/var/log"
+        "${target_root}/var/log" || return 1
 
-    create_directory "${target_root}/var/tmp"
+    create_directory "${target_root}/var/tmp" || return 1
     managed_mount "${array_name}" \
         --options "${VAR_TMP_MOUNT_OPTIONS},subvol=@var_tmp" \
         --types "btrfs" \
         "${root_target_dev}" \
-        "${target_root}/var/tmp"
-    chmod 1777 "${target_root}/var/tmp"
+        "${target_root}/var/tmp" || return 1
+    chmod 1777 "${target_root}/var/tmp" || return 1
 
-    create_directory "${target_root}/var/tmp/portage"
+    create_directory "${target_root}/var/tmp/portage" || return 1
     managed_mount "${array_name}" \
         --options "${PORTAGE_TMP_MOUNT_OPTIONS},subvol=@var_tmp_portage" \
         --types "btrfs" \
         "${root_target_dev}" \
-        "${target_root}/var/tmp/portage"
-    chown 250:250 "${target_root}/var/tmp/portage"
-    chmod 0775 "${target_root}/var/tmp/portage"
+        "${target_root}/var/tmp/portage" || return 1
+    chown 250:250 "${target_root}/var/tmp/portage" || return 1
+    chmod 0775 "${target_root}/var/tmp/portage" || return 1
 
-    create_directory "${target_root}/var/cache/binpkgs"
+    create_directory "${target_root}/var/cache/binpkgs" || return 1
     managed_mount "${array_name}" \
         --options \
         "${VAR_CACHE_BINPKGS_MOUNT_OPTIONS},subvol=@var_cache_binpkgs" \
         --types "btrfs" \
         "${root_target_dev}" \
-        "${target_root}/var/cache/binpkgs"
-    chmod 0755 "${target_root}/var/cache/binpkgs"
+        "${target_root}/var/cache/binpkgs" || return 1
+    chmod 0755 "${target_root}/var/cache/binpkgs" || return 1
 
-    create_directory "${target_root}/var/cache/binhost"
+    create_directory "${target_root}/var/cache/binhost" || return 1
     managed_mount "${array_name}" \
         --options \
         "${VAR_CACHE_BINHOST_MOUNT_OPTIONS},subvol=@var_cache_binhost" \
         --types "btrfs" \
         "${root_target_dev}" \
-        "${target_root}/var/cache/binhost"
-    chmod 0755 "${target_root}/var/cache/binhost"
+        "${target_root}/var/cache/binhost" || return 1
+    chmod 0755 "${target_root}/var/cache/binhost" || return 1
 
     if (( 10#${swap_size_gib} > 0 )); then
-        create_directory "${target_root}/swap"
+        create_directory "${target_root}/swap" || return 1
         managed_mount "${array_name}" \
             --options "${SWAP_MOUNT_OPTIONS},subvol=@swap" \
             --types "btrfs" \
             "${root_target_dev}" \
-            "${target_root}/swap"
+            "${target_root}/swap" || return 1
 
         btrfs filesystem mkswapfile --size "${swap_size_gib}g" \
-            "${target_root}/swap/swapfile"
+            "${target_root}/swap/swapfile" || return 1
     fi
 }
 
@@ -273,9 +274,10 @@ _persist_ebuild_repository() {
     case "${transfer_mode}" in
         move)
             log_info "Moving ${repo_name} repository to target"
-            mv --no-target-directory "${source_repo_dir}" "${target_repo_dir}"
+            mv --no-target-directory "${source_repo_dir}" "${target_repo_dir}" \
+                || return 1
             if ! _is_portage_owned_repo "${target_repo_dir}"; then
-                chown --recursive 250:250 "${target_repo_dir}"
+                chown --recursive 250:250 "${target_repo_dir}" || return 1
             fi
             ;;
         copy-reflink)
@@ -283,9 +285,9 @@ _persist_ebuild_repository() {
             chroot_create_directory "${target_root}" "${target_repo_dir}" \
                 || return 1
             cp --archive --reflink=auto "${source_repo_dir}/." \
-                "${target_repo_dir}"
+                "${target_repo_dir}" || return 1
             if ! _is_portage_owned_repo "${target_repo_dir}"; then
-                chown --recursive 250:250 "${target_repo_dir}"
+                chown --recursive 250:250 "${target_repo_dir}" || return 1
             fi
             ;;
         copy-tar)
@@ -303,7 +305,7 @@ _persist_ebuild_repository() {
                 --extract \
                 --file=- \
                 --numeric-owner \
-                --preserve-permissions
+                --preserve-permissions || return 1
             ;;
         *)
             log_error "Unknown repository transfer mode '${transfer_mode}'"
@@ -335,21 +337,23 @@ persist_ebuild_repositories() {
 
     # shellcheck disable=SC2154
     if (( ${#_repo_entries[@]} == 0 )); then
-        load_ebuild_repositories
+        load_ebuild_repositories || return 1
     fi
 
-    create_directory "${target_root}"
+    create_directory "${target_root}" || return 1
     local target_repos_dir="${target_root}/var/db/repos"
     chroot_create_directory "${target_root}" "${target_repos_dir}" || return 1
-    chown 250:250 "${target_repos_dir}"
+    chown 250:250 "${target_repos_dir}" || return 1
 
     local transfer_mode
     if [[ "${mode}" == "move" ]]; then
         transfer_mode="move"
     else
         local source_dev target_dev
-        source_dev="$(stat --dereference --format="%d" "${source_repos_dir}")"
-        target_dev="$(stat --dereference --format="%d" "${target_repos_dir}")"
+        source_dev="$(stat --dereference --format="%d" \
+            "${source_repos_dir}")" || return 1
+        target_dev="$(stat --dereference --format="%d" \
+            "${target_repos_dir}")" || return 1
         if [[ "${source_dev}" == "${target_dev}" ]]; then
             transfer_mode="copy-reflink"
         else

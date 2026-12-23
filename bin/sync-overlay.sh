@@ -255,7 +255,7 @@ commit_has_parent() {
     local commit_sha="${1}"
     local expected_parent="${2}"
     local raw_commit
-    raw_commit="$(git cat-file -p "${commit_sha}")"
+    raw_commit="$(git cat-file -p "${commit_sha}")" || return 1
     awk -v parent="${expected_parent}" '
         /^$/ { exit }
         $1 == "parent" && $2 == parent { found = 1; exit }

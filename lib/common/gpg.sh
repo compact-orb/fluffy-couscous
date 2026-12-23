@@ -21,13 +21,13 @@ _create_private_gnupg_dir() {
     if [[ -d "/run" && -w "/run" ]]; then
         # lint: allow-untracked-mktemp (dedicated GnuPG tracker)
         _gpg_dir="$(mktemp --directory --tmpdir="/run" \
-            "${_gpg_dir_prefix}.XXXXXX")"
+            "${_gpg_dir_prefix}.XXXXXX")" || return 1
     else
         # lint: allow-untracked-mktemp (dedicated GnuPG tracker)
         _gpg_dir="$(mktemp --directory --tmpdir \
-            "${_gpg_dir_prefix}.XXXXXX")"
+            "${_gpg_dir_prefix}.XXXXXX")" || return 1
     fi
-    chmod 0700 "${_gpg_dir}"
+    chmod 0700 "${_gpg_dir}" || return 1
     _gpg_dir_out="${_gpg_dir}"
 }
 
@@ -37,7 +37,7 @@ ensure_ephemeral_gnupghome() {
         return 0
     fi
 
-    _create_private_gnupg_dir "fluffy-gnupg" _ephemeral_gnupghome
+    _create_private_gnupg_dir "fluffy-gnupg" _ephemeral_gnupghome || return 1
     export GNUPGHOME="${_ephemeral_gnupghome}"
 }
 
@@ -46,7 +46,7 @@ _create_empty_isolated_gnupghome() {
     local -n _empty_iso_out="${2}"
 
     local _empty_iso_dir=""
-    _create_private_gnupg_dir "${_empty_iso_prefix}" _empty_iso_dir
+    _create_private_gnupg_dir "${_empty_iso_prefix}" _empty_iso_dir || return 1
     _active_isolated_gnupghomes+=("${_empty_iso_dir}")
     _empty_iso_out="${_empty_iso_dir}"
 }
@@ -61,11 +61,11 @@ create_isolated_gnupghome() {
     fi
 
     local _iso_dir=""
-    _create_empty_isolated_gnupghome "fluffy-gpg-verify" _iso_dir
+    _create_empty_isolated_gnupghome "fluffy-gpg-verify" _iso_dir || return 1
 
     if ! gpg --batch --homedir "${_iso_dir}" --import --quiet \
         -- "${_iso_key_file}"; then
-        cleanup_isolated_gnupghome "${_iso_dir}"
+        cleanup_isolated_gnupghome "${_iso_dir}" || true
         log_error "Failed to import PGP key file ${_iso_key_file}"
         return 1
     fi
@@ -80,7 +80,7 @@ cleanup_isolated_gnupghome() {
     fi
 
     gpgconf --homedir "${target_dir}" --kill all 2> /dev/null || true
-    _gpg_remove_path "${target_dir}"
+    _gpg_remove_path "${target_dir}" || true
 
     local -a remaining=()
     local d
@@ -183,7 +183,7 @@ verify_file() {
         target_label="stdin"
     fi
     local key_name
-    key_name="$(basename "${key_file}")"
+    key_name="$(basename "${key_file}")" || return 1
     log_info "Verifying signature for ${target_label} using ${key_name}"
 
     local tmp_gnupg=""
@@ -193,7 +193,7 @@ verify_file() {
     expected_fprs="$(_extract_primary_fingerprints "${tmp_gnupg}" \
         "${key_file}")" || true
     if [[ -z "${expected_fprs}" ]]; then
-        cleanup_isolated_gnupghome "${tmp_gnupg}"
+        cleanup_isolated_gnupghome "${tmp_gnupg}" || true
         log_error "No primary PGP fingerprints found in ${key_file}"
         return 1
     fi
@@ -203,7 +203,7 @@ verify_file() {
     status_output="$(gpg --batch --homedir "${tmp_gnupg}" --status-fd 1 \
         --verify -- "${sig_file}" "${file}")" || gpg_rc="${?}"
 
-    cleanup_isolated_gnupghome "${tmp_gnupg}"
+    cleanup_isolated_gnupghome "${tmp_gnupg}" || true
 
     if (( gpg_rc != 0 )); then
         log_error "GPG signature verification failed for ${target_label}"
@@ -317,7 +317,7 @@ verify_git_commit() {
     expected_fprs="$(_extract_primary_fingerprints "${tmp_gnupg}" \
         "${key_file}")" || true
     if [[ -z "${expected_fprs}" ]]; then
-        cleanup_isolated_gnupghome "${tmp_gnupg}"
+        cleanup_isolated_gnupghome "${tmp_gnupg}" || true
         log_error "No primary PGP fingerprints found in ${key_file}"
         return 1
     fi
@@ -325,14 +325,14 @@ verify_git_commit() {
     local github_key_imported=0
     if _is_github_https_url "${repo_url}"; then
         if [[ ! -f "${GITHUB_PUBLIC_KEY_FILE}" ]]; then
-            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            cleanup_isolated_gnupghome "${tmp_gnupg}" || true
             log_error \
                 "GitHub key file not found: ${GITHUB_PUBLIC_KEY_FILE}"
             return 1
         fi
         if ! gpg --batch --homedir "${tmp_gnupg}" --import --quiet \
             -- "${GITHUB_PUBLIC_KEY_FILE}"; then
-            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            cleanup_isolated_gnupghome "${tmp_gnupg}" || true
             log_error \
                 "Failed to import PGP key file ${GITHUB_PUBLIC_KEY_FILE}"
             return 1
@@ -341,7 +341,7 @@ verify_git_commit() {
         github_fprs="$(_extract_primary_fingerprints "${tmp_gnupg}" \
             "${GITHUB_PUBLIC_KEY_FILE}")" || true
         if [[ -z "${github_fprs}" ]]; then
-            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            cleanup_isolated_gnupghome "${tmp_gnupg}" || true
             log_error \
                 "No primary PGP fingerprints in ${GITHUB_PUBLIC_KEY_FILE}"
             return 1
@@ -356,11 +356,11 @@ verify_git_commit() {
         -c safe.directory="${repo_dir}" \
         verify-commit --raw "${commit}" 2>&1)" || git_rc="${?}"
 
-    cleanup_isolated_gnupghome "${tmp_gnupg}"
+    cleanup_isolated_gnupghome "${tmp_gnupg}" || true
 
     if (( git_rc != 0 )); then
         log_error "Git commit verification failed for ${repo_dir} (${commit})"
-        _log_git_verify_failure_details "${raw_status}"
+        _log_git_verify_failure_details "${raw_status}" || true
         return 1
     fi
 
@@ -371,7 +371,7 @@ verify_git_commit() {
         fi
         log_error \
             "Git commit ${commit} in ${repo_dir} did not match ${checked_keys}"
-        _log_git_verify_failure_details "${raw_status}"
+        _log_git_verify_failure_details "${raw_status}" || true
         return 1
     fi
 }
@@ -483,27 +483,27 @@ decrypt_resume_file() {
     if [[ "${input_file}" != "-" ]] \
         && ! _gpg_validate_symmetric_header_file "${input_file}"; then
         if [[ -n "${output_file}" && "${output_file}" != "-" ]]; then
-            _gpg_remove_path "${output_file}"
+            _gpg_remove_path "${output_file}" || true
         fi
         log_error "Resume archive ${input_file} is not symmetrically encrypted"
         return 1
     fi
 
-    local tmp_gnupg=""
-    _create_resume_gnupghome tmp_gnupg || return 1
-
-    local status_file=""
-    status_file="$(mktemp --tmpdir "fluffy-gpg-status.XXXXXX")"
+    local status_file="" tmp_gnupg=""
+    status_file="$(mktemp --tmpdir "fluffy-gpg-status.XXXXXX")" || return 1
     register_temp_path "${status_file}"
-    chmod 0600 "${status_file}"
+    if ! chmod 0600 "${status_file}" \
+        || ! _create_resume_gnupghome tmp_gnupg; then
+        _gpg_remove_path "${status_file}" || true
+        unregister_temp_path "${status_file}"
+        return 1
+    fi
 
     local -a out_args=()
     if [[ -n "${output_file}" && "${output_file}" != "-" ]]; then
         out_args=(--output "${output_file}" --yes)
     fi
-
-    local header_rc=0
-    local gpg_rc=0
+    local header_rc=0 gpg_rc=0
     if [[ "${input_file}" == "-" ]]; then
         local -a pipe_status=()
         if _gpg_stream_symmetric_packet \
@@ -527,16 +527,16 @@ decrypt_resume_file() {
 
     local status_output=""
     if [[ -f "${status_file}" ]]; then
-        status_output="$(<"${status_file}")"
+        status_output="$(<"${status_file}")" || status_output=""
     fi
-    _gpg_remove_path "${status_file}"
+    _gpg_remove_path "${status_file}" || true
     unregister_temp_path "${status_file}"
-    cleanup_isolated_gnupghome "${tmp_gnupg}"
+    cleanup_isolated_gnupghome "${tmp_gnupg}" || true
 
     if (( header_rc != 0 || gpg_rc != 0 )) \
         || ! _check_decryption_status "${status_output}"; then
         if [[ -n "${output_file}" && "${output_file}" != "-" ]]; then
-            _gpg_remove_path "${output_file}"
+            _gpg_remove_path "${output_file}" || true
         fi
         if (( header_rc == 2 )); then
             log_error \

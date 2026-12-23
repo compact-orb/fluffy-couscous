@@ -506,6 +506,103 @@ class TestLintShellInvariants(unittest.TestCase):
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         self.assertIn("Shell invariant checks passed for 2 files.", res.stdout)
 
+    def test_rejects_unchecked_commands_in_errexit_suppressed_functions(
+        self,
+    ) -> None:
+        self._write_fixture(
+            "lib/common/suppressed.sh",
+            "leaf_helper() {\n"
+            "    mkdir -p /tmp/a\n"
+            "    cp /tmp/a /tmp/b\n"
+            "}\n"
+            "caller_or() {\n"
+            "    local out\n"
+            '    out="$(date +%s)"\n'
+            "    leaf_helper || return 1\n"
+            "}\n"
+            "caller_if() {\n"
+            "    touch /tmp/x\n"
+            "    echo ok\n"
+            "}\n"
+            "caller_and() {\n"
+            "    touch /tmp/y\n"
+            "    echo ok\n"
+            "}\n"
+            "caller_while() {\n"
+            "    touch /tmp/z\n"
+            "    echo ok\n"
+            "}\n"
+            "main() {\n"
+            "    caller_or || return 1\n"
+            "    if ! caller_if; then\n"
+            "        return 1\n"
+            "    fi\n"
+            "    caller_and && echo done\n"
+            "    while caller_while; do\n"
+            "        break\n"
+            "    done\n"
+            "}\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "lib/common/suppressed.sh:2: unchecked command in "
+            "errexit-suppressed function 'leaf_helper'",
+            res.stderr,
+        )
+        self.assertNotIn("lib/common/suppressed.sh:3:", res.stderr)
+        self.assertIn(
+            "lib/common/suppressed.sh:7: unchecked command in "
+            "errexit-suppressed function 'caller_or'",
+            res.stderr,
+        )
+        self.assertIn(
+            "lib/common/suppressed.sh:11: unchecked command in "
+            "errexit-suppressed function 'caller_if'",
+            res.stderr,
+        )
+        self.assertIn(
+            "lib/common/suppressed.sh:15: unchecked command in "
+            "errexit-suppressed function 'caller_and'",
+            res.stderr,
+        )
+        self.assertIn(
+            "lib/common/suppressed.sh:19: unchecked command in "
+            "errexit-suppressed function 'caller_while'",
+            res.stderr,
+        )
+
+    def test_accepts_checked_benign_tail_and_allow_unchecked_statements(
+        self,
+    ) -> None:
+        self._write_fixture(
+            "lib/common/clean.sh",
+            "clean_helper() {\n"
+            '    local x="pure"\n'
+            '    log_info "starting ${x}"\n'
+            "    shift\n"
+            "    mkdir -p /tmp/a || return 1\n"
+            "    if ! cp /tmp/a /tmp/b; then\n"
+            "        return 1\n"
+            "    fi\n"
+            "    best_effort_one # lint: allow-unchecked\n"
+            "    # lint: allow-unchecked\n"
+            "    best_effort_two\n"
+            "    final_tail_command\n"
+            "}\n"
+            "unsuppressed_helper() {\n"
+            "    mkdir -p /tmp/unchecked_is_ok_when_not_suppressed\n"
+            "    cp /tmp/a /tmp/b\n"
+            "}\n"
+            "main() {\n"
+            "    clean_helper arg || return 1\n"
+            "    unsuppressed_helper\n"
+            "}\n",
+        )
+        res = self._run_invariants()
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Shell invariant checks passed for 1 files.", res.stdout)
+
 
 class TestLintShellSyntaxAndLint(unittest.TestCase):
     """Exercise check_shell_syntax_and_lint prerequisite checks in lint.sh."""

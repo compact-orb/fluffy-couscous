@@ -20,7 +20,7 @@ fetch_seed_stage() {
 
     log_info "Downloading and extracting latest ${name} to ${output_dir}"
 
-    create_directory "${output_dir}"
+    create_directory "${output_dir}" || return 1
 
     local autobuild_url="${mirror_url}/releases/${architecture}"
     autobuild_url+="/autobuilds/latest-${name}.txt"
@@ -44,7 +44,7 @@ fetch_seed_stage() {
 
     local seed_path
     seed_path="$(printf '%s\n' "${decrypted_manifest}" |
-        awk '!/^#/ && NF {print $1; exit}')"
+        awk '!/^#/ && NF {print $1; exit}')" || return 1
 
     if [[ -z "${seed_path}" ]] ||
         [[ ! "${seed_path}" =~ ^[A-Za-z0-9._+-]+(/[A-Za-z0-9._+-]+)*$ ]] ||
@@ -57,30 +57,50 @@ fetch_seed_stage() {
     latest_autobuild_path+="/autobuilds/${seed_path}"
 
     local download_dir
-    download_dir="$(mktemp --directory)"
+    download_dir="$(mktemp --directory)" || return 1
     register_temp_path "${download_dir}"
 
-    local seed_tarball
-    seed_tarball="${download_dir}/$(basename -- "${seed_path}")"
+    local seed_basename=""
+    if ! seed_basename="$(basename -- "${seed_path}")"; then
+        force_remove "${download_dir}" || true
+        unregister_temp_path "${download_dir}"
+        return 1
+    fi
+    local seed_tarball="${download_dir}/${seed_basename}"
 
+    local exit_code=0
     log_info "Downloading to ${seed_tarball} and ${seed_tarball}.asc"
     aria2c --check-certificate=true --connect-timeout="15" \
         --dir="${download_dir}" --file-allocation="none" \
         --max-concurrent-downloads="4" --max-connection-per-server="4" \
         --max-tries="5" --quiet --retry-wait="5" --timeout="60" \
-        "${latest_autobuild_path}" "${latest_autobuild_path}.asc"
+        "${latest_autobuild_path}" "${latest_autobuild_path}.asc" \
+        || exit_code="${?}"
 
-    verify_file "${seed_tarball}.asc" "${seed_tarball}" \
-        "${GENTOO_RELEASE_KEY_FILE}"
+    if (( exit_code == 0 )); then
+        verify_file "${seed_tarball}.asc" "${seed_tarball}" \
+            "${GENTOO_RELEASE_KEY_FILE}" || exit_code="${?}"
+    fi
 
-    remove_file "${seed_tarball}.asc"
+    if (( exit_code == 0 )); then
+        remove_file "${seed_tarball}.asc" || exit_code="${?}"
+    fi
 
-    log_info "Extracting ${seed_tarball} to ${output_dir}"
-    tar_extract "${seed_tarball}" "${output_dir}"
+    if (( exit_code == 0 )); then
+        log_info "Extracting ${seed_tarball} to ${output_dir}"
+        tar_extract "${seed_tarball}" "${output_dir}" || exit_code="${?}"
+    fi
 
-    remove_file "${seed_tarball}"
-    force_remove "${download_dir}"
-    unregister_temp_path "${download_dir}"
+    if (( exit_code == 0 )); then
+        remove_file "${seed_tarball}" || exit_code="${?}"
+    fi
+
+    if force_remove "${download_dir}"; then
+        unregister_temp_path "${download_dir}"
+    elif (( exit_code == 0 )); then
+        exit_code=1
+    fi
+    return "${exit_code}"
 }
 
 package_sparse_image() {
@@ -236,7 +256,7 @@ _cleanup_failed_stage_publish() {
         log_warn "Failed to remove partial stage objects under" \
             "${remote_version_dir}"
     fi
-    force_remove "${archive_dir}"
+    force_remove "${archive_dir}" || true
     unregister_temp_path "${archive_dir}"
 }
 
@@ -251,6 +271,7 @@ _publish_stage_pointer() {
 
     log_info "Signing stage pointer ${pointer_filename} -> ${archive_key}"
     if ! printf '%s\n' "${archive_key}" | clearsign_text "${pointer_file}"; then
+        # lint: allow-unchecked (best-effort rollback cleanup)
         _cleanup_failed_stage_publish "${remote_version_dir}" \
             "${archive_dir}" "${stage_filename}" "${sig_filename}"
         return 1
@@ -259,6 +280,7 @@ _publish_stage_pointer() {
     log_info "Publishing clearsigned stage pointer ${pointer_filename}"
     if ! s3_rclone_copy_files "${archive_dir}" ":s3:${S3_BUCKET_NAME}" \
         "${pointer_filename}"; then
+        # lint: allow-unchecked (best-effort rollback cleanup)
         _cleanup_failed_stage_publish "${remote_version_dir}" \
             "${archive_dir}" "${stage_filename}" "${sig_filename}"
         return 1
@@ -275,7 +297,7 @@ publish_stage_archive() {
 
     log_info "Uploading Gentoo ${stage_type} from ${target_root}"
 
-    import_signing_key
+    import_signing_key || return 1
 
     local profile_slug="${repo_profile//\//-}"
     local stage_filename="${stage_type}-${profile_slug}.tar.zst"
@@ -283,13 +305,13 @@ publish_stage_archive() {
     local pointer_filename="${stage_type}-${profile_slug}.latest.asc"
     local version
     version="$(printf '%s-%05d-%05d' \
-        "$(date --utc +%Y%m%dT%H%M%SZ)" "$$" "${RANDOM}")"
+        "$(date --utc +%Y%m%dT%H%M%SZ)" "$$" "${RANDOM}")" || return 1
     local version_prefix="stages/${profile_slug}/${version}"
     local archive_key="${version_prefix}/${stage_filename}"
     local remote_version_dir=":s3:${S3_BUCKET_NAME}/${version_prefix}"
 
     local archive_dir
-    archive_dir="$(mktemp --directory)"
+    archive_dir="$(mktemp --directory)" || return 1
     register_temp_path "${archive_dir}"
     local sig_file="${archive_dir}/${sig_filename}"
     local pointer_file="${archive_dir}/${pointer_filename}"
@@ -321,8 +343,8 @@ publish_stage_archive() {
             log_warn "Failed to remove partial stage archive" \
                 "${archive_key} from S3"
         fi
-        force_remove "${sig_file}"
-        force_remove "${archive_dir}"
+        force_remove "${sig_file}" || true
+        force_remove "${archive_dir}" || true
         unregister_temp_path "${archive_dir}"
         return 1
     fi
@@ -330,6 +352,7 @@ publish_stage_archive() {
     log_info "Uploading stage signature ${version_prefix}/${sig_filename}"
     if ! s3_rclone_copy_files "${archive_dir}" "${remote_version_dir}" \
         "${sig_filename}"; then
+        # lint: allow-unchecked (best-effort rollback cleanup)
         _cleanup_failed_stage_publish "${remote_version_dir}" \
             "${archive_dir}" "${stage_filename}" "${sig_filename}"
         return 1
@@ -339,9 +362,9 @@ publish_stage_archive() {
         "${stage_filename}" "${sig_filename}" "${pointer_filename}" \
         "${archive_key}" || return 1
 
-    force_remove "${sig_file}"
-    force_remove "${pointer_file}"
-    force_remove "${archive_dir}"
+    force_remove "${sig_file}" || return 1
+    force_remove "${pointer_file}" || return 1
+    force_remove "${archive_dir}" || return 1
     unregister_temp_path "${archive_dir}"
 
     _prune_old_stage_versions "${profile_slug}" "${stage_filename}" "${version}"
@@ -352,7 +375,7 @@ _quiesce_btrfs_for_snapshot() {
 
     # Unmount tmpfs key directories and remove mountpoints before
     # snapshotting /btrfs.img.
-    unmount_signing_keys
+    unmount_signing_keys || return 1
     chroot_remove "${target_root}" "${target_root}${PORTAGE_GPG_DIR}" \
         || return 1
     chroot_remove "${target_root}" "${target_root}${PORTAGE_SECUREBOOT_DIR}" \
@@ -365,7 +388,7 @@ _quiesce_btrfs_for_snapshot() {
     if ! fstrim /mnt/btrfs; then
         log_warn "fstrim /mnt/btrfs failed; continuing with snapshot"
     fi
-    sync
+    sync || return 1
     if ! mount --options "remount,ro" /mnt/btrfs; then
         log_error "Failed to remount /mnt/btrfs read-only before snapshotting"
         return 1
@@ -390,7 +413,7 @@ publish_resume_stage() {
 
     log_info "Uploading ${stage_type} resume filesystem image for ${profile}"
 
-    import_signing_key
+    import_signing_key || return 1
 
     local stage_prefix="${stage_type}-${repo_profile//\//-}"
     local encrypted_filename="${stage_prefix}-resume-${resume_id}"
@@ -402,7 +425,7 @@ publish_resume_stage() {
     _quiesce_btrfs_for_snapshot "${target_root}" || return 1
 
     local archive_dir
-    archive_dir="$(mktemp --directory)"
+    archive_dir="$(mktemp --directory)" || return 1
     register_temp_path "${archive_dir}"
     local sig_file="${archive_dir}/${sig_filename}"
 
@@ -416,8 +439,8 @@ publish_resume_stage() {
             log_warn "Failed to remove partial resume object" \
                 "${encrypted_filename} from ${remote_resumes}"
         fi
-        force_remove "${sig_file}"
-        force_remove "${archive_dir}"
+        force_remove "${sig_file}" || true
+        force_remove "${archive_dir}" || true
         unregister_temp_path "${archive_dir}"
         return 1
     fi
@@ -430,19 +453,24 @@ publish_resume_stage() {
             log_warn "Failed to remove orphaned resume object" \
                 "${encrypted_filename} from ${remote_resumes}"
         fi
-        force_remove "${sig_file}"
-        force_remove "${archive_dir}"
+        force_remove "${sig_file}" || true
+        force_remove "${archive_dir}" || true
         unregister_temp_path "${archive_dir}"
         return 1
     fi
 
     if [[ -n "${RESUME_STAGE_FILE:-}" ]]; then
-        mkdir --parents "$(dirname "${RESUME_STAGE_FILE}")"
-        printf '%s\n' "${stage_type}" > "${RESUME_STAGE_FILE}"
+        if ! mkdir --parents "$(dirname "${RESUME_STAGE_FILE}")" || \
+            ! printf '%s\n' "${stage_type}" > "${RESUME_STAGE_FILE}"; then
+            force_remove "${sig_file}" || true
+            force_remove "${archive_dir}" || true
+            unregister_temp_path "${archive_dir}"
+            return 1
+        fi
     fi
 
-    force_remove "${sig_file}"
-    force_remove "${archive_dir}"
+    force_remove "${sig_file}" || return 1
+    force_remove "${archive_dir}" || return 1
     unregister_temp_path "${archive_dir}"
 }
 

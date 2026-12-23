@@ -37,7 +37,7 @@ _ansible_clone_and_verify_repo() {
     fi
 
     local key_name
-    key_name="$(basename "${key_file}")"
+    key_name="$(basename "${key_file}")" || return 1
     log_info "Verifying Ansible repository commit signature (${key_name})"
     if ! verify_git_commit "${host_repo_dir}" "HEAD" "${key_file}" \
         "${repo_url}"; then
@@ -54,8 +54,10 @@ _ansible_run_in_chroot() {
     local -n _ansible_unmount_rc_out="${5}"
 
     local _chroot_mount_rel _chroot_pull_rel
-    _chroot_mount_rel="/var/tmp/$(basename "${_chroot_mount_dir}")"
-    _chroot_pull_rel="/var/tmp/$(basename "${_chroot_pull_dir}")"
+    _chroot_mount_rel="$(basename "${_chroot_mount_dir}")" || return 1
+    _chroot_mount_rel="/var/tmp/${_chroot_mount_rel}"
+    _chroot_pull_rel="$(basename "${_chroot_pull_dir}")" || return 1
+    _chroot_pull_rel="/var/tmp/${_chroot_pull_rel}"
 
     local _exit_code=0
     _ansible_unmount_rc_out=0
