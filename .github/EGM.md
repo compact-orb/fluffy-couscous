@@ -191,7 +191,8 @@ workflow defines input `choices`.
     runs offline, calling `./.github/actions/configure-apt-retries`, installing
     `shellcheck` and `python3-yaml` with `DEBIAN_FRONTEND=noninteractive` if
     absent, running `./lint.sh --lint-only` (requires `shellcheck` and fails
-    closed when missing; runs `bash -n`, `shellcheck`, zero tabs, `<=80`
+    closed when missing; runs `bash -n`, `shellcheck`, `python3 -m py_compile`
+    with a temporary `PYTHONPYCACHEPREFIX`, zero tabs, `<=80`
     columns, 4-space indentation on all `*.sh` including colocated composite
     action scripts, static invariant checks rejecting unused
     `required_commands=(` declarations and top-level `EXIT` trap overwrites in
@@ -204,12 +205,15 @@ workflow defines input `choices`.
     `./tests/test_sparse_packaging.sh`.
   - `overlay-allowlist-drift` (`timeout-minutes: 10`): checks out this
     repository and `compact-orb/potential-memory` (both with `fetch-depth: 1`
-    and `persist-credentials: false`) and runs `lib/check_overlay_allowlist.py`
+    and `persist-credentials: false`), configures APT retries and installs
+    `python3-yaml` if missing, and runs `lib/check_overlay_allowlist.py`
     comparing `portage/stage3/package.{mask,unmask}/overlays` against
     `potential-memory/roles/portage/defaults/main.yml`. On `pull_request`,
+    tolerates transient checkout or PyYAML install errors with a warning and
     passes `--warn-only` so drift emits a `::warning::` annotation and exits
     `0` without deadlocking cross-repo PRs; on `push` to `main`, `schedule`,
-    and `workflow_dispatch`, fails non-zero when the allowlists diverge.
+    and `workflow_dispatch`, fails non-zero on network errors or when the
+    allowlists diverge.
 
 ## Invariants
 

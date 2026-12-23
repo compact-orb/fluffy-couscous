@@ -51,6 +51,31 @@ check_shell_syntax_and_lint() {
     echo "Checked ${#scripts[@]} shell scripts with bash -n and shellcheck."
 }
 
+check_python_syntax() {
+    local -a py_files=()
+    local py_file
+    while IFS= read -r -d '' py_file; do
+        py_files+=("${py_file}")
+    done < <(find . -name '*.py' -not -path './.git/*' -print0 |
+        sort --zero-terminated)
+
+    if (( ${#py_files[@]} == 0 )); then
+        echo "ERROR: No .py files found" >&2
+        return 1
+    fi
+
+    local pycache_dir
+    pycache_dir="$(mktemp --directory)"
+    local rc=0
+    PYTHONPYCACHEPREFIX="${pycache_dir}" python3 -m py_compile \
+        "${py_files[@]}" || rc=$?
+    rm --force --recursive "${pycache_dir}"
+    if (( rc != 0 )); then
+        return "${rc}"
+    fi
+    echo "Checked ${#py_files[@]} Python files with py_compile."
+}
+
 check_style_rules() {
     PYTHONDONTWRITEBYTECODE=1 python3 - <<'EOF'
 import pathlib
@@ -365,7 +390,9 @@ EOF
 }
 
 run_offline_tests() {
-    PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py
+    local py_bin
+    py_bin="$(find_yaml_python)"
+    PYTHONDONTWRITEBYTECODE=1 "${py_bin}" tests/run_tests.py
     ./tests/test_binpkg_upload.sh
     ./tests/test_sparse_packaging.sh
 }
@@ -410,6 +437,7 @@ main() {
     done
 
     check_shell_syntax_and_lint
+    check_python_syntax
     check_style_rules
     check_shell_invariants
     check_workflow_yaml

@@ -82,6 +82,8 @@ jobs:
           persist-credentials: false
 
       - name: Checkout potential-memory
+        id: checkout-potential-memory
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
@@ -89,10 +91,35 @@ jobs:
           persist-credentials: false
           repository: compact-orb/potential-memory
 
+      - name: Configure APT Retries
+        uses: ./.github/actions/configure-apt-retries
+
+      - name: Install PyYAML
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        run: |
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install \
+              --no-install-recommends --yes \
+              python3-yaml
+          fi
+
       - name: Check Overlay Allowlist Drift
         env:
+          CHECKOUT_OUTCOME: ${{ steps.checkout-potential-memory.outcome }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            if [[ "${CHECKOUT_OUTCOME}" != "success" ]]; then
+              echo "::warning::Skipping drift check: potential-memory" \
+                "checkout failed."
+              exit 0
+            fi
+            if ! python3 -c 'import yaml' 2>/dev/null; then
+              echo "::warning::Skipping drift check: PyYAML unavailable."
+              exit 0
+            fi
+          fi
           args=(
             --defaults-file potential-memory/roles/portage/defaults/main.yml
             --mask-file portage/stage3/package.mask/overlays

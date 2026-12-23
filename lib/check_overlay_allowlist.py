@@ -10,15 +10,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
+import yaml
+
+CATEGORY_RE = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 MASK_RE = re.compile(r"^\*/\*::([A-Za-z0-9_.-]+)$")
 UNMASK_RE = re.compile(
-    r"^([a-z0-9]+-[a-z0-9]+/[A-Za-z0-9_+.-]+)::([A-Za-z0-9_.-]+)$"
+    rf"^({CATEGORY_RE}/[A-Za-z0-9_+.-]+)::([A-Za-z0-9_.-]+)$"
 )
-PKG_RE = re.compile(r"^[a-z0-9]+-[a-z0-9]+/[A-Za-z0-9_+.-]+$")
+PKG_RE = re.compile(rf"^{CATEGORY_RE}/[A-Za-z0-9_+.-]+$")
 OVERLAY_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
-
-TRUE_VALUES = frozenset({"true", "yes", "on"})
-FALSE_VALUES = frozenset({"false", "no", "off"})
 
 
 @dataclass(frozen=True)
@@ -46,66 +46,6 @@ class DriftReport:
             or self.missing_atoms
             or self.extra_atoms
         )
-
-
-def _strip_yaml_comment(line: str) -> str:
-    """Strip an unquoted YAML '#' comment from a line."""
-    in_single = False
-    in_double = False
-    escaped = False
-    for idx, ch in enumerate(line):
-        if escaped:
-            escaped = False
-            continue
-        if in_double and ch == "\\":
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double:
-            if idx == 0 or line[idx - 1].isspace():
-                return line[:idx]
-    return line
-
-
-def _unquote_yaml_scalar(value: str) -> str:
-    """Strip surrounding matching single or double quotes from a YAML scalar."""
-    text = value.strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
-        inner = text[1:-1]
-        if text[0] == "'":
-            return inner.replace("''", "'")
-        return inner
-    return text
-
-
-def _parse_yaml_bool(value: str, context: str) -> bool:
-    """Parse a YAML boolean scalar."""
-    lower = _unquote_yaml_scalar(value).lower()
-    if lower in TRUE_VALUES:
-        return True
-    if lower in FALSE_VALUES:
-        return False
-    raise ValueError(f"{context}: invalid boolean value {value!r}")
-
-
-def _parse_flow_list(raw: str, context: str) -> list[str]:
-    """Parse a YAML inline flow list like '[]' or '[a/b, c/d]'."""
-    text = raw.strip()
-    if not (text.startswith("[") and text.endswith("]")):
-        raise ValueError(f"{context}: invalid list value {raw!r}")
-    inner = text[1:-1].strip()
-    if not inner:
-        return []
-    items: list[str] = []
-    for part in inner.split(","):
-        item = _unquote_yaml_scalar(part)
-        if not item:
-            raise ValueError(f"{context}: empty entry in list {raw!r}")
-        items.append(item)
-    return items
 
 
 def parse_mask_file(path: Path) -> frozenset[str]:
@@ -162,215 +102,89 @@ def parse_unmask_file(
     return AllowlistState(overlays=overlays, atoms=frozenset(atoms))
 
 
-def _extract_repos_section(path: Path) -> list[tuple[int, int, str]]:
-    """Return (lineno, indent, text) lines for portage_ebuild_repositories."""
-    found_key = False
-    in_repos = False
-    section: list[tuple[int, int, str]] = []
-
-    for lineno, raw in enumerate(
-        path.read_text(encoding="utf-8").splitlines(), start=1
-    ):
-        cleaned = _strip_yaml_comment(raw).rstrip()
-        stripped = cleaned.strip()
-        if not stripped or stripped in ("---", "..."):
-            continue
-        indent = len(cleaned) - len(cleaned.lstrip(" "))
-
-        if indent == 0 and not stripped.startswith("-"):
-            if stripped == "portage_ebuild_repositories:":
-                found_key = True
-                in_repos = True
-                continue
-            if stripped.startswith("portage_ebuild_repositories:"):
-                val = stripped.split(":", 1)[1].strip()
-                if val == "[]":
-                    return []
-                raise ValueError(
-                    f"{path}:{lineno}: unsupported "
-                    f"portage_ebuild_repositories value {val!r}"
-                )
-            if in_repos:
-                break
-            continue
-
-        if in_repos:
-            section.append((lineno, indent, stripped))
-
-    if not found_key:
+def _parse_unmask_packages(
+    raw_pkgs: object, name: str, path: Path
+) -> list[str]:
+    """Validate and qualify unmask_packages entries for one overlay."""
+    if raw_pkgs is None:
+        return []
+    if not isinstance(raw_pkgs, list):
         raise ValueError(
-            f"{path}: missing top-level 'portage_ebuild_repositories' key"
+            f"{path}: repository {name!r} unmask_packages must be a list "
+            "or null"
         )
-    return section
-
-
-def _consume_unmask_item(
-    entry: dict[str, object],
-    stripped: str,
-    indent: int,
-    unmask_key_indent: int,
-    path: Path,
-    lineno: int,
-) -> bool:
-    """Consume an unmask_packages block-list line; return False when done."""
-    if indent >= unmask_key_indent and stripped.startswith("- "):
-        pkg = _unquote_yaml_scalar(stripped[2:])
-        if not pkg:
+    atoms: list[str] = []
+    for pkg in raw_pkgs:
+        if not isinstance(pkg, str) or not PKG_RE.match(pkg):
             raise ValueError(
-                f"{path}:{lineno}: empty unmask_packages entry"
+                f"{path}: invalid unmask_packages atom {pkg!r} "
+                f"for overlay {name!r}"
             )
-        cast_list = entry["unmask_packages"]
-        assert isinstance(cast_list, list)
-        cast_list.append(pkg)
-        return True
-    if indent > unmask_key_indent and not stripped.startswith("-"):
+        atoms.append(f"{pkg}::{name}")
+    return atoms
+
+
+def _parse_repo_entry(
+    entry: object, idx: int, path: Path, seen_names: set[str]
+) -> tuple[str, list[str]] | None:
+    """Validate one repository entry; return (name, atoms) for overlays."""
+    if not isinstance(entry, dict):
         raise ValueError(
-            f"{path}:{lineno}: unexpected mapping under "
-            f"unmask_packages: {stripped!r}"
+            f"{path}: repository entry #{idx} must be a mapping"
         )
-    return False
 
-
-def _start_repo_entry(
-    stripped: str, path: Path, lineno: int
-) -> dict[str, object]:
-    """Create a new repository entry dict from a '- ...' list line."""
-    entry: dict[str, object] = {
-        "name": None,
-        "community_overlay": False,
-        "unmask_packages": [],
-        "line": lineno,
-    }
-    rest = stripped[2:].strip()
-    if rest:
-        _apply_repo_field(entry, rest, path, lineno)
-    return entry
-
-
-def _apply_entry_field_line(
-    current: dict[str, object] | None,
-    item_indent: int | None,
-    indent: int,
-    stripped: str,
-    path: Path,
-    lineno: int,
-) -> bool:
-    """Validate indentation and apply a field line to the current repo."""
-    if current is None or item_indent is None:
+    name = entry.get("name")
+    if not isinstance(name, str) or not OVERLAY_RE.match(name):
         raise ValueError(
-            f"{path}:{lineno}: unexpected content under "
-            f"portage_ebuild_repositories: {stripped!r}"
+            f"{path}: repository entry #{idx} has invalid or missing "
+            f"'name': {name!r}"
         )
-    if indent <= item_indent:
+    if name in seen_names:
+        raise ValueError(f"{path}: duplicate repository name {name!r}")
+    seen_names.add(name)
+
+    community_overlay = entry.get("community_overlay", False)
+    if not isinstance(community_overlay, bool):
         raise ValueError(
-            f"{path}:{lineno}: unexpected indentation under "
-            f"portage_ebuild_repositories: {stripped!r}"
+            f"{path}: repository {name!r} has non-boolean "
+            f"community_overlay: {community_overlay!r}"
         )
-    if ":" in stripped and not stripped.startswith("- "):
-        return _apply_repo_field(current, stripped, path, lineno)
-    return False
+    if not community_overlay:
+        return None
 
-
-def _collect_repo_entries(path: Path) -> list[dict[str, object]]:
-    """Extract portage_ebuild_repositories entries from defaults/main.yml."""
-    repos: list[dict[str, object]] = []
-    current: dict[str, object] | None = None
-    item_indent: int | None = None
-    unmask_key_indent: int | None = None
-
-    for lineno, indent, stripped in _extract_repos_section(path):
-        if unmask_key_indent is not None and current is not None:
-            if _consume_unmask_item(
-                current, stripped, indent, unmask_key_indent, path, lineno
-            ):
-                continue
-            unmask_key_indent = None
-
-        if stripped.startswith("- ") and (
-            item_indent is None or indent == item_indent
-        ):
-            item_indent = indent
-            current = _start_repo_entry(stripped, path, lineno)
-            repos.append(current)
-            continue
-
-        if _apply_entry_field_line(
-            current, item_indent, indent, stripped, path, lineno
-        ):
-            unmask_key_indent = indent
-
-    return repos
-
-
-def _apply_repo_field(
-    entry: dict[str, object],
-    text: str,
-    path: Path,
-    lineno: int,
-) -> bool:
-    """Apply a 'key: value' line to a repo entry; return True if block list."""
-    if ":" not in text:
-        raise ValueError(
-            f"{path}:{lineno}: expected 'key: value', got {text!r}"
-        )
-    key, raw_val = text.split(":", 1)
-    key = key.strip()
-    val = raw_val.strip()
-
-    if key == "name":
-        name = _unquote_yaml_scalar(val)
-        if not name or not OVERLAY_RE.match(name):
-            raise ValueError(
-                f"{path}:{lineno}: invalid repository name {val!r}"
-            )
-        entry["name"] = name
-    elif key == "community_overlay":
-        entry["community_overlay"] = _parse_yaml_bool(
-            val, f"{path}:{lineno}"
-        )
-    elif key == "unmask_packages":
-        if val == "":
-            return True
-        pkgs = _parse_flow_list(val, f"{path}:{lineno}")
-        cast_list = entry["unmask_packages"]
-        assert isinstance(cast_list, list)
-        cast_list.extend(pkgs)
-    return False
+    return name, _parse_unmask_packages(
+        entry.get("unmask_packages"), name, path
+    )
 
 
 def parse_potential_memory_defaults(path: Path) -> AllowlistState:
     """Parse community overlays and unmasked atoms from defaults/main.yml."""
-    entries = _collect_repo_entries(path)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected top-level YAML mapping")
+    if "portage_ebuild_repositories" not in data:
+        raise ValueError(
+            f"{path}: missing top-level 'portage_ebuild_repositories' key"
+        )
+
+    repos = data["portage_ebuild_repositories"]
+    if repos is None:
+        repos = []
+    if not isinstance(repos, list):
+        raise ValueError(
+            f"{path}: 'portage_ebuild_repositories' must be a list"
+        )
+
     seen_names: set[str] = set()
     overlays: set[str] = set()
     atoms: set[str] = set()
 
-    for entry in entries:
-        name = entry["name"]
-        lineno = entry["line"]
-        if not isinstance(name, str) or not name:
-            raise ValueError(
-                f"{path}:{lineno}: repository entry missing 'name'"
-            )
-        if name in seen_names:
-            raise ValueError(
-                f"{path}:{lineno}: duplicate repository name {name!r}"
-            )
-        seen_names.add(name)
-
-        if not entry["community_overlay"]:
-            continue
-
-        overlays.add(name)
-        pkgs = entry["unmask_packages"]
-        assert isinstance(pkgs, list)
-        for pkg in pkgs:
-            if not isinstance(pkg, str) or not PKG_RE.match(pkg):
-                raise ValueError(
-                    f"{path}:{lineno}: invalid unmask_packages atom {pkg!r} "
-                    f"for overlay {name!r}"
-                )
-            atoms.add(f"{pkg}::{name}")
+    for idx, entry in enumerate(repos, start=1):
+        parsed = _parse_repo_entry(entry, idx, path, seen_names)
+        if parsed is not None:
+            name, entry_atoms = parsed
+            overlays.add(name)
+            atoms.update(entry_atoms)
 
     return AllowlistState(
         overlays=frozenset(overlays), atoms=frozenset(atoms)
@@ -479,7 +293,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         expected = parse_unmask_file(args.unmask_file, args.mask_file)
         actual = parse_potential_memory_defaults(args.defaults_file)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
