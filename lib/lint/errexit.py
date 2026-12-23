@@ -50,6 +50,7 @@ _BENIGN_COMMANDS = frozenset({
 _BENIGN_EXEC_FD_PATTERNS = (
     re.compile(r"^exec\s+\{[A-Za-z_][A-Za-z0-9_]*\}(?:[<>]&-\s*$|<\s*<\()"),
 )
+_STDERR_DUP_RE = re.compile(r"(?:^|\s)1?>&\s*2(?=\s|$)")
 _ARRAY_ASSIGN_RE = re.compile(
     r"^(?:(?:local|declare|readonly|export)\s+(?:-[A-Za-z]+\s+)*)?"
     r"([A-Za-z_][A-Za-z0-9_]*)(\+?)=\((.*)\)$"
@@ -146,7 +147,7 @@ def _callback_calls_in_pipeline(
     known_funcs: set[str],
     array_funcs: dict[str, set[str]] | None = None,
 ) -> set[str]:
-    """Return known functions passed as arguments to callback wrappers."""
+    """Return callback-wrapper args and $(...) callees in a pipeline."""
     found: set[str] = set()
     for stage, _ in split_top_level(seg, ("|",)):
         words = strip_redirs_and_prefixes(stage)
@@ -163,7 +164,7 @@ def _callback_calls_in_pipeline(
         if contains_cmd_subst(stage):
             for body in extract_cmd_subst_bodies(stage):
                 found.update(
-                    extract_suppressed_calls(body, known_funcs, array_funcs)
+                    extract_all_calls(body, known_funcs, array_funcs)
                 )
     return found
 
@@ -248,17 +249,30 @@ def compute_block_stacks(stmts: list[LogicalStmt]) -> list[list[str]]:
     return blocks
 
 
+def _is_checked_subshell_close(stmt: LogicalStmt) -> bool:
+    """Return True if ')' checks, backgrounds, or exempts the subshell."""
+    if stmt.exempt:
+        return True
+    first_sub = split_top_level(stmt.code.strip(), (";",))[0][0].strip()
+    if not first_sub.startswith(")"):
+        return False
+    if first_sub.endswith("&") and not first_sub.endswith("&&"):
+        return True
+    return _is_checked_operator_list(first_sub)
+
+
 def _is_subshell_tail(
     stmts: list[LogicalStmt], blocks: list[list[str]], i: int
 ) -> bool:
-    """Return True if stmts[i] is the last statement before ')'."""
+    """Return True if stmts[i] is the last statement before a checked ')'."""
     if not blocks[i] or blocks[i][-1] != "subshell":
         return False
     if i + 1 >= len(stmts):
         return False
-    return (
-        stmt_block_action(stmts[i + 1].code.strip()) == ("close", "subshell")
-    )
+    close_stmt = stmts[i + 1]
+    if stmt_block_action(close_stmt.code.strip()) != ("close", "subshell"):
+        return False
+    return _is_checked_subshell_close(close_stmt)
 
 
 def _is_tail_after(
@@ -279,6 +293,10 @@ def _is_tail_after(
         if nxt_act == "branch" and nxt_depth == cur_depth:
             skipping_sibling = True
         elif nxt_act == "close":
+            if nxt_kind == "subshell" and len(
+                [s for s, _ in split_top_level(nxt_code, (";",)) if s.strip()]
+            ) > 1:
+                return False
             cur_depth = nxt_depth
         elif nxt_code in _STRUCTURAL_TOKENS or nxt_code == ";;":
             continue
@@ -308,6 +326,11 @@ def compute_tail_indices(stmts: list[LogicalStmt]) -> set[int]:
     return tail
 
 
+def _has_file_output_redir(seg: str) -> bool:
+    """Return True if seg has an output redirection other than '>&2'."""
+    return ">" in _STDERR_DUP_RE.sub(" ", seg)
+
+
 def is_benign_command_segment(seg: str) -> bool:
     """Return True if a final pipeline/list segment is benign."""
     if seg.startswith(("[[", "((")):
@@ -326,14 +349,28 @@ def is_benign_command_segment(seg: str) -> bool:
         if cmd in ("local", "declare", "export", "readonly", "typeset"):
             return not contains_cmd_subst(seg)
         return True
-    if cmd == "printf" and ">" not in seg:
+    if cmd in ("printf", "echo") and not _has_file_output_redir(seg):
         return not contains_cmd_subst(seg)
     return False
 
 
-def is_benign_or_checked_stmt(stmt_code: str) -> bool:
-    """Return True if a statement is benign, structural, or error-checked."""
-    text = stmt_code.strip()
+def _is_checked_operator_list(text: str) -> bool:
+    """Return True if '||' checks the list with no fallible trailing '&&'."""
+    parts = split_top_level(text, ("||", "&&"))
+    or_indices = [idx for idx, (_, op) in enumerate(parts) if op == "||"]
+    if not or_indices:
+        return False
+    after_last_or = parts[or_indices[-1] + 1 :]
+    if len(after_last_or) == 1:
+        return True
+    return all(
+        not seg.strip() or is_benign_command_segment(seg.strip())
+        for seg, _ in after_last_or
+    )
+
+
+def _is_benign_or_checked_single(text: str) -> bool:
+    """Return True if a single ';'-free statement is benign or checked."""
     if not text or text in _STRUCTURAL_TOKENS:
         return True
     if text.split(None, 1)[0] in _CONTROL_KEYWORDS:
@@ -346,9 +383,34 @@ def is_benign_or_checked_stmt(stmt_code: str) -> bool:
         return True
     parts = split_top_level(text, ("||", "&&"))
     if any(op == "||" for _, op in parts):
-        return True
+        return _is_checked_operator_list(text)
     last_seg = parts[-1][0].strip()
     return not last_seg or is_benign_command_segment(last_seg)
+
+
+def is_benign_or_checked_stmt(
+    stmt_code: str, *, allow_tail_substmt: bool = False
+) -> bool:
+    """Return True if a statement is benign, structural, or error-checked."""
+    text = stmt_code.strip()
+    if not text or text in _STRUCTURAL_TOKENS:
+        return True
+    if text.split(None, 1)[0] in _CONTROL_KEYWORDS:
+        return True
+    if CASE_ARM_RE.match(text):
+        rest = text[text.find(")") + 1 :].strip().removesuffix(";;").strip()
+        return not rest or is_benign_or_checked_stmt(
+            rest, allow_tail_substmt=allow_tail_substmt
+        )
+    sub_stmts = [
+        sub.strip()
+        for sub, _ in split_top_level(text, (";",))
+        if sub.strip()
+    ]
+    if not sub_stmts:
+        return True
+    to_check = sub_stmts[:-1] if allow_tail_substmt else sub_stmts
+    return all(_is_benign_or_checked_single(sub) for sub in to_check)
 
 
 def resolve_func_defs(
@@ -455,9 +517,11 @@ def _check_suppressed_func_stmts(func: FuncDef) -> list[str]:
     errors: list[str] = []
     tail_indices = compute_tail_indices(func.stmts)
     for idx, stmt in enumerate(func.stmts):
-        if stmt.exempt or idx in tail_indices:
+        if stmt.exempt:
             continue
-        if is_benign_or_checked_stmt(stmt.code):
+        if is_benign_or_checked_stmt(
+            stmt.code, allow_tail_substmt=(idx in tail_indices)
+        ):
             continue
         errors.append(
             f"{func.rel_path}:{stmt.lineno}: unchecked command in "

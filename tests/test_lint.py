@@ -812,6 +812,91 @@ class TestLintShellInvariants(unittest.TestCase):
             res.stderr,
         )
 
+    def test_detects_non_conditional_cmd_subst_callees(self) -> None:
+        self._write_fixture(
+            "lib/common/noncond_cmdsubst.sh",
+            "uncond_helper() {\n"
+            "    touch a.txt\n"
+            "    printf 'ok\\n'\n"
+            "}\n"
+            "main() {\n"
+            "    local out\n"
+            '    out="$(uncond_helper arg)"\n'
+            "}\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "lib/common/noncond_cmdsubst.sh:2: unchecked command in "
+            "errexit-suppressed function 'uncond_helper'",
+            res.stderr,
+        )
+
+    def test_rejects_subshell_or_and_and_semicolon_bypasses(self) -> None:
+        self._write_fixture(
+            "lib/common/bypasses.sh",
+            "multiline_subshell_bypass() {\n"
+            "    (\n"
+            "        false\n"
+            "    )\n"
+            "    true\n"
+            "}\n"
+            "loop_subshell_bypass() {\n"
+            "    for x in 1 2; do\n"
+            "        (\n"
+            "            false\n"
+            "        )\n"
+            "    done\n"
+            "}\n"
+            "single_line_subshell_semi_bypass() {\n"
+            "    ( false ); true\n"
+            "}\n"
+            "or_and_chain_bypass() {\n"
+            "    false || true && false\n"
+            "    true\n"
+            "}\n"
+            "semicolon_bypass() {\n"
+            "    log_info hi; false\n"
+            "    true\n"
+            "}\n"
+            "checked_subshells_and_chains() {\n"
+            "    (\n"
+            "        false\n"
+            "    ) || return 1\n"
+            "    (\n"
+            "        false\n"
+            "    ) &\n"
+            "    false || true && log_info ok\n"
+            "    log_info hi; true\n"
+            "    (\n"
+            "        false\n"
+            "    )\n"
+            "}\n"
+            "main() {\n"
+            "    multiline_subshell_bypass || return 1\n"
+            "    loop_subshell_bypass || return 1\n"
+            "    single_line_subshell_semi_bypass || return 1\n"
+            "    or_and_chain_bypass || return 1\n"
+            "    semicolon_bypass || return 1\n"
+            "    checked_subshells_and_chains || return 1\n"
+            "}\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        for line, name in (
+            (3, "multiline_subshell_bypass"),
+            (10, "loop_subshell_bypass"),
+            (15, "single_line_subshell_semi_bypass"),
+            (18, "or_and_chain_bypass"),
+            (22, "semicolon_bypass"),
+        ):
+            self.assertIn(
+                f"lib/common/bypasses.sh:{line}: unchecked command in "
+                f"errexit-suppressed function '{name}'",
+                res.stderr,
+            )
+        self.assertNotIn("checked_subshells_and_chains", res.stderr)
+
     def test_detects_all_new_callback_wrappers(self) -> None:
         self._write_fixture(
             "lib/common/callbacks.sh",
@@ -1469,12 +1554,13 @@ class TestErrexitHelpers(unittest.TestCase):
         self.assertEqual(words, ["my_func", "arg 1", "arg2"])
 
     def test_extract_suppressed_and_all_calls(self) -> None:
-        known = {"fn_a", "fn_b", "fn_c", "fn_d"}
+        known = {"fn_a", "fn_b", "fn_c", "fn_d", "fn_e"}
         suppressed = lint_errexit.extract_suppressed_calls(
-            "if fn_a; then fn_b; fi; retry_command 3 1 fn_c; ! fn_d",
+            "if fn_a; then fn_b; fi; retry_command 3 1 fn_c; ! fn_d; "
+            'out="$(fn_e)"',
             known,
         )
-        self.assertEqual(suppressed, {"fn_a", "fn_c", "fn_d"})
+        self.assertEqual(suppressed, {"fn_a", "fn_c", "fn_d", "fn_e"})
         all_calls = lint_errexit.extract_all_calls(
             "if fn_a; then fn_b; fi", known
         )
@@ -1494,9 +1580,15 @@ class TestErrexitHelpers(unittest.TestCase):
             "    done",
             "    (",
             "        sub_a",
-            "        sub_tail",
+            "        sub_unchecked",
             "    )",
-            "    final_cmd",
+            "    (",
+            "        sub_b",
+            "        sub_checked",
+            "    ) || return 1",
+            "    (",
+            "        sub_final",
+            "    )",
             "}",
         ]
         scanned = lint_scanner.scan_bash_lines(lines)
@@ -1504,7 +1596,7 @@ class TestErrexitHelpers(unittest.TestCase):
         self.assertEqual(len(funcs), 1)
         tail = lint_errexit.compute_tail_indices(funcs[0].stmts)
         tail_codes = {funcs[0].stmts[i].code for i in tail}
-        self.assertEqual(tail_codes, {"sub_tail", "final_cmd"})
+        self.assertEqual(tail_codes, {"sub_checked", "sub_final"})
 
     def test_benign_command_and_exec_fd_allowlist(self) -> None:
         self.assertTrue(
@@ -1522,6 +1614,12 @@ class TestErrexitHelpers(unittest.TestCase):
         self.assertTrue(
             lint_errexit.is_benign_command_segment('printf "%s\\n" ok')
         )
+        self.assertTrue(
+            lint_errexit.is_benign_command_segment('printf "err\\n" >&2')
+        )
+        self.assertTrue(
+            lint_errexit.is_benign_command_segment('echo "err" >&2')
+        )
         self.assertFalse(
             lint_errexit.is_benign_command_segment('printf "%s\\n" ok > /tmp/f')
         )
@@ -1530,6 +1628,30 @@ class TestErrexitHelpers(unittest.TestCase):
         )
         self.assertFalse(
             lint_errexit.is_benign_or_checked_stmt("mkdir -p /tmp/x")
+        )
+        self.assertFalse(
+            lint_errexit.is_benign_or_checked_stmt("false || true && false")
+        )
+        self.assertFalse(
+            lint_errexit.is_benign_or_checked_stmt("false || false && true")
+        )
+        self.assertTrue(
+            lint_errexit.is_benign_or_checked_stmt(
+                "false || true && log_info ok"
+            )
+        )
+        self.assertFalse(
+            lint_errexit.is_benign_or_checked_stmt("log_info hi; false")
+        )
+        self.assertFalse(
+            lint_errexit.is_benign_or_checked_stmt(
+                "( false ); true", allow_tail_substmt=True
+            )
+        )
+        self.assertTrue(
+            lint_errexit.is_benign_or_checked_stmt(
+                "log_info hi; false", allow_tail_substmt=True
+            )
         )
 
     def test_resolve_func_defs_precedence(self) -> None:
