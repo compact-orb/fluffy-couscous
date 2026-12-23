@@ -471,117 +471,156 @@ class _FuncDef:
     stmts: list[_LogicalStmt] = field(default_factory=list)
 
 
+def _skip_single_quoted(
+    text: str, i: int, *, allow_escape: bool
+) -> int:
+    """Advance past a single-quoted or $'...' span starting after quote."""
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if allow_escape and ch == "\\" and i + 1 < n:
+            i += 2
+        elif ch == "'":
+            return i + 1
+        else:
+            i += 1
+    return n
+
+
+def _skip_double_quoted(text: str, i: int) -> int:
+    """Advance past a double-quoted span starting after opening quote."""
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+        elif ch == '"':
+            return i + 1
+        else:
+            i += 1
+    return n
+
+
+def _skip_quoted_or_escape(text: str, i: int) -> int:
+    """Advance past a backslash escape or quoted span starting at i."""
+    n = len(text)
+    ch = text[i]
+    if ch == "\\" and i + 1 < n:
+        return i + 2
+    if ch == "$" and i + 1 < n and text[i + 1] == "'":
+        return _skip_single_quoted(text, i + 2, allow_escape=True)
+    if ch == "'":
+        return _skip_single_quoted(text, i + 1, allow_escape=False)
+    if ch == '"':
+        return _skip_double_quoted(text, i + 1)
+    return i
+
+
 def _unquoted_paren_delta(code: str) -> int:
     """Return net unquoted '(' minus ')' outside quotes and comments."""
-    in_sq = False
-    in_dq = False
-    in_ac = False
     delta = 0
     i = 0
     n = len(code)
     while i < n:
-        ch = code[i]
-        if in_sq:
-            if ch == "'":
-                in_sq = False
-            i += 1
-        elif in_ac:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-            else:
-                if ch == "'":
-                    in_ac = False
-                i += 1
-        elif in_dq:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-            elif ch == '"':
-                in_dq = False
-                i += 1
-            else:
-                i += 1
-        else:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-            elif ch == "$" and i + 1 < n and code[i + 1] == "'":
-                in_ac = True
-                i += 2
-            elif ch == "'":
-                in_sq = True
-                i += 1
-            elif ch == '"':
-                in_dq = True
-                i += 1
-            elif ch == "(":
-                delta += 1
-                i += 1
-            elif ch == ")":
-                delta -= 1
-                i += 1
-            else:
-                i += 1
+        nxt = _skip_quoted_or_escape(code, i)
+        if nxt > i:
+            i = nxt
+            continue
+        if code[i] == "(":
+            delta += 1
+        elif code[i] == ")":
+            delta -= 1
+        i += 1
     return delta
+
+
+def _is_cmd_subst_at(text: str, i: int) -> bool:
+    """Return True if text[i:] starts a $(...) or backtick substitution."""
+    ch = text[i]
+    if ch == "`":
+        return True
+    return (
+        ch == "$"
+        and text[i : i + 2] == "$("
+        and text[i : i + 3] != "$(("
+    )
+
+
+def _double_quoted_has_cmd_subst(text: str, i: int) -> tuple[bool, int]:
+    """Scan a double-quoted span from i; return (found_cmd_subst, end_i)."""
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+        elif _is_cmd_subst_at(text, i):
+            return True, i
+        elif ch == '"':
+            return False, i + 1
+        else:
+            i += 1
+    return False, n
 
 
 def _contains_cmd_subst(text: str) -> bool:
     """Return True if text contains $(...) or `...` outside single quotes."""
-    in_sq = False
-    in_dq = False
-    in_ac = False
     i = 0
     n = len(text)
     while i < n:
-        ch = text[i]
-        if in_sq:
-            if ch == "'":
-                in_sq = False
-            i += 1
-        elif in_ac:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-            else:
-                if ch == "'":
-                    in_ac = False
-                i += 1
-        elif in_dq:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-            elif (
-                ch == "$"
-                and text[i : i + 2] == "$("
-                and text[i : i + 3] != "$(("
-            ):
+        if text[i] == '"':
+            found, i = _double_quoted_has_cmd_subst(text, i + 1)
+            if found:
                 return True
-            elif ch == "`":
-                return True
-            elif ch == '"':
-                in_dq = False
-                i += 1
-            else:
-                i += 1
-        else:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-            elif ch == "$" and i + 1 < n and text[i + 1] == "'":
-                in_ac = True
-                i += 2
-            elif ch == "'":
-                in_sq = True
-                i += 1
-            elif ch == '"':
-                in_dq = True
-                i += 1
-            elif (
-                ch == "$"
-                and text[i : i + 2] == "$("
-                and text[i : i + 3] != "$(("
-            ):
-                return True
-            elif ch == "`":
-                return True
-            else:
-                i += 1
+            continue
+        nxt = _skip_quoted_or_escape(text, i)
+        if nxt > i:
+            i = nxt
+            continue
+        if _is_cmd_subst_at(text, i):
+            return True
+        i += 1
     return False
+
+
+def _is_non_bg_amp(text: str, i: int) -> bool:
+    """Return True if '&' at i is part of && or a redirection."""
+    return (
+        text.startswith("&&", i)
+        or text.startswith("&>", i)
+        or (i > 0 and text[i - 1] in "><")
+    )
+
+
+def _match_top_level_op(
+    text: str, i: int, ops: tuple[str, ...]
+) -> str | None:
+    """Return the matching top-level operator at text[i:], or None."""
+    for op in ops:
+        if not text.startswith(op, i):
+            continue
+        if op == "|" and text.startswith("||", i):
+            continue
+        if op == ";" and text.startswith(";;", i):
+            continue
+        if op == "&" and _is_non_bg_amp(text, i):
+            continue
+        return op
+    return None
+
+
+def _step_nesting(
+    text: str, i: int, paren: int, bracket: int
+) -> tuple[int, int, int]:
+    """Advance i if text[i:] opens or closes [[...]] or (...)."""
+    if text[i : i + 2] == "[[" and (i == 0 or text[i - 1] in " \t;|&("):
+        return i + 2, paren, bracket + 1
+    if text[i : i + 2] == "]]" and bracket > 0:
+        return i + 2, paren, bracket - 1
+    if text[i] == "(":
+        return i + 1, paren + 1, bracket
+    if text[i] == ")" and paren > 0:
+        return i + 1, paren - 1, bracket
+    return i, paren, bracket
 
 
 def _split_top_level(
@@ -589,93 +628,126 @@ def _split_top_level(
 ) -> list[tuple[str, str]]:
     """Split text on top-level ops outside quotes/[[...]]/((...))/$(...)."""
     parts: list[tuple[str, str]] = []
-    in_sq = False
-    in_dq = False
-    in_ac = False
-    paren_depth = 0
-    bracket_depth = 0
+    paren = 0
+    bracket = 0
     start = 0
     i = 0
     n = len(text)
     while i < n:
-        ch = text[i]
-        if in_sq:
-            if ch == "'":
-                in_sq = False
-            i += 1
-        elif in_ac:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-            else:
-                if ch == "'":
-                    in_ac = False
-                i += 1
-        elif in_dq:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-            elif ch == '"':
-                in_dq = False
-                i += 1
-            else:
-                i += 1
-        else:
-            if ch == "\\" and i + 1 < n:
-                i += 2
+        nxt = _skip_quoted_or_escape(text, i)
+        if nxt > i:
+            i = nxt
+            continue
+        nxt, paren, bracket = _step_nesting(text, i, paren, bracket)
+        if nxt > i:
+            i = nxt
+            continue
+        if paren == 0 and bracket == 0:
+            matched_op = _match_top_level_op(text, i, ops)
+            if matched_op is not None:
+                parts.append((text[start:i].strip(), matched_op))
+                i += len(matched_op)
+                start = i
                 continue
-            if ch == "$" and i + 1 < n and text[i + 1] == "'":
-                in_ac = True
-                i += 2
-                continue
-            if ch == "'":
-                in_sq = True
-                i += 1
-                continue
-            if ch == '"':
-                in_dq = True
-                i += 1
-                continue
-            if text[i : i + 2] == "[[" and (
-                i == 0 or text[i - 1] in " \t;|&("
-            ):
-                bracket_depth += 1
-                i += 2
-                continue
-            if text[i : i + 2] == "]]" and bracket_depth > 0:
-                bracket_depth -= 1
-                i += 2
-                continue
-            if ch == "(":
-                paren_depth += 1
-                i += 1
-                continue
-            if ch == ")" and paren_depth > 0:
-                paren_depth -= 1
-                i += 1
-                continue
-            if paren_depth == 0 and bracket_depth == 0:
-                matched_op: str | None = None
-                for op in ops:
-                    if text.startswith(op, i):
-                        if op == "|" and text.startswith("||", i):
-                            continue
-                        if op == "&" and (
-                            text.startswith("&&", i)
-                            or text.startswith("&>", i)
-                            or (i > 0 and text[i - 1] in "><")
-                        ):
-                            continue
-                        if op == ";" and text.startswith(";;", i):
-                            continue
-                        matched_op = op
-                        break
-                if matched_op is not None:
-                    parts.append((text[start:i].strip(), matched_op))
-                    i += len(matched_op)
-                    start = i
-                    continue
-            i += 1
+        i += 1
     parts.append((text[start:].strip(), ""))
     return parts
+
+
+def _update_array_depth(piece: str, array_depth: int) -> int:
+    """Update open parenthesis depth for multi-line array/proc-subst."""
+    if array_depth > 0:
+        return max(0, array_depth + _unquoted_paren_delta(piece))
+    stripped = piece.strip()
+    starts_array = bool(
+        _VAR_ASSIGN_RE.match(stripped)
+        or re.match(r"^(?:local|declare|readonly|export)\s+.*=\(", stripped)
+        or "<(" in piece
+        or ">(" in piece
+    )
+    if starts_array:
+        delta = _unquoted_paren_delta(piece)
+        if delta > 0:
+            return delta
+    return 0
+
+
+@dataclass
+class _StmtBuffer:
+    codes: list[str] = field(default_factory=list)
+    start: int = 0
+    end: int = 0
+    exempt: bool = False
+    array_depth: int = 0
+
+    def flush(
+        self,
+        cur_func: _FuncDef | None,
+        top_stmts: list[_LogicalStmt],
+    ) -> None:
+        if not self.codes:
+            return
+        code = " ".join(part for part in self.codes if part).strip()
+        if code:
+            stmt = _LogicalStmt(self.start, self.end, code, self.exempt)
+            target = cur_func.stmts if cur_func is not None else top_stmts
+            target.append(stmt)
+        self.codes = []
+        self.start = 0
+        self.end = 0
+        self.exempt = False
+        self.array_depth = 0
+
+    def append_line(
+        self,
+        lineno: int,
+        line: str,
+        prev_line: str,
+        scanned: ScannedLine,
+    ) -> None:
+        piece = scanned.code
+        if scanned.continues_backslash and piece.endswith("\\"):
+            piece = piece[:-1]
+        if not self.codes:
+            self.start = lineno
+            if _ALLOW_UNCHECKED_MARKER in prev_line:
+                self.exempt = True
+        self.end = lineno
+        if _ALLOW_UNCHECKED_MARKER in line:
+            self.exempt = True
+        self.codes.append(piece.strip())
+        self.array_depth = _update_array_depth(piece, self.array_depth)
+
+    def is_complete(self, scanned: ScannedLine) -> bool:
+        return (
+            not scanned.continues_operator
+            and not scanned.ended_in_quote
+            and self.array_depth == 0
+        )
+
+
+def _step_func_boundary(
+    line: str,
+    lineno: int,
+    rel_path: str,
+    scanned: ScannedLine,
+    cur_func: _FuncDef | None,
+    funcs: list[_FuncDef],
+    buf: _StmtBuffer,
+    top_stmts: list[_LogicalStmt],
+) -> tuple[_FuncDef | None, bool]:
+    """Handle function start/end lines; return (cur_func, handled)."""
+    if cur_func is None:
+        func_match = _FUNC_NAME_RE.match(line)
+        if func_match:
+            buf.flush(cur_func, top_stmts)
+            new_func = _FuncDef(func_match.group(1), rel_path, lineno)
+            funcs.append(new_func)
+            return new_func, True
+    elif line.startswith("}") and not scanned.started_in_single_quote:
+        buf.flush(cur_func, top_stmts)
+        return None, True
+    return cur_func, False
 
 
 def _extract_file_units(
@@ -687,152 +759,73 @@ def _extract_file_units(
     funcs: list[_FuncDef] = []
     top_stmts: list[_LogicalStmt] = []
     cur_func: _FuncDef | None = None
-    buf_codes: list[str] = []
-    buf_start = 0
-    buf_end = 0
-    buf_exempt = False
-    array_depth = 0
-
-    def flush_stmt() -> None:
-        nonlocal buf_codes, buf_start, buf_end, buf_exempt, array_depth
-        if not buf_codes:
-            return
-        code = " ".join(part for part in buf_codes if part).strip()
-        if code:
-            stmt = _LogicalStmt(buf_start, buf_end, code, buf_exempt)
-            if cur_func is not None:
-                cur_func.stmts.append(stmt)
-            else:
-                top_stmts.append(stmt)
-        buf_codes = []
-        buf_start = 0
-        buf_end = 0
-        buf_exempt = False
-        array_depth = 0
+    buf = _StmtBuffer()
 
     for lineno, line in enumerate(lines, start=1):
         scanned = scanner.scan_line(lineno, line)
         if scanned.in_heredoc:
             continue
         if scanned.is_blank_or_comment:
-            if not scanned.ended_in_quote and array_depth == 0:
-                flush_stmt()
+            if not scanned.ended_in_quote and buf.array_depth == 0:
+                buf.flush(cur_func, top_stmts)
             continue
 
-        if cur_func is None:
-            func_match = _FUNC_NAME_RE.match(line)
-            if func_match:
-                flush_stmt()
-                cur_func = _FuncDef(func_match.group(1), rel_path, lineno)
-                funcs.append(cur_func)
-                continue
-        elif line.startswith("}") and not scanned.started_in_single_quote:
-            flush_stmt()
-            cur_func = None
+        cur_func, handled = _step_func_boundary(
+            line, lineno, rel_path, scanned, cur_func, funcs, buf, top_stmts
+        )
+        if handled:
             continue
 
-        piece = scanned.code
-        if scanned.continues_backslash and piece.endswith("\\"):
-            piece = piece[:-1]
-        if not buf_codes:
-            buf_start = lineno
-            prev_line = lines[lineno - 2] if lineno >= 2 else ""
-            if _ALLOW_UNCHECKED_MARKER in prev_line:
-                buf_exempt = True
-        buf_end = lineno
-        if _ALLOW_UNCHECKED_MARKER in line:
-            buf_exempt = True
-        buf_codes.append(piece.strip())
+        prev_line = lines[lineno - 2] if lineno >= 2 else ""
+        buf.append_line(lineno, line, prev_line, scanned)
+        if buf.is_complete(scanned):
+            buf.flush(cur_func, top_stmts)
 
-        if array_depth > 0:
-            array_depth = max(0, array_depth + _unquoted_paren_delta(piece))
-        elif (
-            _VAR_ASSIGN_RE.match(piece.strip())
-            or re.match(
-                r"^(?:local|declare|readonly|export)\s+.*=\(", piece.strip()
-            )
-            or "<(" in piece
-            or ">(" in piece
-        ):
-            delta = _unquoted_paren_delta(piece)
-            if delta > 0:
-                array_depth = delta
-
-        if (
-            not scanned.continues_operator
-            and not scanned.ended_in_quote
-            and array_depth == 0
-        ):
-            flush_stmt()
-
-    flush_stmt()
+    buf.flush(cur_func, top_stmts)
     return funcs, top_stmts
 
 
-def _strip_redirs_and_prefixes(cmd: str) -> list[str]:
-    """Return unquoted words from a simple command, skipping env assignments."""
-    words: list[str] = []
-    cur: list[str] = []
-    in_sq = False
-    in_dq = False
-    i = 0
+def _skip_until_char(text: str, i: int, target: str) -> int:
+    """Advance past the next occurrence of target, or to len(text)."""
+    idx = text.find(target, i)
+    return len(text) if idx == -1 else idx + 1
+
+
+def _skip_redirection(cmd: str, i: int) -> int:
+    """Skip a redirection operator and its target word starting at i."""
+    n = len(cmd)
+    while i < n and cmd[i] in "><&0123456789-":
+        i += 1
+    while i < n and cmd[i] in " \t":
+        i += 1
+    while i < n and cmd[i] not in " \t":
+        if cmd[i] in ("'", '"'):
+            i = _skip_until_char(cmd, i + 1, cmd[i])
+        else:
+            i += 1
+    return i
+
+
+def _read_quoted_word_part(
+    cmd: str, i: int, quote: str, cur: list[str]
+) -> int:
+    """Append unquoted chars from a quoted span starting at i to cur."""
     n = len(cmd)
     while i < n:
         ch = cmd[i]
-        if in_sq:
-            if ch == "'":
-                in_sq = False
-            else:
-                cur.append(ch)
-            i += 1
-        elif in_dq:
-            if ch == "\\" and i + 1 < n:
-                cur.append(cmd[i + 1])
-                i += 2
-            elif ch == '"':
-                in_dq = False
-                i += 1
-            else:
-                cur.append(ch)
-                i += 1
+        if quote == '"' and ch == "\\" and i + 1 < n:
+            cur.append(cmd[i + 1])
+            i += 2
+        elif ch == quote:
+            return i + 1
         else:
-            if ch in " \t":
-                if cur:
-                    words.append("".join(cur))
-                    cur = []
-                i += 1
-            elif ch == "'":
-                in_sq = True
-                i += 1
-            elif ch == '"':
-                in_dq = True
-                i += 1
-            elif ch == "\\" and i + 1 < n:
-                cur.append(cmd[i + 1])
-                i += 2
-            elif ch in "><":
-                if cur:
-                    words.append("".join(cur))
-                    cur = []
-                while i < n and cmd[i] in "><&0123456789-":
-                    i += 1
-                while i < n and cmd[i] in " \t":
-                    i += 1
-                while i < n and cmd[i] not in " \t":
-                    if cmd[i] == '"':
-                        i += 1
-                        while i < n and cmd[i] != '"':
-                            i += 1
-                    elif cmd[i] == "'":
-                        i += 1
-                        while i < n and cmd[i] != "'":
-                            i += 1
-                    i += 1
-            else:
-                cur.append(ch)
-                i += 1
-    if cur:
-        words.append("".join(cur))
+            cur.append(ch)
+            i += 1
+    return n
+
+
+def _drop_cmd_prefixes(words: list[str]) -> list[str]:
+    """Strip leading '!', 'time', and env-var assignment words."""
     idx = 0
     while idx < len(words):
         w = words[idx]
@@ -841,6 +834,37 @@ def _strip_redirs_and_prefixes(cmd: str) -> list[str]:
             continue
         break
     return words[idx:]
+
+
+def _strip_redirs_and_prefixes(cmd: str) -> list[str]:
+    """Return unquoted words from a simple command, skipping env assignments."""
+    words: list[str] = []
+    cur: list[str] = []
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if ch in " \t":
+            if cur:
+                words.append("".join(cur))
+                cur = []
+            i += 1
+        elif ch in ("'", '"'):
+            i = _read_quoted_word_part(cmd, i + 1, ch, cur)
+        elif ch == "\\" and i + 1 < n:
+            cur.append(cmd[i + 1])
+            i += 2
+        elif ch in "><":
+            if cur:
+                words.append("".join(cur))
+                cur = []
+            i = _skip_redirection(cmd, i)
+        else:
+            cur.append(ch)
+            i += 1
+    if cur:
+        words.append("".join(cur))
+    return _drop_cmd_prefixes(words)
 
 
 def _commands_in_pipeline(
@@ -871,34 +895,46 @@ def _commands_in_pipeline(
     return found
 
 
+def _strip_substmt_prefix(sub: str) -> tuple[str, bool]:
+    """Strip leading control keyword/case arm; return (text, is_cond)."""
+    text = sub.strip()
+    is_cond = False
+    for kw in ("if ", "elif ", "while ", "until "):
+        if text.startswith(kw):
+            text = text[len(kw) :].strip()
+            is_cond = True
+            break
+    for kw in ("then ", "do ", "else "):
+        if text.startswith(kw):
+            text = text[len(kw) :].strip()
+    if _CASE_ARM_RE.match(text):
+        idx = text.find(")")
+        text = text[idx + 1 :].strip().rstrip(";").strip()
+    return text, is_cond
+
+
+def _callback_calls_in_pipeline(
+    seg: str, known_funcs: set[str]
+) -> set[str]:
+    """Return known functions passed as arguments to callback wrappers."""
+    found: set[str] = set()
+    for stage, _ in _split_top_level(seg, ("|",)):
+        words = _strip_redirs_and_prefixes(stage)
+        if words and words[0] in _CALLBACK_WRAPPERS:
+            found.update(arg for arg in words[1:] if arg in known_funcs)
+    return found
+
+
 def _extract_suppressed_calls(
     stmt_code: str, known_funcs: set[str]
 ) -> set[str]:
     """Return function names invoked in errexit-suppressed positions."""
     suppressed: set[str] = set()
     for sub, _ in _split_top_level(stmt_code, (";",)):
-        text = sub.strip()
-        if not text:
-            continue
-        is_cond = False
-        for kw in ("if ", "elif ", "while ", "until "):
-            if text.startswith(kw):
-                text = text[len(kw) :].strip()
-                is_cond = True
-                break
-        if text.startswith("then "):
-            text = text[5:].strip()
-        if text.startswith("do "):
-            text = text[3:].strip()
-        if text.startswith("else "):
-            text = text[5:].strip()
-        if _CASE_ARM_RE.match(text):
-            idx = text.find(")")
-            text = text[idx + 1 :].strip().rstrip(";").strip()
+        text, is_cond = _strip_substmt_prefix(sub)
         if not text or text in _STRUCTURAL_TOKENS:
             continue
-        list_parts = _split_top_level(text, ("||", "&&"))
-        for idx, (seg, op) in enumerate(list_parts):
+        for seg, op in _split_top_level(text, ("||", "&&")):
             seg_s = seg.strip()
             if not seg_s:
                 continue
@@ -906,12 +942,9 @@ def _extract_suppressed_calls(
             if is_cond or op in ("||", "&&") or negated:
                 suppressed.update(_commands_in_pipeline(seg_s, known_funcs))
             else:
-                for stage, _ in _split_top_level(seg_s, ("|",)):
-                    words = _strip_redirs_and_prefixes(stage)
-                    if words and words[0] in _CALLBACK_WRAPPERS:
-                        for arg in words[1:]:
-                            if arg in known_funcs:
-                                suppressed.add(arg)
+                suppressed.update(
+                    _callback_calls_in_pipeline(seg_s, known_funcs)
+                )
     return suppressed
 
 
@@ -919,52 +952,46 @@ def _extract_all_calls(stmt_code: str, known_funcs: set[str]) -> set[str]:
     """Return all known function names called anywhere in stmt_code."""
     calls: set[str] = set()
     for sub, _ in _split_top_level(stmt_code, (";",)):
-        text = sub.strip()
-        for kw in ("if ", "elif ", "while ", "until ", "then ", "do ", "else "):
-            if text.startswith(kw):
-                text = text[len(kw) :].strip()
-        if _CASE_ARM_RE.match(text):
-            text = text[text.find(")") + 1 :].strip().rstrip(";").strip()
+        text, _ = _strip_substmt_prefix(sub)
         for seg, _ in _split_top_level(text, ("||", "&&")):
             calls.update(_commands_in_pipeline(seg, known_funcs))
     return calls
 
 
+_SIMPLE_BLOCK_ACTIONS: dict[str, tuple[str, str]] = {
+    "elif": ("branch", "if"),
+    "else": ("branch", "if"),
+    "fi": ("close", "if"),
+    "done": ("close", "loop"),
+    "case": ("open", "case"),
+    "esac": ("close", "case"),
+    ")": ("close", "subshell"),
+}
+
+
 def _stmt_block_action(code: str) -> tuple[str, str]:
     """Classify control-flow block opens/closes for tail-position tracking."""
-    first = code.split(None, 1)[0] if code.split() else ""
+    parts = code.split(None, 1)
+    first = parts[0] if parts else ""
+    if first in _SIMPLE_BLOCK_ACTIONS:
+        return _SIMPLE_BLOCK_ACTIONS[first]
     if first == "if":
         if re.search(r"(?:^|[\s;])fi$", code):
             return "none", ""
         return "open", "if"
-    if first == "elif":
-        return "branch", "if"
-    if first == "else":
-        return "branch", "if"
-    if first == "fi":
-        return "close", "if"
     if first in ("for", "while", "until"):
         if re.search(r"(?:^|[\s;])done$", code):
             return "none", ""
         return "open", "loop"
-    if first == "done":
-        return "close", "loop"
-    if first == "case":
-        return "open", "case"
-    if first == "esac":
-        return "close", "case"
     if code == ";;" or code.endswith(";;"):
         return "branch", "case"
-    if first == "(" and code == "(":
+    if code == "(":
         return "open", "subshell"
-    if first == ")":
-        return "close", "subshell"
     return "none", ""
 
 
-def _compute_tail_indices(stmts: list[_LogicalStmt]) -> set[int]:
-    """Return indices of statements in tail position (not inside loops)."""
-    n = len(stmts)
+def _compute_block_stacks(stmts: list[_LogicalStmt]) -> list[list[str]]:
+    """Return enclosing control-flow block stack for each statement."""
     blocks: list[list[str]] = []
     stack: list[str] = []
     for stmt in stmts:
@@ -974,7 +1001,53 @@ def _compute_tail_indices(stmts: list[_LogicalStmt]) -> set[int]:
         blocks.append(list(stack))
         if action == "open":
             stack.append(kind)
+    return blocks
 
+
+def _is_subshell_tail(
+    stmts: list[_LogicalStmt], blocks: list[list[str]], i: int
+) -> bool:
+    """Return True if stmts[i] is the last statement before ')'."""
+    if not blocks[i] or blocks[i][-1] != "subshell":
+        return False
+    if i + 1 >= len(stmts):
+        return False
+    return (
+        _stmt_block_action(stmts[i + 1].code.strip()) == ("close", "subshell")
+    )
+
+
+def _is_tail_after(
+    stmts: list[_LogicalStmt], blocks: list[list[str]], start: int
+) -> bool:
+    """Return True if only block closes or sibling branches follow start."""
+    cur_depth = len(blocks[start])
+    skipping_sibling = False
+    for j in range(start + 1, len(stmts)):
+        nxt_code = stmts[j].code.strip()
+        nxt_act, nxt_kind = _stmt_block_action(nxt_code)
+        nxt_depth = len(blocks[j])
+        if skipping_sibling:
+            if nxt_act == "close" and nxt_depth < cur_depth:
+                cur_depth = nxt_depth
+                skipping_sibling = False
+            continue
+        if nxt_act == "branch" and nxt_depth == cur_depth:
+            skipping_sibling = True
+        elif nxt_act == "close":
+            cur_depth = nxt_depth
+        elif nxt_code in _STRUCTURAL_TOKENS or nxt_code == ";;":
+            continue
+        elif nxt_kind == "case" and nxt_act == "branch":
+            skipping_sibling = True
+        else:
+            return False
+    return True
+
+
+def _compute_tail_indices(stmts: list[_LogicalStmt]) -> set[int]:
+    """Return indices of statements in tail position (not inside loops)."""
+    blocks = _compute_block_stacks(stmts)
     tail: set[int] = set()
     for i, stmt in enumerate(stmts):
         code = stmt.code.strip()
@@ -983,52 +1056,41 @@ def _compute_tail_indices(stmts: list[_LogicalStmt]) -> set[int]:
         action, _ = _stmt_block_action(code)
         if action in ("open", "close", "branch"):
             continue
-        if (
-            blocks[i]
-            and blocks[i][-1] == "subshell"
-            and i + 1 < n
-            and _stmt_block_action(stmts[i + 1].code.strip())
-            == ("close", "subshell")
-        ):
+        if _is_subshell_tail(stmts, blocks, i):
             tail.add(i)
             continue
-        if "loop" in blocks[i]:
-            continue
-        depth = len(blocks[i])
-        is_tail = True
-        j = i + 1
-        cur_depth = depth
-        skipping_sibling = False
-        while j < n:
-            nxt_code = stmts[j].code.strip()
-            nxt_act, nxt_kind = _stmt_block_action(nxt_code)
-            nxt_depth = len(blocks[j])
-            if skipping_sibling:
-                if nxt_act == "close" and nxt_depth < cur_depth:
-                    cur_depth = nxt_depth
-                    skipping_sibling = False
-                j += 1
-                continue
-            if nxt_act == "branch" and nxt_depth == cur_depth:
-                skipping_sibling = True
-                j += 1
-                continue
-            if nxt_act == "close":
-                cur_depth = nxt_depth
-                j += 1
-                continue
-            if nxt_code in _STRUCTURAL_TOKENS or nxt_code == ";;":
-                j += 1
-                continue
-            if nxt_kind == "case" and nxt_act == "branch":
-                skipping_sibling = True
-                j += 1
-                continue
-            is_tail = False
-            break
-        if is_tail:
+        if "loop" not in blocks[i] and _is_tail_after(stmts, blocks, i):
             tail.add(i)
     return tail
+
+
+_CONTROL_KEYWORDS = frozenset(
+    {
+        "if", "elif", "while", "until", "for", "case", "fi",
+        "done", "esac", "else", "then", "do",
+    }
+)
+
+
+def _is_benign_command_segment(seg: str) -> bool:
+    """Return True if a final pipeline/list segment is benign."""
+    if seg.startswith(("[[", "((")):
+        return True
+    if seg.startswith("exec ") and "{proc_fd}" in seg:
+        return True
+    if _VAR_ASSIGN_RE.match(seg):
+        return not _contains_cmd_subst(seg)
+    words = _strip_redirs_and_prefixes(seg)
+    if not words:
+        return True
+    cmd = words[0]
+    if cmd in _BENIGN_COMMANDS:
+        if cmd in ("local", "declare", "export", "readonly", "typeset"):
+            return not _contains_cmd_subst(seg)
+        return True
+    if cmd == "printf" and ">" not in seg:
+        return not _contains_cmd_subst(seg)
+    return False
 
 
 def _is_benign_or_checked_stmt(stmt_code: str) -> bool:
@@ -1036,51 +1098,19 @@ def _is_benign_or_checked_stmt(stmt_code: str) -> bool:
     text = stmt_code.strip()
     if not text or text in _STRUCTURAL_TOKENS:
         return True
-    first = text.split(None, 1)[0]
-    if first in ("if", "elif", "while", "until", "for", "case", "fi",
-                 "done", "esac", "else", "then", "do"):
+    if text.split(None, 1)[0] in _CONTROL_KEYWORDS:
         return True
     if _CASE_ARM_RE.match(text):
-        rest = text[text.find(")") + 1 :].strip()
-        if rest.endswith(";;"):
-            rest = rest[:-2].strip()
-        if not rest:
-            return True
-        return _is_benign_or_checked_stmt(rest)
-    if text.endswith(";;"):
-        text = text[:-2].strip()
-        if not text:
-            return True
-    if text.endswith("&") and not text.endswith("&&"):
+        rest = text[text.find(")") + 1 :].strip().removesuffix(";;").strip()
+        return not rest or _is_benign_or_checked_stmt(rest)
+    text = text.removesuffix(";;").strip()
+    if not text or (text.endswith("&") and not text.endswith("&&")):
         return True
-
     parts = _split_top_level(text, ("||", "&&"))
     if any(op == "||" for _, op in parts):
         return True
     last_seg = parts[-1][0].strip()
-    if not last_seg:
-        return True
-    if last_seg.startswith("[[") or last_seg.startswith("(("):
-        return True
-    if last_seg.startswith("exec ") and "{proc_fd}" in last_seg:
-        return True
-
-    if _VAR_ASSIGN_RE.match(last_seg):
-        if not _contains_cmd_subst(last_seg):
-            return True
-        return False
-
-    words = _strip_redirs_and_prefixes(last_seg)
-    if not words:
-        return True
-    cmd = words[0]
-    if cmd in _BENIGN_COMMANDS:
-        if cmd in ("local", "declare", "export", "readonly", "typeset"):
-            return not _contains_cmd_subst(last_seg)
-        return True
-    if cmd == "printf" and ">" not in last_seg:
-        return not _contains_cmd_subst(last_seg)
-    return False
+    return not last_seg or _is_benign_command_segment(last_seg)
 
 
 def _resolve_func_defs(
@@ -1098,6 +1128,74 @@ def _resolve_func_defs(
     return lib_defs or defs
 
 
+def _mark_suppressed(
+    name: str,
+    caller_path: str,
+    by_name: dict[str, list[_FuncDef]],
+    suppressed: dict[tuple[str, str], _FuncDef],
+    worklist: list[_FuncDef],
+) -> None:
+    """Add resolved definitions of name to suppressed map and worklist."""
+    for fdef in _resolve_func_defs(name, caller_path, by_name):
+        key = (fdef.rel_path, fdef.name)
+        if key not in suppressed:
+            suppressed[key] = fdef
+            worklist.append(fdef)
+
+
+def _seed_suppressed_funcs(
+    all_funcs: list[_FuncDef],
+    file_top_stmts: list[tuple[str, list[_LogicalStmt]]],
+    by_name: dict[str, list[_FuncDef]],
+) -> tuple[dict[tuple[str, str], _FuncDef], list[_FuncDef]]:
+    """Find functions directly invoked in errexit-suppressed contexts."""
+    known_funcs = set(by_name)
+    suppressed: dict[tuple[str, str], _FuncDef] = {}
+    worklist: list[_FuncDef] = []
+    stmt_groups: list[tuple[str, list[_LogicalStmt]]] = list(file_top_stmts)
+    stmt_groups.extend((func.rel_path, func.stmts) for func in all_funcs)
+    for caller_path, stmts in stmt_groups:
+        for stmt in stmts:
+            for callee in _extract_suppressed_calls(stmt.code, known_funcs):
+                _mark_suppressed(
+                    callee, caller_path, by_name, suppressed, worklist
+                )
+    return suppressed, worklist
+
+
+def _expand_suppressed_funcs(
+    by_name: dict[str, list[_FuncDef]],
+    suppressed: dict[tuple[str, str], _FuncDef],
+    worklist: list[_FuncDef],
+) -> None:
+    """Transitively mark all local callees of suppressed functions."""
+    known_funcs = set(by_name)
+    while worklist:
+        cur = worklist.pop()
+        for stmt in cur.stmts:
+            for callee in _extract_all_calls(stmt.code, known_funcs):
+                _mark_suppressed(
+                    callee, cur.rel_path, by_name, suppressed, worklist
+                )
+
+
+def _check_suppressed_func_stmts(func: _FuncDef) -> list[str]:
+    """Return unchecked-statement errors for one suppressed function."""
+    errors: list[str] = []
+    tail_indices = _compute_tail_indices(func.stmts)
+    for idx, stmt in enumerate(func.stmts):
+        if stmt.exempt or idx in tail_indices:
+            continue
+        if _is_benign_or_checked_stmt(stmt.code):
+            continue
+        errors.append(
+            f"{func.rel_path}:{stmt.lineno}: unchecked command in "
+            f"errexit-suppressed function '{func.name}': "
+            "add '|| return 1' or '# lint: allow-unchecked'"
+        )
+    return errors
+
+
 def _check_errexit_suppression(
     shell_files: list[Path], root: Path
 ) -> list[str]:
@@ -1113,47 +1211,15 @@ def _check_errexit_suppression(
     by_name: dict[str, list[_FuncDef]] = {}
     for func in all_funcs:
         by_name.setdefault(func.name, []).append(func)
-    known_funcs = set(by_name)
 
-    suppressed: dict[tuple[str, str], _FuncDef] = {}
-    worklist: list[_FuncDef] = []
-
-    def mark_suppressed(name: str, caller_path: str) -> None:
-        for fdef in _resolve_func_defs(name, caller_path, by_name):
-            key = (fdef.rel_path, fdef.name)
-            if key not in suppressed:
-                suppressed[key] = fdef
-                worklist.append(fdef)
-
-    for rel_path, top_stmts in file_top_stmts:
-        for stmt in top_stmts:
-            for callee in _extract_suppressed_calls(stmt.code, known_funcs):
-                mark_suppressed(callee, rel_path)
-    for func in all_funcs:
-        for stmt in func.stmts:
-            for callee in _extract_suppressed_calls(stmt.code, known_funcs):
-                mark_suppressed(callee, func.rel_path)
-
-    while worklist:
-        cur = worklist.pop()
-        for stmt in cur.stmts:
-            for callee in _extract_all_calls(stmt.code, known_funcs):
-                mark_suppressed(callee, cur.rel_path)
+    suppressed, worklist = _seed_suppressed_funcs(
+        all_funcs, file_top_stmts, by_name
+    )
+    _expand_suppressed_funcs(by_name, suppressed, worklist)
 
     errors: list[str] = []
     for key in sorted(suppressed):
-        func = suppressed[key]
-        tail_indices = _compute_tail_indices(func.stmts)
-        for idx, stmt in enumerate(func.stmts):
-            if stmt.exempt or idx in tail_indices:
-                continue
-            if _is_benign_or_checked_stmt(stmt.code):
-                continue
-            errors.append(
-                f"{func.rel_path}:{stmt.lineno}: unchecked command in "
-                f"errexit-suppressed function '{func.name}': "
-                "add '|| return 1' or '# lint: allow-unchecked'"
-            )
+        errors.extend(_check_suppressed_func_stmts(suppressed[key]))
     return errors
 
 
