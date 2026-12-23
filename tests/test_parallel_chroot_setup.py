@@ -40,6 +40,30 @@ IMAGE_BUILDERS = (
 )
 
 
+def _rendezvous_helper(events_log: Path, markers_dir: Path) -> str:
+    """Return a Bash rendezvous barrier helper with a 5-second timeout."""
+    return f"""
+rendezvous_wait() {{
+    local phase="${{1}}"
+    shift
+    local deadline=$(( SECONDS + 5 ))
+    local peer
+    printf "start %s\\n" "${{phase}}" >> "{events_log}"
+    : > "{markers_dir}/${{phase}}.ready"
+    for peer in "$@"; do
+        while [[ ! -f "{markers_dir}/${{peer}}.ready" ]]; do
+            if (( SECONDS >= deadline )); then
+                printf "Barrier timeout in %s waiting for %s\\n" \\
+                    "${{phase}}" "${{peer}}" >&2
+                return 1
+            fi
+            sleep 0.01
+        done
+    done
+}}
+"""
+
+
 class TestParallelChrootSetupBehavior(unittest.TestCase):
     def test_concurrent_phases_overlap_and_preserve_parent_state(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -50,9 +74,10 @@ class TestParallelChrootSetupBehavior(unittest.TestCase):
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
             events_log = root / "events.log"
+            markers_dir = root / "markers"
+            markers_dir.mkdir()
             state_log = root / "state.log"
 
-            phase_sleep = 0.35
             prelude = base_s3_prelude(
                 common_sh,
                 build_sh,
@@ -63,11 +88,11 @@ class TestParallelChrootSetupBehavior(unittest.TestCase):
 _BINPKG_REFRESH_POLL_INTERVAL="0.05"
 _repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
 readonly _ebuild_repositories_loaded=1
+{_rendezvous_helper(events_log, markers_dir)}
 
 rclone() {{
     if [[ "${{1:-}}" == "rc" ]]; then
-        printf "start vfs_refresh\\n" >> "{events_log}"
-        sleep {phase_sleep}
+        rendezvous_wait "vfs_refresh" "repo_download" "stage_fetch" || return 1
         printf "end vfs_refresh\\n" >> "{events_log}"
         return 0
     fi
@@ -96,15 +121,13 @@ download_ebuild_repositories() {{
         printf "repo_download_skipped\\n" >> "{events_log}"
         return 0
     fi
-    printf "start repo_download\\n" >> "{events_log}"
-    sleep {phase_sleep}
+    rendezvous_wait "repo_download" "vfs_refresh" "stage_fetch" || return 1
     printf "end repo_download\\n" >> "{events_log}"
     readonly _ebuild_repositories_downloaded=1
 }}
 
 fetch_project_stage() {{
-    printf "start stage_fetch\\n" >> "{events_log}"
-    sleep {phase_sleep}
+    rendezvous_wait "stage_fetch" "vfs_refresh" "repo_download" || return 1
     create_directory "${{1}}"
     printf "end stage_fetch\\n" >> "{events_log}"
 }}
@@ -126,15 +149,12 @@ install_secureboot_keys() {{
     printf "install_secureboot\\n" >> "{events_log}"
 }}
 
-t_start="${{EPOCHREALTIME}}"
 prepare_chroot_environment \\
     --gpg-key \\
     --portage-conf "stage3" \\
     --secureboot-keys \\
     "{target_root}" "automatic-journey:amd64/x86-64-v3/gnome"
-t_end="${{EPOCHREALTIME}}"
 
-printf "t_start=%s\\nt_end=%s\\n" "${{t_start}}" "${{t_end}}" >> "{state_log}"
 printf "downloaded=%s\\n" "${{_ebuild_repositories_downloaded:-0}}" \\
     >> "{state_log}"
 printf "binpkg_mounts=%s\\n" "${{_active_binpkg_mounts[*]}}" >> "{state_log}"
@@ -147,25 +167,15 @@ printf "registered=%s\\n" "${{_registered_mount_arrays[*]}}" >> "{state_log}"
             self.assertEqual(res.returncode, 0, msg=res.stderr)
 
             state = state_log.read_text(encoding="utf-8")
-            timing = dict(
-                line.split("=", 1)
-                for line in state.splitlines()
-                if line.startswith(("t_start=", "t_end="))
-            )
-            elapsed = float(timing["t_end"]) - float(timing["t_start"])
-
-            # Three 0.35s phases sequentially would take >= 1.05s.
-            # Concurrent execution must complete strictly faster than the sum.
-            self.assertLess(
-                elapsed,
-                phase_sleep * 2.5,
-                msg=(
-                    f"Expected concurrent setup (< {phase_sleep * 2.5:.2f}s), "
-                    f"got {elapsed:.2f}s"
-                ),
-            )
-
             events = events_log.read_text(encoding="utf-8").splitlines()
+            phases = ("vfs_refresh", "repo_download", "stage_fetch")
+            starts = [events.index(f"start {p}") for p in phases]
+            ends = [events.index(f"end {p}") for p in phases]
+            self.assertLess(
+                max(starts),
+                min(ends),
+                msg=f"Expected concurrent phase overlap: {events}",
+            )
             # Verify download_ebuild_repositories was not re-run inside
             # configure_portage because parent shell set the guard variable.
             self.assertEqual(events.count("start repo_download"), 1)
@@ -419,9 +429,9 @@ finish_binary_packages_mount "{stage_dir}"
             proc_mounts = root / "proc_mounts"
             proc_mounts.write_text("", encoding="utf-8")
             events_log = root / "events.log"
-            timing_log = root / "timing.log"
+            markers_dir = root / "markers"
+            markers_dir.mkdir()
 
-            phase_sleep = 0.6
             prelude = base_s3_prelude(
                 common_sh,
                 build_sh,
@@ -430,11 +440,11 @@ finish_binary_packages_mount "{stage_dir}"
             script = f"""
 {prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _BINPKG_REFRESH_POLL_INTERVAL="0.05"
+{_rendezvous_helper(events_log, markers_dir)}
 
 rclone() {{
     if [[ "${{1:-}}" == "rc" ]]; then
-        printf "start vfs_refresh\\n" >> "{events_log}"
-        sleep {phase_sleep}
+        rendezvous_wait "vfs_refresh" "mount_repos" || return 1
         printf "end vfs_refresh\\n" >> "{events_log}"
         return 0
     fi
@@ -465,8 +475,8 @@ umount() {{
 }}
 
 mount_repos() {{
-    printf "mount_repos\\n" >> "{events_log}"
-    sleep {phase_sleep}
+    rendezvous_wait "mount_repos" "vfs_refresh" || return 1
+    printf "end mount_repos\\n" >> "{events_log}"
 }}
 
 install_portage_gpg_key() {{
@@ -477,34 +487,31 @@ install_secureboot_keys() {{
     printf "install_secureboot\\n" >> "{events_log}"
 }}
 
-t_start="${{EPOCHREALTIME}}"
 prepare_stage_environment \\
     "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "run-123"
-t_end="${{EPOCHREALTIME}}"
-printf "%s %s\\n" "${{t_start}}" "${{t_end}}" > "{timing_log}"
 """
             res = run_bash(script)
 
             self.assertEqual(res.returncode, 0, msg=res.stderr)
-            t_start, t_end = (
-                float(x)
-                for x in timing_log.read_text(encoding="utf-8").split()
-            )
-            elapsed = t_end - t_start
-            self.assertLess(
-                elapsed,
-                phase_sleep * 1.8,
-                msg=(
-                    f"Expected overlapped resume setup "
-                    f"(< {phase_sleep * 1.8:.2f}s), got {elapsed:.2f}s"
-                ),
-            )
 
             events = events_log.read_text(encoding="utf-8").splitlines()
+            starts = [
+                events.index("start vfs_refresh"),
+                events.index("start mount_repos"),
+            ]
+            ends = [
+                events.index("end vfs_refresh"),
+                events.index("end mount_repos"),
+            ]
+            self.assertLess(
+                max(starts),
+                min(ends),
+                msg=f"Expected overlapped resume setup: {events}",
+            )
             self.assertNotIn("unexpected_has_resume_stage", events)
             self.assertNotIn("unexpected_s3_lsf", events)
 
-            repos_idx = events.index("mount_repos")
+            repos_idx = events.index("end mount_repos")
             gpg_idx = events.index("install_gpg_key")
             sb_idx = events.index("install_secureboot")
             binpkgs_dir = f"{stage_dir}/var/cache/binpkgs"
@@ -1009,8 +1016,10 @@ prepare_stage_environment \\
                 f"rclone {lowerdir} fuse.rclone ro 0 0\n", encoding="utf-8"
             )
             done_marker = root / "refresh.done"
-            timing_log = root / "timing.log"
-            phase_sleep = 0.35
+            events_log = root / "events.log"
+            markers_dir = root / "markers"
+            markers_dir.mkdir()
+            rc_log = root / "rc.log"
 
             prelude = bash_prelude(
                 common_sh=common_sh,
@@ -1020,17 +1029,24 @@ prepare_stage_environment \\
             script = f"""
 {prelude}_PROC_MOUNTS_FILE="{proc_mounts}"
 _BINPKG_REFRESH_POLL_INTERVAL="0.05"
+{_rendezvous_helper(events_log, markers_dir)}
 
-t_start="${{EPOCHREALTIME}}"
 # Simulate async vfs/refresh running in background during snapshot restore.
-( sleep {phase_sleep}; : > "{done_marker}" ) &
+(
+    rendezvous_wait "vfs_refresh" "restore"
+    : > "{done_marker}"
+    printf "end vfs_refresh\\n" >> "{events_log}"
+) &
 bg_refresh_pid="$!"
 printf "15\\n" > "{host_binpkgs}/vfs-refresh.jobid"
 
 # Simulate snapshot restore stream running concurrently with refresh.
-sleep {phase_sleep}
+rendezvous_wait "restore" "vfs_refresh"
+printf "end restore\\n" >> "{events_log}"
 
 rclone() {{
+    local IFS=" "
+    printf "%s\\n" "$*" >> "{rc_log}"
     if [[ -f "{done_marker}" ]]; then
         printf '{{"finished": true, "success": true}}\\n'
     else
@@ -1057,24 +1073,40 @@ install_secureboot_keys() {{ :; }}
 prepare_stage_environment \\
     "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" 1 "run-123"
 wait "${{bg_refresh_pid}}"
-t_end="${{EPOCHREALTIME}}"
-printf "%s %s\\n" "${{t_start}}" "${{t_end}}" > "{timing_log}"
 """
             res = run_bash(script)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
-            t_start, t_end = (
-                float(x)
-                for x in timing_log.read_text(encoding="utf-8").split()
-            )
-            elapsed = t_end - t_start
-            # Sequential restore (0.35s) + refresh (0.35s) would take >= 0.70s.
+
+            events = events_log.read_text(encoding="utf-8").splitlines()
+            starts = [
+                events.index("start restore"),
+                events.index("start vfs_refresh"),
+            ]
+            ends = [
+                events.index("end restore"),
+                events.index("end vfs_refresh"),
+            ]
             self.assertLess(
-                elapsed,
-                phase_sleep * 1.8,
-                msg=(
-                    f"Expected overlapped restore+refresh "
-                    f"(< {phase_sleep * 1.8:.2f}s), got {elapsed:.2f}s"
+                max(starts),
+                min(ends),
+                msg=f"Expected overlapped restore+refresh: {events}",
+            )
+
+            rc_calls = rc_log.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(
+                any(
+                    "job/status" in line and "jobid=15" in line
+                    for line in rc_calls
                 ),
+                msg=f"Expected job/status poll for jobid=15: {rc_calls}",
+            )
+            self.assertFalse(
+                any("vfs/refresh" in line for line in rc_calls),
+                msg=f"Unexpected vfs/refresh call: {rc_calls}",
+            )
+            self.assertFalse(
+                any("mount" in line.split() for line in rc_calls),
+                msg=f"Unexpected rclone mount call: {rc_calls}",
             )
 
     def test_start_binpkg_mount_idempotent_mismatch_and_remount(self) -> None:
@@ -1168,11 +1200,9 @@ printf "profile_after_remount=%s\\n" "${{_binpkg_mount_profile}}" \\
     def test_early_binpkg_mount_overlaps_disk_setup_and_preserves_lifo(
         self,
     ) -> None:
-        phase_sleep = 0.5
-
         def _run_scenario(
             early_start: bool,
-        ) -> tuple[float, list[str], Path, Path]:
+        ) -> tuple[list[str], Path, Path]:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
@@ -1181,12 +1211,23 @@ printf "profile_after_remount=%s\\n" "${{_binpkg_mount_profile}}" \\
                 proc_mounts = root / "proc_mounts"
                 proc_mounts.write_text("", encoding="utf-8")
                 events_log = root / "events.log"
-                timing_log = root / "timing.log"
+                markers_dir = root / "markers"
+                markers_dir.mkdir()
                 early_cmd = (
                     'start_binary_packages_mount '
                     '"automatic-journey:amd64/x86-64-v3/gnome"'
                     if early_start
                     else ""
+                )
+                refresh_wait = (
+                    'rendezvous_wait "vfs_refresh" "disk_setup" || return 1'
+                    if early_start
+                    else f'printf "start vfs_refresh\\n" >> "{events_log}"'
+                )
+                disk_wait = (
+                    'rendezvous_wait "disk_setup" "vfs_refresh"'
+                    if early_start
+                    else f'printf "start disk_setup\\n" >> "{events_log}"'
                 )
                 prelude = base_s3_prelude(
                     common_sh,
@@ -1198,11 +1239,11 @@ printf "profile_after_remount=%s\\n" "${{_binpkg_mount_profile}}" \\
 _BINPKG_REFRESH_POLL_INTERVAL="0.05"
 _repo_entries=("gentoo https://example.invalid/gentoo.git no-verify")
 readonly _ebuild_repositories_loaded=1
+{_rendezvous_helper(events_log, markers_dir)}
 
 rclone() {{
     if [[ "${{1:-}}" == "rc" ]]; then
-        printf "start vfs_refresh\\n" >> "{events_log}"
-        sleep {phase_sleep}
+        {refresh_wait}
         printf "end vfs_refresh\\n" >> "{events_log}"
         return 0
     fi
@@ -1243,11 +1284,9 @@ mount_repos() {{
     printf "mount_repos\\n" >> "{events_log}"
 }}
 
-t_start="${{EPOCHREALTIME}}"
 {early_cmd}
 
-printf "start disk_setup\\n" >> "{events_log}"
-sleep {phase_sleep}
+{disk_wait}
 create_directory "{target_root}"
 _active_gce_mounts=()
 managed_mount "_active_gce_mounts" "/dev/loop0p2" "{target_root}"
@@ -1256,36 +1295,34 @@ printf "end disk_setup\\n" >> "{events_log}"
 prepare_chroot_environment \\
     --portage-conf "install" \\
     "{target_root}" "automatic-journey:amd64/x86-64-v3/gnome"
-t_end="${{EPOCHREALTIME}}"
-printf "%s %s\\n" "${{t_start}}" "${{t_end}}" > "{timing_log}"
 """
                 res = run_bash(script)
                 self.assertEqual(res.returncode, 0, msg=res.stderr)
-                t_start, t_end = (
-                    float(x)
-                    for x in timing_log.read_text(encoding="utf-8").split()
-                )
-                elapsed = t_end - t_start
                 events = events_log.read_text(encoding="utf-8").splitlines()
-                return elapsed, events, target_root, host_binpkgs
+                return events, target_root, host_binpkgs
 
-        seq_elapsed, _, _, _ = _run_scenario(early_start=False)
-        ovl_elapsed, events, target_root, host_binpkgs = _run_scenario(
-            early_start=True
-        )
+        seq_events, _, _ = _run_scenario(early_start=False)
+        events, target_root, host_binpkgs = _run_scenario(early_start=True)
 
-        # Sequential disk_setup + vfs_refresh must take >= 2 * phase_sleep,
-        # while overlapping early S3 mount finishes strictly faster.
-        self.assertGreaterEqual(seq_elapsed, phase_sleep * 1.9)
         self.assertLess(
-            ovl_elapsed,
-            phase_sleep * 1.7,
-            msg=(
-                f"Expected disk setup and vfs/refresh overlap "
-                f"(< {phase_sleep * 1.7:.2f}s), got {ovl_elapsed:.2f}s"
-            ),
+            seq_events.index("end disk_setup"),
+            seq_events.index("start vfs_refresh"),
+            msg=f"Expected sequential disk_setup before vfs_refresh: "
+            f"{seq_events}",
         )
-        self.assertLess(ovl_elapsed, seq_elapsed)
+        starts = [
+            events.index("start vfs_refresh"),
+            events.index("start disk_setup"),
+        ]
+        ends = [
+            events.index("end vfs_refresh"),
+            events.index("end disk_setup"),
+        ]
+        self.assertLess(
+            max(starts),
+            min(ends),
+            msg=f"Expected disk setup and vfs/refresh overlap: {events}",
+        )
 
         lowerdir = f"{host_binpkgs}/lower"
         mergeddir = f"{host_binpkgs}/merged"
