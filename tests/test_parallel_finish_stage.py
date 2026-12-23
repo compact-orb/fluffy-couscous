@@ -31,6 +31,30 @@ except ModuleNotFoundError:
     )
 
 
+def _rendezvous_helper(events_log: Path, markers_dir: Path) -> str:
+    """Return a Bash rendezvous barrier helper with a 5-second timeout."""
+    return f"""
+rendezvous_wait() {{
+    local phase="${{1}}"
+    shift
+    local deadline=$(( SECONDS + 5 ))
+    local peer
+    printf "start %s\\n" "${{phase}}" >> "{events_log}"
+    : > "{markers_dir}/${{phase}}.ready"
+    for peer in "$@"; do
+        while [[ ! -f "{markers_dir}/${{peer}}.ready" ]]; do
+            if (( SECONDS >= deadline )); then
+                printf "Barrier timeout in %s waiting for %s\\n" \\
+                    "${{phase}}" "${{peer}}" >&2
+                return 1
+            fi
+            sleep 0.01
+        done
+    done
+}}
+"""
+
+
 class TestParallelFinishStageBuild(unittest.TestCase):
     def test_binpkg_upload_overlaps_with_publish_stage_archive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -38,10 +62,12 @@ class TestParallelFinishStageBuild(unittest.TestCase):
             build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             events_log = root / "events.log"
+            markers_dir = root / "markers"
+            markers_dir.mkdir()
             pids_log = root / "pids.log"
-            phase_sleep = 0.35
 
             script = base_s3_prelude(common_sh, build_sh) + f"""
+{_rendezvous_helper(events_log, markers_dir)}
 printf "parent=%s\\n" "${{BASHPID}}" > "{pids_log}"
 
 unmount_repos() {{ printf "unmount_repos\\n" >> "{events_log}"; }}
@@ -53,14 +79,12 @@ unmount_signing_keys() {{
 }}
 upload_mounted_binary_packages() {{
     printf "upload_pid=%s\\n" "${{BASHPID}}" >> "{pids_log}"
-    printf "start upload\\n" >> "{events_log}"
-    sleep {phase_sleep}
+    rendezvous_wait "upload" "publish" || return 1
     printf "end upload\\n" >> "{events_log}"
 }}
 publish_stage_archive() {{
     printf "publish_pid=%s\\n" "${{BASHPID}}" >> "{pids_log}"
-    printf "start publish\\n" >> "{events_log}"
-    sleep {phase_sleep}
+    rendezvous_wait "publish" "upload" || return 1
     printf "end publish\\n" >> "{events_log}"
 }}
 unmount_binary_packages() {{
@@ -77,24 +101,22 @@ force_remove() {{
 finish_stage_build "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
     "99999" "stage3" "stage3-init" "stage1"
 """
-            start = time.monotonic()
             res = run_bash(script)
-            elapsed = time.monotonic() - start
 
             self.assertEqual(res.returncode, 0, msg=res.stderr)
-            self.assertLess(
-                elapsed,
-                phase_sleep * 1.85,
-                msg=(
-                    f"Expected overlap (< {phase_sleep * 1.85:.2f}s), "
-                    f"got {elapsed:.2f}s"
-                ),
-            )
 
             events = events_log.read_text(encoding="utf-8").splitlines()
-            first_work = min(
-                events.index("start upload"), events.index("start publish")
+            starts = [
+                events.index("start upload"),
+                events.index("start publish"),
+            ]
+            ends = [events.index("end upload"), events.index("end publish")]
+            self.assertLess(
+                max(starts),
+                min(ends),
+                msg=f"Expected upload/publish overlap: {events}",
             )
+            first_work = min(starts)
             self.assertLess(events.index("unmount_repos"), first_work)
             self.assertLess(
                 events.index("remove_portage_configuration"), first_work
@@ -122,9 +144,11 @@ finish_stage_build "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
             build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             events_log = root / "events.log"
-            phase_sleep = 0.35
+            markers_dir = root / "markers"
+            markers_dir.mkdir()
 
             script = base_s3_prelude(common_sh, build_sh) + f"""
+{_rendezvous_helper(events_log, markers_dir)}
 unmount_repos() {{ :; }}
 remove_portage_configuration() {{ :; }}
 unmount_signing_keys() {{ :; }}
@@ -134,14 +158,12 @@ unmount_binary_packages() {{
     printf "unmount_binary_packages\\n" >> "{events_log}"
 }}
 clear_resume_stage() {{
-    printf "start clear\\n" >> "{events_log}"
-    sleep {phase_sleep}
+    rendezvous_wait "clear" "remove_stage" || return 1
     printf "end clear\\n" >> "{events_log}"
 }}
 force_remove() {{
     if [[ "$1" == "{stage_dir}" ]]; then
-        printf "start remove_stage\\n" >> "{events_log}"
-        sleep {phase_sleep}
+        rendezvous_wait "remove_stage" "clear" || return 1
         printf "end remove_stage\\n" >> "{events_log}"
     else
         printf "remove_criu\\n" >> "{events_log}"
@@ -152,21 +174,24 @@ finish_stage_build "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
     "99999" "stage3"
 printf "after_finish\\n" >> "{events_log}"
 """
-            start = time.monotonic()
             res = run_bash(script)
-            elapsed = time.monotonic() - start
 
             self.assertEqual(res.returncode, 0, msg=res.stderr)
-            self.assertLess(
-                elapsed,
-                phase_sleep * 1.85,
-                msg=(
-                    f"Expected clear/remove overlap (< {phase_sleep * 1.85:.2f}"
-                    f"s), got {elapsed:.2f}s"
-                ),
-            )
 
             events = events_log.read_text(encoding="utf-8").splitlines()
+            starts = [
+                events.index("start clear"),
+                events.index("start remove_stage"),
+            ]
+            ends = [
+                events.index("end clear"),
+                events.index("end remove_stage"),
+            ]
+            self.assertLess(
+                max(starts),
+                min(ends),
+                msg=f"Expected clear/remove overlap: {events}",
+            )
             unmount_idx = events.index("unmount_binary_packages")
             self.assertLess(unmount_idx, events.index("start clear"))
             self.assertLess(unmount_idx, events.index("start remove_stage"))

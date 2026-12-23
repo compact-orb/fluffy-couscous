@@ -33,10 +33,29 @@ class TestParallelTimeoutHandoff(unittest.TestCase):
             build_dir, common_sh, build_sh = prepare_isolated_workdir(root)
             stage_dir = build_dir / "stage"
             events_log = root / "events.log"
+            markers_dir = root / "markers"
+            markers_dir.mkdir()
             pids_log = root / "pids.log"
-            phase_sleep = 0.35
 
             script = base_s3_prelude(common_sh, build_sh) + f"""
+rendezvous_wait() {{
+    local phase="${{1}}"
+    shift
+    local deadline=$(( SECONDS + 5 ))
+    local peer
+    printf "start %s\\n" "${{phase}}" >> "{events_log}"
+    : > "{markers_dir}/${{phase}}.ready"
+    for peer in "$@"; do
+        while [[ ! -f "{markers_dir}/${{peer}}.ready" ]]; do
+            if (( SECONDS >= deadline )); then
+                printf "Barrier timeout in %s waiting for %s\\n" \\
+                    "${{phase}}" "${{peer}}" >&2
+                return 1
+            fi
+            sleep 0.01
+        done
+    done
+}}
 printf "parent=%s\\n" "${{BASHPID}}" > "{pids_log}"
 
 unmount_binary_packages_chroot() {{
@@ -47,14 +66,12 @@ unmount_repos() {{
 }}
 upload_mounted_binary_packages() {{
     printf "upload_pid=%s\\n" "${{BASHPID}}" >> "{pids_log}"
-    printf "start upload\\n" >> "{events_log}"
-    sleep {phase_sleep}
+    rendezvous_wait "upload" "publish" || return 1
     printf "end upload\\n" >> "{events_log}"
 }}
 publish_resume_stage() {{
     printf "publish_pid=%s\\n" "${{BASHPID}}" >> "{pids_log}"
-    printf "start publish\\n" >> "{events_log}"
-    sleep {phase_sleep}
+    rendezvous_wait "publish" "upload" || return 1
     printf "end publish\\n" >> "{events_log}"
 }}
 unmount_binary_packages() {{
@@ -64,25 +81,23 @@ unmount_binary_packages() {{
 handle_build_timeout "{stage_dir}" "automatic-journey:amd64/x86-64-v3/gnome" \\
     "330m" "99999"
 """
-            start = time.monotonic()
             res = run_bash(script)
-            elapsed = time.monotonic() - start
 
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             self.assertIn("Build timed out (330m budget)", res.stderr)
-            self.assertLess(
-                elapsed,
-                phase_sleep * 1.85,
-                msg=(
-                    f"Expected overlap (< {phase_sleep * 1.85:.2f}s), "
-                    f"got {elapsed:.2f}s"
-                ),
-            )
 
             events = events_log.read_text(encoding="utf-8").splitlines()
-            first_work = min(
-                events.index("start upload"), events.index("start publish")
+            starts = [
+                events.index("start upload"),
+                events.index("start publish"),
+            ]
+            ends = [events.index("end upload"), events.index("end publish")]
+            self.assertLess(
+                max(starts),
+                min(ends),
+                msg=f"Expected upload/publish overlap: {events}",
             )
+            first_work = min(starts)
             self.assertLess(
                 events.index("unmount_binary_packages_chroot"), first_work
             )
