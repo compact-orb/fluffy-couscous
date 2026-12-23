@@ -1213,7 +1213,7 @@ fetch_seed_stage "{out_dir}" "amd64" "stage3-amd64-systemd"
             order, ["aria2c", "verify:gentoo-release.asc", "extract"]
         )
 
-    def test_upload_to_storageto_batches_files_with_one_token_dir(
+    def test_upload_to_storageto_uploads_each_file_with_one_token_dir(
         self,
     ) -> None:
         token_dirs_log = self.tmp / "token-dirs.log"
@@ -1242,12 +1242,14 @@ upload_to_storageto "{img}" "{sig}"
         self.assertEqual(res.returncode, 0, msg=res.stderr)
 
         calls = self.call_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(calls), 1)
-        self.assertIn(str(img), calls[0])
-        self.assertIn(str(sig), calls[0])
+        self.assertEqual(
+            calls,
+            [f"upload --expire=7d {img}", f"upload --expire=7d {sig}"],
+        )
 
         token_dirs = token_dirs_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(token_dirs), 1)
+        self.assertEqual(len(token_dirs), 2)
+        self.assertEqual(len(set(token_dirs)), 1)
         self.assertTrue(token_dirs[0])
 
     def test_upload_to_storageto_retries_with_single_token_dir_and_shreds(
