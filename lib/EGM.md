@@ -561,27 +561,36 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
     deduplicated `upload_list` and `delete_list` files, and prints `empty`,
     `sync`, `delta_delete`, `copy_both`, `copy_files_only`, or
     `copy_packages_only`.
-- **`lib/chroot_proc.py`** (stdlib Python 3 CLI with two subcommands):
+- **`lib/chroot_proc.py`** (stdlib Python 3 CLI with three subcommands):
   - `wait-safe-point`:
-    - **Flags**: `--target-root` (req), `--binpkgs-dir` (`""`), `--gpg-dir`
-      (`""`), `--secureboot-dir` (`""`), `--proc-root` (`"/proc"`),
-      `--max-attempts` (`1200`), `--poll-interval` (`0.5`), `--agent-attempts`
-      (`20`), `--agent-poll-interval` (`0.2`).
+    - **Flags**: `--target-root` (req), `--binpkgs-dir` (`""`),
+      `--compiler-drain-attempts` (`240`), `--gpg-dir` (`""`),
+      `--secureboot-dir` (`""`), `--proc-root` (`"/proc"`), `--max-attempts`
+      (`1200`), `--poll-interval` (`0.5`), `--agent-attempts` (`20`),
+      `--agent-poll-interval` (`0.2`).
     - **Behavior**: blocks while any chroot process runs `UNSAFE_BINARIES`
       (`gpg`, `gpgsm`, `wget`, `curl`, `aria2c`), `bash`/`sh` in `ebuild.sh`
       `UNSAFE_EBUILD_PHASES` (`fetch`, `pretend`, `setup`, `qmerge`, `preinst`,
       `postinst`, `prerm`, `postrm`), or holds file descriptors (`FDs`) in
       `/var/cache/binpkgs`, `/var/cache/distfiles`, `/build/binpkgs/`,
       `--binpkgs-dir`, `--gpg-dir`, or `--secureboot-dir` (returning `1` if
-      unsafe processes remain after `--max-attempts`), then terminates
-      `GPG_DAEMONS` (`gpg-agent`, `scdaemon`, `dirmngr`) with `SIGTERM`
-      escalating to `SIGKILL` (returning `1` if any daemon survives).
+      unsafe processes remain after `--max-attempts`), then pauses build
+      drivers (`ninja`, `make`, `gmake`, `samu`, and nearest non-compiler
+      ancestors of active compilers) with `SIGSTOP` to drain active
+      `clang`/`gcc`/`cc1` frontends (resuming paused drivers on drain timeout
+      so `criu dump` proceeds best-effort), and terminates `GPG_DAEMONS`
+      (`gpg-agent`, `scdaemon`, `dirmngr`) with `SIGTERM` escalating to
+      `SIGKILL` (returning `1` if any daemon survives).
   - `kill`:
     - **Flags**: `--target-root` (req), `--proc-root` (`"/proc"`),
       `--term-attempts` (`30`), `--kill-attempts` (`10`), `--poll-interval`
       (`0.5`).
     - **Behavior**: refuses `/` or empty root; escalates `SIGTERM` ->
       `SIGKILL`, returning `1` if any chroot process survives.
+  - `resume`:
+    - **Flags**: `--target-root` (req), `--proc-root` (`"/proc"`).
+    - **Behavior**: refuses `/` or empty root; sends `SIGCONT` to any stopped
+      (`T`/`t`) chroot processes after `criu restore`.
 - **`lib/workaround.sh`**: guards against direct execution (falling back to
   stderr when `log_error` is undefined), requires non-empty `SEED_DIR`,
   `PROFILE`, `make_jobs`, `emerge_jobs`, and `cpus`, validates optional
@@ -642,13 +651,16 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
   `lib/build/lifecycle.sh`)**:
   On timeout, `wait_for_criu_safe_point` waits until unsafe binaries, critical
   `ebuild.sh` phases, or open file descriptors (`FDs`) to binpkgs, distfiles,
-  or keys clear, kills GnuPG daemons, removes `S.*` Unix sockets, and runs
-  `criu dump`. `chroot_run_criu` returns sentinel exit code `124` (checkpointed
-  cleanly, skipping failure-log upload) so non-final hosted attempts upload
-  `/btrfs.img` to S3 `resumes/` via `publish_resume_stage` and exit `0`, while
-  final hosted attempts (`--no-resume-save`) and non-resumable/self-hosted runs
-  skip snapshot upload, upload built binpkgs, clear prior snapshots when
-  `resume_id` is set, and exit `124`.
+  or keys clear, pauses build drivers (`SIGSTOP`) to drain active C/C++
+  compiler frontends (avoiding post-restore Btrfs `st_dev` `#pragma once`
+  mismatches), kills GnuPG daemons, removes `S.*` Unix sockets, and runs
+  `criu dump`; `_criu_restore_chroot` calls `chroot_proc.py resume` (`SIGCONT`)
+  right after `criu restore`. `chroot_run_criu` returns sentinel exit code
+  `124` (checkpointed cleanly, skipping failure-log upload) so non-final hosted
+  attempts upload `/btrfs.img` to S3 `resumes/` via `publish_resume_stage` and
+  exit `0`, while final hosted attempts (`--no-resume-save`) and
+  non-resumable/self-hosted runs skip snapshot upload, upload built binpkgs,
+  clear prior snapshots when `resume_id` is set, and exit `124`.
 - **Temp-path registration (`lint.sh:check_shell_invariants`,
   `lib/` and `lib/common.sh` callers)**: Every `mktemp` and `sudo mktemp`
   assignment in scripts under `lib/` or any caller that sources `lib/common.sh`

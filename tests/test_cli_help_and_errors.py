@@ -396,8 +396,9 @@ class TestChrootProcHelpAndLineLengths(unittest.TestCase):
             if isinstance(act, argparse._SubParsersAction)
         )
         expected = {
-            "wait-safe-point": 9,
+            "wait-safe-point": 10,
             "kill": 5,
+            "resume": 2,
         }
         for cmd, count in expected.items():
             subparser = subparsers_action.choices[cmd]

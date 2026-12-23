@@ -38,6 +38,7 @@ def make_fake_proc(
     exe_target: Optional[str] = "/usr/bin/sleep",
     cmdline: Optional[bytes] = None,
     fds: Optional[Dict[str, str]] = None,
+    status: Optional[str] = None,
 ) -> Path:
     """Create a simulated /proc/<pid> directory tree."""
     pdir = proc_root / str(pid)
@@ -48,6 +49,8 @@ def make_fake_proc(
         os.symlink(exe_target, pdir / "exe")
     if cmdline is not None:
         (pdir / "cmdline").write_bytes(cmdline)
+    if status is not None:
+        (pdir / "status").write_text(status, encoding="utf-8")
     fd_dir = pdir / "fd"
     fd_dir.mkdir(exist_ok=True)
     if fds:
@@ -125,7 +128,7 @@ class TestWaitSafePoint(unittest.TestCase):
             self.proc_root,
             200,
             root_target=str(self.chroot_dir),
-            exe_target="/usr/bin/gcc",
+            exe_target="/usr/bin/ld.lld",
             fds={"0": "/dev/null", "3": "/build/work/foo.o"},
         )
         make_fake_proc(
@@ -1172,6 +1175,254 @@ class TestStageMakeConf(unittest.TestCase):
                 sorted(flags),
                 f"FEATURES not sorted alphabetically in {config_path}",
             )
+
+
+class TestCompilerDrainAndResume(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="chroot-drain-test-"))
+        self.proc_root = self.tmp / "proc"
+        self.proc_root.mkdir()
+        self.chroot_dir = self.tmp / "chroot"
+        self.chroot_dir.mkdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_is_compiler_exe_matches_frontends_only(self) -> None:
+        for exe in (
+            "clang",
+            "clang++",
+            "clang-23",
+            "clang++-23",
+            "x86_64-pc-linux-gnu-clang-23",
+            "cc1",
+            "cc1plus",
+            "gcc",
+            "g++-16",
+        ):
+            self.assertTrue(
+                chroot_proc._is_compiler_exe(exe),
+                f"Expected compiler match for {exe}",
+            )
+        for exe in (
+            "",
+            "ld.lld",
+            "llvm-ar",
+            "clang-format",
+            "clang-tidy",
+            "ninja",
+            "make",
+            "python3",
+        ):
+            self.assertFalse(
+                chroot_proc._is_compiler_exe(exe),
+                f"Unexpected compiler match for {exe}",
+            )
+        self.assertFalse(chroot_proc._is_active_compiler("clang-23", "Z"))
+        self.assertFalse(chroot_proc._is_active_compiler("clang-23", "X"))
+        self.assertTrue(chroot_proc._is_active_compiler("clang-23", "R"))
+
+    def test_wait_safe_point_pauses_drivers_and_drains_compilers(
+        self,
+    ) -> None:
+        # ninja (100) -> clang++ (200) -> clang-23 (201), plus sh (150) -> cc1
+        make_fake_proc(
+            self.proc_root,
+            100,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/ninja",
+            status="State:\tS (sleeping)\nPPid:\t1\n",
+        )
+        make_fake_proc(
+            self.proc_root,
+            200,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/lib/llvm/23/bin/clang++",
+            status="State:\tS (sleeping)\nPPid:\t100\n",
+        )
+        make_fake_proc(
+            self.proc_root,
+            201,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/lib/llvm/23/bin/clang-23",
+            status="State:\tR (running)\nPPid:\t200\n",
+        )
+        make_fake_proc(
+            self.proc_root,
+            150,
+            root_target=str(self.chroot_dir),
+            exe_target="/bin/sh",
+            status="State:\tS (sleeping)\nPPid:\t1\n",
+        )
+        make_fake_proc(
+            self.proc_root,
+            250,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/libexec/gcc/cc1plus",
+            status="State:\tR (running)\nPPid:\t150\n",
+        )
+
+        signals: List[Tuple[int, int]] = []
+        polls = 0
+
+        def fake_kill(pid: int, sig: int) -> None:
+            signals.append((pid, sig))
+
+        def fake_sleep(_: float) -> None:
+            nonlocal polls
+            polls += 1
+            if polls == 1:
+                # clang-23 exits, clang++ becomes zombie, cc1plus exits
+                shutil.rmtree(self.proc_root / "201")
+                (self.proc_root / "200" / "status").write_text(
+                    "State:\tZ (zombie)\nPPid:\t100\n", encoding="utf-8"
+                )
+                shutil.rmtree(self.proc_root / "250")
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            compiler_drain_attempts=5,
+            kill_fn=fake_kill,
+            sleep_fn=fake_sleep,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(polls, 1)
+        # Drivers (ninja=100, sh=150) paused; compilers never stopped
+        self.assertIn((100, signal.SIGSTOP), signals)
+        self.assertIn((150, signal.SIGSTOP), signals)
+        for comp_pid in (200, 201, 250):
+            self.assertNotIn((comp_pid, signal.SIGSTOP), signals)
+        self.assertNotIn((100, signal.SIGCONT), signals)
+        self.assertNotIn((150, signal.SIGCONT), signals)
+
+    def test_wait_safe_point_resumes_drivers_on_drain_timeout(self) -> None:
+        make_fake_proc(
+            self.proc_root,
+            100,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/ninja",
+            status="State:\tS (sleeping)\nPPid:\t1\n",
+        )
+        make_fake_proc(
+            self.proc_root,
+            200,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/lib/llvm/23/bin/clang-23",
+            status="State:\tR (running)\nPPid:\t100\n",
+        )
+
+        signals: List[Tuple[int, int]] = []
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            compiler_drain_attempts=2,
+            kill_fn=lambda pid, sig: signals.append((pid, sig)),
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            signals,
+            [(100, signal.SIGSTOP), (100, signal.SIGCONT)],
+        )
+
+    def test_resume_chroot_processes_only_signals_stopped_chroot_tasks(
+        self,
+    ) -> None:
+        make_fake_proc(
+            self.proc_root,
+            100,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/ninja",
+            status="State:\tT (stopped)\nPPid:\t1\n",
+        )
+        make_fake_proc(
+            self.proc_root,
+            101,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/sleep",
+            status="State:\tS (sleeping)\nPPid:\t1\n",
+        )
+        make_fake_proc(
+            self.proc_root,
+            102,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/lib/llvm/23/bin/clang-23",
+            status="State:\tZ (zombie)\nPPid:\t100\n",
+        )
+        make_fake_proc(
+            self.proc_root,
+            103,
+            root_target="/",
+            exe_target="/usr/bin/ninja",
+            status="State:\tT (stopped)\nPPid:\t1\n",
+        )
+
+        signals: List[Tuple[int, int]] = []
+        rc = chroot_proc.resume_chroot_processes(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            kill_fn=lambda pid, sig: signals.append((pid, sig)),
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(signals, [(100, signal.SIGCONT)])
+        self.assertEqual(
+            chroot_proc.resume_chroot_processes(
+                "/",
+                proc_root=str(self.proc_root),
+                kill_fn=lambda pid, sig: signals.append((pid, sig)),
+            ),
+            0,
+        )
+        self.assertEqual(signals, [(100, signal.SIGCONT)])
+
+    def test_bash_criu_restore_invokes_resume_helper(self) -> None:
+        criu_dir = self.tmp / "criu-images"
+        criu_dir.mkdir()
+        (self.chroot_dir / "var" / "tmp").mkdir(parents=True)
+        py_args_log = self.tmp / "py-args.txt"
+
+        script = f"""
+{bash_prelude(strict=True, include_build=True)}
+criu() {{
+    local pidfile="" prev="" arg
+    for arg in "$@"; do
+        if [[ "${{prev}}" == "--pidfile" ]]; then
+            pidfile="${{arg}}"
+        fi
+        prev="${{arg}}"
+    done
+    printf '4242\\n' > "${{pidfile}}"
+    return 0
+}}
+python3() {{
+    printf '%s\\n' "${{@}}" > "{py_args_log}"
+    return 0
+}}
+
+declare -a restore_args=()
+ns_pid=""
+_criu_restore_chroot "{self.chroot_dir}" "{criu_dir}" 2 restore_args ns_pid
+printf 'PID=%s\\n' "${{ns_pid}}"
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("PID=4242", res.stdout)
+        recorded = py_args_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            recorded,
+            [
+                f"{REPO_ROOT}/lib/chroot_proc.py",
+                "resume",
+                "--target-root",
+                str(self.chroot_dir),
+            ],
+        )
 
 
 if __name__ == "__main__":
