@@ -328,15 +328,16 @@ Shared shell runtime libraries are split into pure domain modules under
 `lib/core.sh`, host `lib/common.sh`, `lib/build.sh`, and opt-in
 `lib/image.sh`, `lib/cloud-image.sh`, `lib/storageto.sh`), alongside
 standalone Python 3 helpers (`lib/chroot_proc.py`, `lib/binpkg_upperdir.py`,
-and `lib/check_overlay_allowlist.py`). For component contracts, invariants,
-side effects, and verification workflows, see [EGM.md](./EGM.md) and
-[lib/EGM.md](./lib/EGM.md).
+`lib/check_overlay_allowlist.py`, and `lib/lint_checks.py`). For component
+contracts, invariants, side effects, and verification workflows, see
+[EGM.md](./EGM.md) and [lib/EGM.md](./lib/EGM.md).
 
 Run `./lint.sh` to execute offline static checks (`bash -n`, `shellcheck`,
-style rules, and workflow YAML validation), the parallel offline Python unit
-suite (`PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py`, also compatible
-with `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`), and
-the offline Bash suites (`./tests/test_binpkg_upload.sh`,
+`py_compile`, style rules, shell invariant checks, and workflow YAML
+validation), the parallel offline Python unit suite
+(`PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py`, also compatible with
+`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`), and the
+offline Bash suites (`./tests/test_binpkg_upload.sh`,
 `./tests/test_sparse_packaging.sh`). In GitHub Actions,
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) also runs a cross-repo
 `overlay-allowlist-drift` job that checks out `compact-orb/potential-memory`

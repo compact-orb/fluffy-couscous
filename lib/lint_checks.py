@@ -475,7 +475,15 @@ def _check_run_block(rel_path: str, label: str, run_body: str) -> list[str]:
 
 def check_workflow_yaml(root: Path = Path(".")) -> int:
     """Validate workflow and action YAML files and inline bash run blocks."""
-    import yaml
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        print(
+            "ERROR: PyYAML (python3-yaml) is required for "
+            "workflow-yaml checks",
+            file=sys.stderr,
+        )
+        return 1
 
     paths = sorted(
         list(root.glob(".github/workflows/*.yml"))
