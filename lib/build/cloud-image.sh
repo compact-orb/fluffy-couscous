@@ -20,24 +20,26 @@ _cloud_image_prepare_disk() {
     create_directory "${raw_dir}"
     truncate --size "${disk_size_gib}G" "${raw_image}"
 
-    local loop_dev=""
-    managed_losetup attach "${raw_image}" loop_dev
-    _out_loop_dev="${loop_dev}"
+    # Prefix locals so nameref targets from build_cloud_disk_image aren't
+    # shadowed in Bash's dynamic scope.
+    local _prep_loop_dev=""
+    managed_losetup attach "${raw_image}" _prep_loop_dev
+    _out_loop_dev="${_prep_loop_dev}"
 
     local root_part_type
     root_part_type="$(get_root_partition_type "${target_arch}")"
     # Partition disk with GPT: 1GiB ESP (type=U) and Discoverable Partitions
     # Specification (DPS) root.
-    sfdisk "${loop_dev}" <<EOF
+    sfdisk "${_prep_loop_dev}" <<EOF
 label: gpt
 size=1GiB, type=U
 size=+, type="${root_part_type}"
 EOF
 
-    local boot_partition="${loop_dev}p1"
-    local root_partition="${loop_dev}p2"
+    local boot_partition="${_prep_loop_dev}p1"
+    local root_partition="${_prep_loop_dev}p2"
 
-    wait_for_partition_devices "${loop_dev}" \
+    wait_for_partition_devices "${_prep_loop_dev}" \
         "${boot_partition}" "${root_partition}"
 
     mkfs.fat -F 32 "${boot_partition}"
@@ -45,16 +47,16 @@ EOF
 
     udevadm settle
 
-    local boot_uuid root_uuid
-    boot_uuid="$(blkid --match-tag "UUID" --output "value" \
+    local _prep_boot_uuid _prep_root_uuid
+    _prep_boot_uuid="$(blkid --match-tag "UUID" --output "value" \
         "${boot_partition}")"
-    if [[ -z "${boot_uuid}" ]]; then
+    if [[ -z "${_prep_boot_uuid}" ]]; then
         log_error "Failed to determine boot UUID for ${boot_partition}"
         return 1
     fi
-    root_uuid="$(blkid --match-tag "UUID" --output "value" \
+    _prep_root_uuid="$(blkid --match-tag "UUID" --output "value" \
         "${root_partition}")"
-    if [[ -z "${root_uuid}" ]]; then
+    if [[ -z "${_prep_root_uuid}" ]]; then
         log_error "Failed to determine root UUID for ${root_partition}"
         return 1
     fi
@@ -65,8 +67,8 @@ EOF
     mount_target_subvolumes "_active_cloud_image_mounts" "${root_partition}" \
         "${boot_partition}" "${target_root}" "${swap_size_gib}"
 
-    _out_boot_uuid="${boot_uuid}"
-    _out_root_uuid="${root_uuid}"
+    _out_boot_uuid="${_prep_boot_uuid}"
+    _out_root_uuid="${_prep_root_uuid}"
 }
 
 _cloud_image_configure_user() {

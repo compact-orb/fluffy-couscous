@@ -391,8 +391,16 @@ printf "%s\\n" "${{IMAGE_SSH_PUBLIC_KEY:-UNSET}}" > "{post_key_log}"
                     events.index("ansible"),
                     events.index("IMAGE_SSH_PUBLIC_KEY="),
                 )
+                self.assertIn(
+                    f"fstab {target_root} ROOT-UUID-2 BOOT-UUID-1 1",
+                    events,
+                )
                 self.assertIn("scrub", events)
-                self.assertIn("finalize", events)
+                self.assertIn(
+                    f"finalize {target_root} _active_cloud_image_mounts "
+                    "/dev/loop99",
+                    events,
+                )
                 self.assertEqual(
                     post_key_log.read_text(encoding="utf-8").strip(), "UNSET"
                 )
