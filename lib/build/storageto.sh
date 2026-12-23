@@ -30,8 +30,6 @@ _storageto_upload_attempt() {
 }
 
 upload_to_storageto() {
-    log_info "Uploading ${*} to storage.to"
-
     local max_attempts="${STORAGETO_RETRY_MAX_ATTEMPTS:-3}"
     local delay="${STORAGETO_RETRY_DELAY:-2}"
     local temp_config_dir=""
@@ -47,10 +45,20 @@ upload_to_storageto() {
         log_warn "STORAGETO_KEY is not set. Uploading anonymously."
     fi
 
+    # Upload one file per CLI invocation: storageto v0.5.0 multi-file batches
+    # call POST /api/collection/{id}/ready without X-Owner-Token, which fails
+    # with Unauthorized.
     local exit_code=0
-    retry_command "${max_attempts}" "${delay}" \
-        _storageto_upload_attempt "${temp_config_dir}" "${@}" \
-        || exit_code="${?}"
+    local file_path
+    for file_path in "${@}"; do
+        log_info "Uploading ${file_path} to storage.to"
+        retry_command "${max_attempts}" "${delay}" \
+            _storageto_upload_attempt "${temp_config_dir}" "${file_path}" \
+            || exit_code="${?}"
+        if (( exit_code != 0 )); then
+            break
+        fi
+    done
 
     if [[ -n "${temp_config_dir}" ]]; then
         find "${temp_config_dir}" -type f -exec shred --remove {} + \
