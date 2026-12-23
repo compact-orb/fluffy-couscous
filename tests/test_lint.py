@@ -608,6 +608,168 @@ class TestLintShellInvariants(unittest.TestCase):
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         self.assertIn("Shell invariant checks passed for 1 files.", res.stdout)
 
+    def test_detects_bare_assignment_and_piped_cmd_subst_callees(
+        self,
+    ) -> None:
+        self._write_fixture(
+            "lib/common/cmdsubst.sh",
+            "bare_helper() {\n"
+            "    touch a.txt\n"
+            "    echo ok\n"
+            "}\n"
+            "piped_helper() {\n"
+            "    touch b.txt\n"
+            "    echo ok\n"
+            "}\n"
+            "main() {\n"
+            "    local out1 out2\n"
+            '    out1="$(bare_helper arg)" || return 1\n'
+            '    out2="$(printf hi | piped_helper arg)" || return 1\n'
+            "}\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "lib/common/cmdsubst.sh:2: unchecked command in "
+            "errexit-suppressed function 'bare_helper'",
+            res.stderr,
+        )
+        self.assertIn(
+            "lib/common/cmdsubst.sh:6: unchecked command in "
+            "errexit-suppressed function 'piped_helper'",
+            res.stderr,
+        )
+
+    def test_detects_all_new_callback_wrappers(self) -> None:
+        self._write_fixture(
+            "lib/common/callbacks.sh",
+            "fifo_producer() {\n"
+            "    touch p.txt\n"
+            "    echo ok\n"
+            "}\n"
+            "fifo_filter() {\n"
+            "    touch f.txt\n"
+            "    echo ok\n"
+            "}\n"
+            "stream_producer() {\n"
+            "    touch s.txt\n"
+            "    echo ok\n"
+            "}\n"
+            "on_exit_cb() {\n"
+            "    touch e.txt\n"
+            "    echo ok\n"
+            "}\n"
+            "on_fail_cb() {\n"
+            "    touch x.txt\n"
+            "    echo ok\n"
+            "}\n"
+            "main() {\n"
+            "    run_fifo_signing_pipeline sig.asc --filter fifo_filter -- "
+            "--output out.bin -- fifo_producer arg\n"
+            "    write_and_sign_stream out.bin sig.asc stream_producer arg\n"
+            "    register_exit_hook on_exit_cb\n"
+            "    register_failure_hook on_fail_cb\n"
+            "}\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        for line, name in (
+            (2, "fifo_producer"),
+            (6, "fifo_filter"),
+            (10, "stream_producer"),
+            (14, "on_exit_cb"),
+            (18, "on_fail_cb"),
+        ):
+            self.assertIn(
+                f"lib/common/callbacks.sh:{line}: unchecked command in "
+                f"errexit-suppressed function '{name}'",
+                res.stderr,
+            )
+
+    def test_detects_indirect_array_invocations(self) -> None:
+        self._write_fixture(
+            "lib/common/arrays.sh",
+            "arr_helper() {\n"
+            "    touch a.txt\n"
+            "    echo ok\n"
+            "}\n"
+            "append_helper() {\n"
+            "    touch b.txt\n"
+            "    echo ok\n"
+            "}\n"
+            "main() {\n"
+            "    local -a cmd=(arr_helper --flag)\n"
+            '    "${cmd[@]}" || return 1\n'
+            "    local -a cmd2=()\n"
+            "    cmd2+=(append_helper arg)\n"
+            '    if ! "${cmd2[@]}"; then\n'
+            "        return 1\n"
+            "    fi\n"
+            "}\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "lib/common/arrays.sh:2: unchecked command in "
+            "errexit-suppressed function 'arr_helper'",
+            res.stderr,
+        )
+        self.assertIn(
+            "lib/common/arrays.sh:6: unchecked command in "
+            "errexit-suppressed function 'append_helper'",
+            res.stderr,
+        )
+
+    def test_nested_double_quotes_in_cmd_subst_do_not_mask_unchecked(
+        self,
+    ) -> None:
+        self._write_fixture(
+            "lib/common/nested_dq.sh",
+            "inner_helper() {\n"
+            '    run_cmd "$(format_arg "a || b")"\n'
+            "    echo done\n"
+            "}\n"
+            "main() {\n"
+            "    inner_helper || return 1\n"
+            "}\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "lib/common/nested_dq.sh:2: unchecked command in "
+            "errexit-suppressed function 'inner_helper'",
+            res.stderr,
+        )
+        parts = lint_errexit_parser.split_top_level(
+            'run_cmd "$(format_arg "a || b")"', ("||", "&&")
+        )
+        self.assertEqual(len(parts), 1)
+
+    def test_inline_comment_cannot_satisfy_mktemp_registration(self) -> None:
+        self._write_fixture(
+            "lib/common/mktemp_comment.sh",
+            "leaked_helper() {\n"
+            "    local leaked\n"
+            '    leaked="$(mktemp)"\n'
+            '    echo ok # register_temp_path "${leaked}"\n'
+            "}\n"
+            "exempt_helper() {\n"
+            "    local allowed_inline allowed_prev\n"
+            '    allowed_inline="$(mktemp)" # lint: allow-untracked-mktemp\n'
+            "    # lint: allow-untracked-mktemp\n"
+            '    allowed_prev="$(mktemp)"\n'
+            "}\n",
+        )
+        res = self._run_invariants()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "lib/common/mktemp_comment.sh:3: mktemp assignment 'leaked' "
+            "is not registered",
+            res.stderr,
+        )
+        self.assertNotIn("allowed_inline", res.stderr)
+        self.assertNotIn("allowed_prev", res.stderr)
+
 
 class TestLintShellSyntaxAndLint(unittest.TestCase):
     """Exercise check_shell_syntax_and_lint prerequisite checks in lint.sh."""

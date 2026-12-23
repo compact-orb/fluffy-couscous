@@ -164,7 +164,7 @@ get_criu_glibc_tunables() {
             ;;
         auto)
             local arch
-            arch="$(uname --machine)"
+            arch="$(uname --machine)" || return 1
             case "${arch}" in
                 x86_64)
                     printf "%s" "\

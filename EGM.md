@@ -205,12 +205,14 @@ flowchart TD
   over `lib/lint/` (`style`, `invariants`, `workflow-yaml`) — enforcing zero
   tabs, `<=80` columns, 4-space indentation across all `*.sh` (including
   colocated `.github/actions/*/*.sh` scripts), shell invariants
-  (`required_commands`, `EXIT` traps, `mktemp` registration, and `errexit`
-  suppression checks) across `lib/` and `lib/common.sh` callers, and
-  workflow/action YAML parsing with inline `run:` `bash -n`/width/tab checks
-  — then runs the full offline Python (via `tests/run_tests.py`) and Bash test
-  suites (`./lint.sh --lint-only` runs static checks only; `tests/test_lint.py`
-  covers `lint.sh`, `lib/lint_checks.py`, and `lib/lint/`).
+  (`required_commands`, `EXIT` traps, `mktemp` registration, and
+  `errexit`-suppression safety including `$(...)` pipelines, `"${arr[@]}"`
+  array calls, and callback wrappers) across `lib/` and `lib/common.sh`
+  callers, and workflow/action YAML parsing with inline `run:` `bash -n`/width/
+  tab checks — then runs the full offline Python (via `tests/run_tests.py`)
+  and Bash test suites (`./lint.sh --lint-only` runs static checks only;
+  `tests/test_lint.py` covers `lint.sh`, `lib/lint_checks.py`, and
+  `lib/lint/`).
 - Automated CI (`.github/workflows/ci.yml`): runs on `pull_request`, `push` to
   `main`, daily `schedule`, and `workflow_dispatch` on `ubuntu-26.04` without
   secrets. Its `ci` job (skipped on `schedule`) executes
