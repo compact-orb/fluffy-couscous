@@ -23,6 +23,11 @@ if str(REPO_ROOT / "lib") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "lib"))
 
 import lint_checks  # noqa: E402
+from lint import (  # noqa: E402
+    errexit as lint_errexit,
+    errexit_parser as lint_errexit_parser,
+    scanner as lint_scanner,
+)
 
 LINT_SH = REPO_ROOT / "lint.sh"
 LINT_CHECKS_PY = REPO_ROOT / "lib" / "lint_checks.py"
@@ -985,6 +990,7 @@ class TestLintChecksPyYaml(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertEqual(proc.stderr, "")
         self.assertIn("workflow-yaml", proc.stdout)
+        self.assertIn("errexit", proc.stdout)
 
     def test_workflow_yaml_reports_missing_pyyaml(self) -> None:
         stdout = io.StringIO()
@@ -1090,6 +1096,224 @@ class TestLintWorkflowYaml(unittest.TestCase):
         self.assertIn(
             ".github/workflows/list.yml did not parse to a YAML mapping",
             stderr,
+        )
+
+    def test_rejects_malformed_yaml_without_traceback(self) -> None:
+        self._write_fixture(
+            ".github/workflows/broken.yml",
+            "name: Broken\njobs: [unclosed\n",
+        )
+        rc, _, stderr = self._run_yaml_check()
+        self.assertEqual(rc, 1)
+        self.assertIn(".github/workflows/broken.yml", stderr)
+        self.assertIn("failed to parse YAML:", stderr)
+
+    def test_more_than_50_workflow_yaml_violations_are_truncated(
+        self,
+    ) -> None:
+        long_line = "echo " + ("x" * 76)
+        body = "\n".join(f"          {long_line}" for _ in range(55))
+        self._write_fixture(
+            ".github/workflows/many.yml",
+            "name: Many\n"
+            "jobs:\n"
+            "  lint:\n"
+            "    steps:\n"
+            "      - name: Wide\n"
+            "        run: |\n"
+            f"{body}\n",
+        )
+        rc, _, stderr = self._run_yaml_check()
+        self.assertEqual(rc, 1)
+        self.assertIn("[lint/Wide]:L1: exceeds 80 columns (81)", stderr)
+        self.assertIn("[lint/Wide]:L50: exceeds 80 columns (81)", stderr)
+        self.assertNotIn("[lint/Wide]:L51:", stderr)
+        self.assertIn(
+            "ERROR: ... and 5 more workflow YAML violations", stderr
+        )
+
+
+class TestLintSinglePassScanning(unittest.TestCase):
+    """Verify check_shell_invariants reads and scans each .sh file once."""
+
+    def test_check_shell_invariants_scans_each_repo_script_once(
+        self,
+    ) -> None:
+        expected_files = sorted(
+            p
+            for p in REPO_ROOT.rglob("*.sh")
+            if ".git" not in p.relative_to(REPO_ROOT).parts
+            and "tests" not in p.relative_to(REPO_ROOT).parts
+            and p.is_file()
+        )
+        read_count = 0
+        scan_count = 0
+        orig_read_text = Path.read_text
+        orig_scanner_cls = lint_scanner.BashLineScanner
+
+        def counting_read_text(
+            self_path: Path,
+            encoding: str | None = None,
+            errors: str | None = None,
+        ) -> str:
+            nonlocal read_count
+            if self_path.suffix == ".sh":
+                read_count += 1
+            return orig_read_text(
+                self_path, encoding=encoding, errors=errors
+            )
+
+        class CountingScanner(orig_scanner_cls):
+            def __init__(self) -> None:
+                nonlocal scan_count
+                scan_count += 1
+                super().__init__()
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(Path, "read_text", counting_read_text),
+            mock.patch.object(
+                lint_scanner, "BashLineScanner", CountingScanner
+            ),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc = lint_checks.check_shell_invariants(REPO_ROOT)
+
+        self.assertEqual(rc, 0, msg=stderr.getvalue())
+        self.assertEqual(read_count, len(expected_files))
+        self.assertEqual(scan_count, len(expected_files))
+
+
+class TestErrexitHelpers(unittest.TestCase):
+    """Direct unit tests for shared quote helpers and errexit analyzers."""
+
+    def test_shared_quote_helpers_and_func_def_regex(self) -> None:
+        self.assertEqual(
+            lint_scanner.skip_quoted_or_escape(r"\"abc", 0), 2
+        )
+        self.assertEqual(
+            lint_scanner.skip_quoted_or_escape("'hello' rest", 0), 7
+        )
+        self.assertEqual(
+            lint_scanner.skip_quoted_or_escape(r"$'a\'b' rest", 0), 7
+        )
+        self.assertEqual(
+            lint_scanner.skip_quoted_or_escape(r'"a\"b" rest', 0), 6
+        )
+        out: list[str] = []
+        end = lint_scanner.read_quoted_word_part(r'a\"b" rest', 0, '"', out)
+        self.assertEqual(end, 5)
+        self.assertEqual("".join(out), 'a"b')
+        match = lint_scanner.FUNC_DEF_RE.match("my_helper() {")
+        self.assertIsNotNone(match)
+        assert match is not None
+        self.assertEqual(match.group(1), "my_helper")
+
+    def test_split_top_level_and_contains_cmd_subst(self) -> None:
+        parts = lint_errexit_parser.split_top_level(
+            '[[ a == "b||c" ]] && run_cmd "$(foo || bar)" || return 1',
+            ("||", "&&"),
+        )
+        self.assertEqual(
+            parts,
+            [
+                ('[[ a == "b||c" ]]', "&&"),
+                ('run_cmd "$(foo || bar)"', "||"),
+                ("return 1", ""),
+            ],
+        )
+        self.assertTrue(lint_errexit_parser.contains_cmd_subst('x="$(date)"'))
+        self.assertTrue(lint_errexit_parser.contains_cmd_subst("x=`date`"))
+        self.assertFalse(
+            lint_errexit_parser.contains_cmd_subst("x='$(not_a_subst)'")
+        )
+        self.assertFalse(
+            lint_errexit_parser.contains_cmd_subst("x=$((1 + 2))")
+        )
+
+    def test_strip_redirs_and_prefixes(self) -> None:
+        words = lint_errexit_parser.strip_redirs_and_prefixes(
+            'FOO=1 ! time my_func "arg 1" > "/tmp/out file" arg2'
+        )
+        self.assertEqual(words, ["my_func", "arg 1", "arg2"])
+
+    def test_extract_suppressed_and_all_calls(self) -> None:
+        known = {"fn_a", "fn_b", "fn_c", "fn_d"}
+        suppressed = lint_errexit.extract_suppressed_calls(
+            "if fn_a; then fn_b; fi; retry_command 3 1 fn_c; ! fn_d",
+            known,
+        )
+        self.assertEqual(suppressed, {"fn_a", "fn_c", "fn_d"})
+        all_calls = lint_errexit.extract_all_calls(
+            "if fn_a; then fn_b; fi", known
+        )
+        self.assertEqual(all_calls, {"fn_a", "fn_b"})
+
+    def test_compute_tail_indices(self) -> None:
+        lines = [
+            "helper() {",
+            "    if true; then",
+            "        cmd_a",
+            "        cmd_b",
+            "    else",
+            "        cmd_c",
+            "    fi",
+            "    for x in 1 2; do",
+            "        loop_cmd",
+            "    done",
+            "    (",
+            "        sub_a",
+            "        sub_tail",
+            "    )",
+            "    final_cmd",
+            "}",
+        ]
+        scanned = lint_scanner.scan_bash_lines(lines)
+        funcs, _ = lint_errexit_parser.extract_file_units(scanned, "lib/x.sh")
+        self.assertEqual(len(funcs), 1)
+        tail = lint_errexit.compute_tail_indices(funcs[0].stmts)
+        tail_codes = {funcs[0].stmts[i].code for i in tail}
+        self.assertEqual(tail_codes, {"sub_tail", "final_cmd"})
+
+    def test_benign_command_and_exec_fd_allowlist(self) -> None:
+        self.assertTrue(
+            lint_errexit.is_benign_command_segment("exec {proc_fd}>&-")
+        )
+        self.assertFalse(
+            lint_errexit.is_benign_command_segment("exec /bin/false")
+        )
+        self.assertTrue(
+            lint_errexit.is_benign_command_segment('local x="pure"')
+        )
+        self.assertFalse(
+            lint_errexit.is_benign_command_segment('local x="$(date)"')
+        )
+        self.assertTrue(
+            lint_errexit.is_benign_command_segment('printf "%s\\n" ok')
+        )
+        self.assertFalse(
+            lint_errexit.is_benign_command_segment('printf "%s\\n" ok > /tmp/f')
+        )
+        self.assertTrue(
+            lint_errexit.is_benign_or_checked_stmt("mkdir -p /tmp/x || return")
+        )
+        self.assertFalse(
+            lint_errexit.is_benign_or_checked_stmt("mkdir -p /tmp/x")
+        )
+
+    def test_resolve_func_defs_precedence(self) -> None:
+        f_lib = lint_errexit_parser.FuncDef("dup", "lib/common/a.sh", 1)
+        f_bin = lint_errexit_parser.FuncDef("dup", "bin/b.sh", 1)
+        by_name = {"dup": [f_lib, f_bin]}
+        self.assertEqual(
+            lint_errexit.resolve_func_defs("dup", "bin/b.sh", by_name),
+            [f_bin],
+        )
+        self.assertEqual(
+            lint_errexit.resolve_func_defs("dup", "bin/other.sh", by_name),
+            [f_lib],
         )
 
 
