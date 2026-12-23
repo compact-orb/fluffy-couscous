@@ -26,7 +26,7 @@ editing implementation files:
 - [lib/EGM.md](./lib/EGM.md) — shared runtime (`core.sh`, `common.sh` ->
   `lib/common/*.sh`; `build.sh`, `image.sh`, `cloud-image.sh`, `storageto.sh`
   -> `lib/build/*.sh`; `chroot_proc.py`, `binpkg_upperdir.py`,
-  `check_overlay_allowlist.py`, `workaround.sh`)
+  `check_overlay_allowlist.py`, `lint_checks.py`, `workaround.sh`)
 - [.github/EGM.md](./.github/EGM.md) — 8 dispatch + 2 reusable + 1 CI workflow
   and composite actions (`configure-apt-retries`, `setup-tools`,
   `run-resumable-attempt`)
@@ -73,9 +73,10 @@ Sibling checkouts may exist alongside this repo at `../<repo>`:
   where practical, single trailing newline, `bash -n` / `shellcheck` clean
   (enforced by `./lint.sh`).
 - **Python (`lib/chroot_proc.py`, `lib/binpkg_upperdir.py`,
-  `lib/check_overlay_allowlist.py`, `tests/*.py`):**
+  `lib/check_overlay_allowlist.py`, `lib/lint_checks.py`, `tests/*.py`):**
   Python 3 standard library only (`unittest`, plus `PyYAML` in
-  `lib/check_overlay_allowlist.py`), `<=80` columns.
+  `lib/check_overlay_allowlist.py` and `lib/lint_checks.py workflow-yaml`),
+  `<=80` columns.
 - **GitHub Actions YAML (`.github/`):** Never interpolate `${{ inputs.* }}`
   directly inside `run:` shell blocks; pass via `env:` and validate before
   `sudo`.
