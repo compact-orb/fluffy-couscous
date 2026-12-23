@@ -12,23 +12,22 @@ import_signing_key() {
         return 1
     fi
 
-    ensure_ephemeral_gnupghome
+    ensure_ephemeral_gnupghome || return 1
 
     log_info "Importing PGP signing key"
 
-    _signing_key_fingerprint=$(gpg --show-keys --with-colons \
-        <<< "${SIGNING_KEY}" | \
-        awk -F: '/^fpr/ {print $10; exit}')
-
-    if [[ -z "${_signing_key_fingerprint}" ]]; then
+    local fpr=""
+    if ! fpr="$(gpg --show-keys --with-colons <<< "${SIGNING_KEY}" | \
+        awk -F: '/^fpr/ {print $10; exit}')" || [[ -z "${fpr}" ]]; then
         log_error "Failed to determine PGP signing key fingerprint"
         return 1
     fi
 
-    gpg --batch --import --quiet <<< "${SIGNING_KEY}"
+    gpg --batch --import --quiet <<< "${SIGNING_KEY}" || return 1
 
-    printf "%s\n" "${_signing_key_fingerprint}:6:" | \
-        gpg --batch --import-ownertrust --quiet
+    printf "%s\n" "${fpr}:6:" | \
+        gpg --batch --import-ownertrust --quiet || return 1
+    _signing_key_fingerprint="${fpr}"
 }
 
 # Installs the private signing key into an isolated keyring (/var/lib/portage/
@@ -45,7 +44,7 @@ install_portage_gpg_key() {
         validate_chroot_path "${target_root}" "${make_conf}" || return 1
     fi
 
-    import_signing_key
+    import_signing_key || return 1
 
     chroot_create_directory "${target_root}" "${portage_gnupg_signing_dir}" \
         || return 1
@@ -58,18 +57,19 @@ install_portage_gpg_key() {
     fi
 
     local tmp_gnupg=""
-    _create_empty_isolated_gnupghome "fluffy-portage-sign" tmp_gnupg
+    _create_empty_isolated_gnupghome "fluffy-portage-sign" tmp_gnupg \
+        || return 1
 
     if [[ -n "${SIGNING_KEY:-}" ]]; then
         if ! gpg --batch --homedir "${tmp_gnupg}" --import --no-options \
             --quiet <<< "${SIGNING_KEY}"; then
-            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            cleanup_isolated_gnupghome "${tmp_gnupg}" || true
             return 1
         fi
     elif ! gpg --batch --export-secret-keys --no-options \
         "${_signing_key_fingerprint}" | \
         gpg --batch --homedir "${tmp_gnupg}" --import --no-options; then
-        cleanup_isolated_gnupghome "${tmp_gnupg}"
+        cleanup_isolated_gnupghome "${tmp_gnupg}" || true
         return 1
     fi
     gpgconf --homedir "${tmp_gnupg}" --kill all 2> /dev/null || true
@@ -82,7 +82,7 @@ install_portage_gpg_key() {
         dst_file="${portage_gnupg_signing_dir}/${keyring_file}"
         if ! chroot_install_file "${target_root}" \
             "${tmp_gnupg}/${keyring_file}" "${dst_file}" "0600"; then
-            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            cleanup_isolated_gnupghome "${tmp_gnupg}" || true
             return 1
         fi
     done
@@ -92,21 +92,21 @@ install_portage_gpg_key() {
         if ! chroot_remove "${target_root}" "${dst_priv_dir}" || \
             ! chroot_create_directory "${target_root}" "${dst_priv_dir}" || \
             ! chroot_chmod "${target_root}" 0700 "${dst_priv_dir}"; then
-            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            cleanup_isolated_gnupghome "${tmp_gnupg}" || true
             return 1
         fi
         local priv_file
         while IFS= read -r -d '' priv_file; do
             if ! chroot_install_file "${target_root}" "${priv_file}" \
                 "${dst_priv_dir}/$(basename "${priv_file}")" "0600"; then
-                cleanup_isolated_gnupghome "${tmp_gnupg}"
+                cleanup_isolated_gnupghome "${tmp_gnupg}" || true
                 return 1
             fi
         done < <(find "${tmp_gnupg}/private-keys-v1.d" -mindepth 1 -maxdepth 1 \
             -type f -print0)
     fi
 
-    cleanup_isolated_gnupghome "${tmp_gnupg}"
+    cleanup_isolated_gnupghome "${tmp_gnupg}" || return 1
 
     if [[ -e "${make_conf}" || -L "${make_conf}" ]]; then
         validate_chroot_path "${target_root}" "${make_conf}" || return 1
@@ -128,7 +128,7 @@ sign_file() {
         return 1
     fi
 
-    import_signing_key
+    import_signing_key || return 1
 
     local -a in_args=()
     if [[ "${file}" == "-" ]]; then
@@ -151,7 +151,7 @@ clearsign_text() {
         return 1
     fi
 
-    import_signing_key
+    import_signing_key || return 1
 
     gpg --batch --clearsign \
         --local-user "${_signing_key_fingerprint}" \
@@ -218,13 +218,13 @@ _fifo_signing_run_stream() {
 
     local sign_rc=0
     wait "${sign_pid}" || sign_rc="${?}"
-    force_remove "${fifo_dir}"
+    force_remove "${fifo_dir}" || true
     unregister_temp_path "${fifo_dir}"
     if (( pipeline_failed != 0 || sign_rc != 0 )); then
         if [[ -n "${output_file}" ]]; then
-            force_remove "${output_file}"
+            force_remove "${output_file}" || true
         fi
-        force_remove "${sig_file}"
+        force_remove "${sig_file}" || true
         return 1
     fi
 }
@@ -320,7 +320,7 @@ run_fifo_signing_pipeline() {
     register_temp_path "${fifo_dir}"
     local sign_fifo="${fifo_dir}/sign.fifo"
     if ! mkfifo --mode=0600 "${sign_fifo}"; then
-        force_remove "${fifo_dir}"
+        force_remove "${fifo_dir}" || true
         unregister_temp_path "${fifo_dir}"
         return 1
     fi
@@ -409,7 +409,8 @@ install_secureboot_keys() {
                 "SECUREBOOT_SIGN_KEY=\"${PORTAGE_SECUREBOOT_DIR}/db.key\"" \
                 "SECUREBOOT_SIGN_CERT=\"${PORTAGE_SECUREBOOT_DIR}/db.pem\"" \
                 "MODULES_SIGN_KEY=\"${PORTAGE_SECUREBOOT_DIR}/db.key\"" \
-                "MODULES_SIGN_CERT=\"${PORTAGE_SECUREBOOT_DIR}/db.pem\"")"
+                "MODULES_SIGN_CERT=\"${PORTAGE_SECUREBOOT_DIR}/db.pem\"")" \
+                || return 1
             chroot_append_file "${target_root}" "${make_conf}" "${sb_conf}" \
                 || return 1
         fi

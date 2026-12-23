@@ -93,7 +93,7 @@ upload_mounted_binary_packages() {
     local target_root="${1}"
     local profile="${2}"
     local host_binpkgs_base=""
-    host_binpkgs_base="$(get_host_binpkgs_dir)"
+    host_binpkgs_base="$(get_host_binpkgs_dir)" || return 1
     local upperdir="${3:-${host_binpkgs_base:+${host_binpkgs_base}/upper}}"
     local lowerdir="${4:-${host_binpkgs_base:+${host_binpkgs_base}/lower}}"
     local mergeddir="${5:-${host_binpkgs_base:+${host_binpkgs_base}/merged}}"
@@ -103,17 +103,21 @@ upload_mounted_binary_packages() {
 
     local remote=":s3:${S3_BUCKET_NAME}/binpkgs/${repo_profile}"
     local upload_list delete_list
-    upload_list="$(mktemp)"
+    upload_list="$(mktemp)" || return 1
     register_temp_path "${upload_list}"
-    delete_list="$(mktemp)"
+    if ! delete_list="$(mktemp)"; then
+        force_remove "${upload_list}" || true
+        unregister_temp_path "${upload_list}"
+        return 1
+    fi
     register_temp_path "${delete_list}"
 
     local upload_mode
     if ! upload_mode="$(_inspect_binpkg_upperdir "${upperdir}" "${lowerdir}" \
         "${upload_list}" "${delete_list}")"; then
-        force_remove "${upload_list}"
+        force_remove "${upload_list}" || true
         unregister_temp_path "${upload_list}"
-        force_remove "${delete_list}"
+        force_remove "${delete_list}" || true
         unregister_temp_path "${delete_list}"
         return 1
     fi
@@ -152,9 +156,9 @@ upload_mounted_binary_packages() {
             ;;
     esac
 
-    force_remove "${upload_list}"
+    force_remove "${upload_list}" || true
     unregister_temp_path "${upload_list}"
-    force_remove "${delete_list}"
+    force_remove "${delete_list}" || true
     unregister_temp_path "${delete_list}"
     return "${exit_code}"
 }

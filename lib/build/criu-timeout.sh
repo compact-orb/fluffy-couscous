@@ -59,7 +59,7 @@ get_remaining_timeout() {
         return 0
     fi
     local now remaining
-    now="$(date +%s)"
+    now="$(date +%s)" || return 1
     remaining="$(( TIMEOUT_DEADLINE - now ))"
     # Clamp to 1s; 0s disables the timeout check in chroot_run_criu.
     if (( remaining < 1 )); then
@@ -75,7 +75,7 @@ has_enough_timeout() {
         return 0
     fi
     local now remaining
-    now="$(date +%s)"
+    now="$(date +%s)" || return 1
     remaining="$(( TIMEOUT_DEADLINE - now ))"
     (( remaining > min_secs ))
 }
@@ -137,7 +137,7 @@ _cleanup_criu_gpg_sockets() {
 wait_for_criu_safe_point() {
     local real_target_root="${1}"
     local host_binpkgs_dir=""
-    host_binpkgs_dir="$(get_host_binpkgs_dir)"
+    host_binpkgs_dir="$(get_host_binpkgs_dir)" || return 1
 
     # Wait up to 600 seconds if a package is actively writing to
     # /var/cache/binpkgs, fetching distfiles, or invoking gpg/signing keys so
@@ -192,7 +192,8 @@ get_criu_dir() {
     fi
 
     local real_target_root
-    real_target_root="$(realpath --canonicalize-missing -- "${target_root}")"
+    real_target_root="$(realpath --canonicalize-missing -- \
+        "${target_root}")" || return 1
     real_target_root="${real_target_root%/}"
     if [[ -z "${real_target_root}" ]]; then
         log_error "Invalid chroot root for CRIU directory: ${target_root}"

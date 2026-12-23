@@ -58,11 +58,14 @@ prepare_chroot_filesystem() {
                 "${dev_major}" "${dev_minor}" || return 1
     done
 
-    create_symbolic_link "pts/ptmx" "${target_root}/dev/ptmx"
-    create_symbolic_link "/proc/self/fd" "${target_root}/dev/fd"
-    create_symbolic_link "/proc/self/fd/0" "${target_root}/dev/stdin"
-    create_symbolic_link "/proc/self/fd/1" "${target_root}/dev/stdout"
-    create_symbolic_link "/proc/self/fd/2" "${target_root}/dev/stderr"
+    create_symbolic_link "pts/ptmx" "${target_root}/dev/ptmx" || return 1
+    create_symbolic_link "/proc/self/fd" "${target_root}/dev/fd" || return 1
+    create_symbolic_link "/proc/self/fd/0" "${target_root}/dev/stdin" \
+        || return 1
+    create_symbolic_link "/proc/self/fd/1" "${target_root}/dev/stdout" \
+        || return 1
+    create_symbolic_link "/proc/self/fd/2" "${target_root}/dev/stderr" \
+        || return 1
 }
 
 # Checks whether a /proc/<pid> directory belongs to a process rooted in
@@ -91,7 +94,7 @@ is_chroot_process() {
 # mounts busy during unmount.
 kill_chroot_processes() {
     local target_root
-    target_root="$(realpath "${1}")"
+    target_root="$(realpath "${1}")" || return 1
     if [[ -z "${target_root}" || "${target_root}" == "/" ]]; then
         return
     fi
@@ -211,7 +214,7 @@ chroot_run() {
     fi
 
     local real_target_root
-    real_target_root="$(realpath "${target_root}")"
+    real_target_root="$(realpath "${target_root}")" || return 1
 
     prepare_chroot_filesystem "${real_target_root}" || return 1
 

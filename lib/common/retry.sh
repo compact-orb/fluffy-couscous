@@ -44,10 +44,10 @@ _git_network_attempt() {
     shift 4
 
     if [[ "${clean_mode}" == "remove" ]]; then
-        rm --force --recursive -- "${clean_target}"
+        rm --force --recursive -- "${clean_target}" || return 1
     elif [[ "${clean_mode}" == "empty" ]]; then
         find "${clean_target}" -mindepth 1 -maxdepth 1 \
-            -exec rm --force --recursive -- {} +
+            -exec rm --force --recursive -- {} + || return 1
     fi
 
     if [[ "${runner}" == "portage" ]]; then

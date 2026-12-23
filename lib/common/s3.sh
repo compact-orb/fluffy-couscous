@@ -47,14 +47,18 @@ _s3_rclone_batch_op() {
     fi
 
     local files_list
-    files_list="$(mktemp)"
+    files_list="$(mktemp)" || return 1
     register_temp_path "${files_list}"
-    printf '%s\n' "${@}" > "${files_list}"
+    if ! printf '%s\n' "${@}" > "${files_list}"; then
+        force_remove "${files_list}" || true
+        unregister_temp_path "${files_list}"
+        return 1
+    fi
 
     local exit_code=0
     s3_rclone "${subcmd}" --files-from-raw "${files_list}" --no-traverse \
         "${targets[@]}" || exit_code="${?}"
-    force_remove "${files_list}"
+    force_remove "${files_list}" || true
     unregister_temp_path "${files_list}"
     return "${exit_code}"
 }
@@ -83,7 +87,7 @@ _s3_rclone_lsf() {
 
     _s3_lsf_out=""
     local _s3_lsf_stderr
-    _s3_lsf_stderr="$(mktemp)"
+    _s3_lsf_stderr="$(mktemp)" || return 1
     register_temp_path "${_s3_lsf_stderr}"
 
     local _s3_lsf_buf=""
@@ -96,10 +100,10 @@ _s3_rclone_lsf() {
     elif _s3_rclone_is_not_found "${_s3_lsf_rc}"; then
         _s3_lsf_rc=0
     elif [[ -s "${_s3_lsf_stderr}" ]]; then
-        cat "${_s3_lsf_stderr}" >&2
+        cat "${_s3_lsf_stderr}" >&2 || true
     fi
 
-    force_remove "${_s3_lsf_stderr}"
+    force_remove "${_s3_lsf_stderr}" || true
     unregister_temp_path "${_s3_lsf_stderr}"
     return "${_s3_lsf_rc}"
 }
@@ -120,11 +124,13 @@ _s3_create_stage_download_dir() {
     local _download_dir
     if [[ "${_host_tmp_avail}" =~ ^[0-9]+$ ]] && \
         (( 10#${_host_tmp_avail} >= _min_host_tmp_bytes )); then
-        _download_dir="$(mktemp --directory --tmpdir="${_host_tmp_dir}")"
+        _download_dir="$(mktemp --directory --tmpdir="${_host_tmp_dir}")" \
+            || return 1
     else
         local _tmp_dir="${_target_root}/var/tmp"
-        create_directory "${_tmp_dir}"
-        _download_dir="$(mktemp --directory --tmpdir="${_tmp_dir}")"
+        create_directory "${_tmp_dir}" || return 1
+        _download_dir="$(mktemp --directory --tmpdir="${_tmp_dir}")" \
+            || return 1
     fi
     register_temp_path "${_download_dir}"
     chattr +C "${_download_dir}" 2> /dev/null || true
@@ -147,7 +153,7 @@ _s3_fetch_verified_stage_pointer() {
         > "${_pointer_file}" 2> "${_pointer_stderr}" || _pointer_rc="${?}"
     if (( _pointer_rc != 0 )); then
         if [[ -s "${_pointer_stderr}" ]]; then
-            cat "${_pointer_stderr}" >&2
+            cat "${_pointer_stderr}" >&2 || true
         fi
         log_error "Failed to fetch stage pointer ${_pointer_filename}" \
             "from S3 (exit code ${_pointer_rc})"
@@ -238,14 +244,14 @@ fetch_project_stage() {
 
     log_info "Downloading and extracting Gentoo ${stage_type} to ${target_root}"
 
-    create_directory "${target_root}"
+    create_directory "${target_root}" || return 1
 
     local profile_slug="${repo_profile//\//-}"
     local stage_filename="${stage_type}-${profile_slug}.tar.zst"
     local pointer_filename="${stage_type}-${profile_slug}.latest.asc"
 
     local download_dir=""
-    _s3_create_stage_download_dir "${target_root}" download_dir
+    _s3_create_stage_download_dir "${target_root}" download_dir || return 1
 
     local archive_key=""
     local exit_code=0
@@ -276,7 +282,10 @@ fetch_project_stage() {
         tar_extract "${stage_file}" "${target_root}" || exit_code="${?}"
     fi
 
-    force_remove "${download_dir}"
-    unregister_temp_path "${download_dir}"
+    if force_remove "${download_dir}"; then
+        unregister_temp_path "${download_dir}"
+    elif (( exit_code == 0 )); then
+        exit_code=1
+    fi
     return "${exit_code}"
 }

@@ -13,24 +13,24 @@ _cloud_image_prepare_disk() {
 
     local disk_size_gib=10
     local raw_dir
-    raw_dir="$(dirname "${raw_image}")"
+    raw_dir="$(dirname "${raw_image}")" || return 1
 
     log_info \
         "Creating ${disk_size_gib}GiB sparse raw disk image at ${raw_image}"
-    create_directory "${raw_dir}"
-    truncate --size "${disk_size_gib}G" "${raw_image}"
+    create_directory "${raw_dir}" || return 1
+    truncate --size "${disk_size_gib}G" "${raw_image}" || return 1
 
     # Prefix locals so nameref targets from build_cloud_disk_image aren't
     # shadowed in Bash's dynamic scope.
     local _prep_loop_dev=""
-    managed_losetup attach "${raw_image}" _prep_loop_dev
+    managed_losetup attach "${raw_image}" _prep_loop_dev || return 1
     _out_loop_dev="${_prep_loop_dev}"
 
     local root_part_type
-    root_part_type="$(get_root_partition_type "${target_arch}")"
+    root_part_type="$(get_root_partition_type "${target_arch}")" || return 1
     # Partition disk with GPT: 1GiB ESP (type=U) and Discoverable Partitions
     # Specification (DPS) root.
-    sfdisk "${_prep_loop_dev}" <<EOF
+    sfdisk "${_prep_loop_dev}" <<EOF || return 1
 label: gpt
 size=1GiB, type=U
 size=+, type="${root_part_type}"
@@ -40,32 +40,30 @@ EOF
     local root_partition="${_prep_loop_dev}p2"
 
     wait_for_partition_devices "${_prep_loop_dev}" \
-        "${boot_partition}" "${root_partition}"
+        "${boot_partition}" "${root_partition}" || return 1
 
-    mkfs.fat -F 32 "${boot_partition}"
-    mkfs.btrfs --force "${root_partition}"
+    mkfs.fat -F 32 "${boot_partition}" || return 1
+    mkfs.btrfs --force "${root_partition}" || return 1
 
-    udevadm settle
+    udevadm settle || return 1
 
-    local _prep_boot_uuid _prep_root_uuid
-    _prep_boot_uuid="$(blkid --match-tag "UUID" --output "value" \
-        "${boot_partition}")"
-    if [[ -z "${_prep_boot_uuid}" ]]; then
+    local _prep_boot_uuid="" _prep_root_uuid=""
+    if ! _prep_boot_uuid="$(blkid --match-tag "UUID" --output "value" \
+        "${boot_partition}")" || [[ -z "${_prep_boot_uuid}" ]]; then
         log_error "Failed to determine boot UUID for ${boot_partition}"
         return 1
     fi
-    _prep_root_uuid="$(blkid --match-tag "UUID" --output "value" \
-        "${root_partition}")"
-    if [[ -z "${_prep_root_uuid}" ]]; then
+    if ! _prep_root_uuid="$(blkid --match-tag "UUID" --output "value" \
+        "${root_partition}")" || [[ -z "${_prep_root_uuid}" ]]; then
         log_error "Failed to determine root UUID for ${root_partition}"
         return 1
     fi
 
-    prepare_target_subvolumes "${root_partition}"
+    prepare_target_subvolumes "${root_partition}" || return 1
 
     _active_cloud_image_mounts=()
     mount_target_subvolumes "_active_cloud_image_mounts" "${root_partition}" \
-        "${boot_partition}" "${target_root}" "${swap_size_gib}"
+        "${boot_partition}" "${target_root}" "${swap_size_gib}" || return 1
 
     _out_boot_uuid="${_prep_boot_uuid}"
     _out_root_uuid="${_prep_root_uuid}"

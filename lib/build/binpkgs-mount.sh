@@ -37,11 +37,11 @@ _terminate_binpkg_mount_process() {
         return 0
     fi
     local -a target_pids=("${mount_pid}")
-    _collect_process_children "${mount_pid}" target_pids
+    _collect_process_children "${mount_pid}" target_pids || true
     log_warn "Terminating wedged rclone mount process (PID ${mount_pid})"
-    _signal_pids TERM "${target_pids[@]}"
+    _signal_pids TERM "${target_pids[@]}" || true
     if ! _wait_for_pids_exit 20 0.1 "${target_pids[@]}"; then
-        _signal_pids KILL "${target_pids[@]}"
+        _signal_pids KILL "${target_pids[@]}" || true
     fi
     wait "${mount_pid}" 2> /dev/null || true
 }
@@ -50,7 +50,7 @@ cleanup_binary_packages_dir() {
     local rc=0
     if (( ${#_active_binpkg_mounts[@]} > 0 )) \
         && [[ -n "${_binpkg_mount_pid}" ]]; then
-        _terminate_binpkg_mount_process
+        _terminate_binpkg_mount_process || true
         managed_unmount_all "_active_binpkg_mounts" || true
     fi
     if (( ${#_active_binpkg_mounts[@]} == 0 )) \
@@ -90,15 +90,15 @@ _adopt_prewarmed_binpkg_mount() {
     _binpkg_refresh_job_id=""
     if [[ -n "${pid_file}" && -s "${pid_file}" ]]; then
         local raw_pid parsed_pid
-        raw_pid="$(tr --delete '[:space:]' < "${pid_file}")"
-        force_remove "${pid_file}"
+        raw_pid="$(tr --delete '[:space:]' < "${pid_file}")" || return 1
+        force_remove "${pid_file}" || return 1
         parsed_pid="$(_validate_binpkg_mount_pid "${raw_pid}")" || return 1
         _binpkg_mount_pid="${parsed_pid}"
     fi
     if [[ -s "${job_id_file}" ]]; then
         local job_id
-        job_id="$(tr --delete '[:space:]' < "${job_id_file}")"
-        force_remove "${job_id_file}"
+        job_id="$(tr --delete '[:space:]' < "${job_id_file}")" || return 1
+        force_remove "${job_id_file}" || return 1
         validate_non_negative_integer "${job_id}" \
             "rclone rc job ID" || return 1
         _binpkg_refresh_job_id="${job_id}"
@@ -176,7 +176,7 @@ prewarm_binary_packages_mount() {
 
 _ensure_host_binpkgs_dir() {
     if [[ -n "${_host_binpkgs_dir}" ]]; then
-        create_directory "${_host_binpkgs_dir}"
+        create_directory "${_host_binpkgs_dir}" || return 1
         return 0
     fi
     if [[ -n "${BINPKGS_HOST_DIR:-}" ]]; then
@@ -186,11 +186,11 @@ _ensure_host_binpkgs_dir() {
             return 1
         fi
         _host_binpkgs_dir="${custom_base}"
-        create_directory "${_host_binpkgs_dir}"
+        create_directory "${_host_binpkgs_dir}" || return 1
     else
         # lint: allow-untracked-mktemp (cleanup_binary_packages_dir)
         _host_binpkgs_dir="$(mktemp --directory \
-            --tmpdir="/tmp" "fluffy-binpkgs.XXXXXX")"
+            --tmpdir="/tmp" "fluffy-binpkgs.XXXXXX")" || return 1
     fi
 }
 
@@ -254,20 +254,21 @@ start_binary_packages_mount() {
     local mount_log="${b}/rclone-mount.log" pid_file="${b}/rclone-mount.pid"
     local job_id_file="${b}/vfs-refresh.jobid"
     local proc_mounts="${_PROC_MOUNTS_FILE:-/proc/mounts}"
-    create_directory "${lowerdir}"
-    create_nocow_directory "${b}/upper"
-    create_nocow_directory "${b}/work"
-    create_directory "${b}/merged"
+    create_directory "${lowerdir}" || return 1
+    create_nocow_directory "${b}/upper" || return 1
+    create_nocow_directory "${b}/work" || return 1
+    create_directory "${b}/merged" || return 1
 
     if [[ "$(<"${proc_mounts}")" == *" ${lowerdir} "* ]]; then
         _adopt_prewarmed_binpkg_mount \
-            "${profile}" "${lowerdir}" "${job_id_file}" "${pid_file}"
-        return "${?}"
+            "${profile}" "${lowerdir}" "${job_id_file}" "${pid_file}" \
+            || return "${?}"
+        return 0
     fi
 
-    force_remove "${rc_sock}"
-    force_remove "${mount_log}"
-    force_remove "${pid_file}"
+    force_remove "${rc_sock}" || return 1
+    force_remove "${mount_log}" || return 1
+    force_remove "${pid_file}" || return 1
     log_info "Mounting ${lowerdir}"
     _binpkg_rclone_mount "${repo_profile}" "${rc_sock}" "${lowerdir}" \
         > "${mount_log}" 2>&1 &
@@ -340,7 +341,7 @@ _wait_for_binpkg_refresh_pid() {
         if (( SECONDS >= deadline )); then
             log_error "Timed out waiting for binary packages refresh" \
                 "(PID ${refresh_pid}) after ${timeout_seconds}s"
-            _terminate_background_worker "${refresh_pid}"
+            _terminate_background_worker "${refresh_pid}" || true
             return 1
         fi
         sleep "${poll_interval}"
@@ -362,7 +363,7 @@ finish_binary_packages_mount() {
     fi
 
     local host_binpkgs_base
-    host_binpkgs_base="$(get_host_binpkgs_dir)"
+    host_binpkgs_base="$(get_host_binpkgs_dir)" || return 1
     if [[ -n "${_binpkg_refresh_job_id}" ]]; then
         local job_id="${_binpkg_refresh_job_id}"
         _binpkg_refresh_job_id=""
@@ -383,7 +384,7 @@ finish_binary_packages_mount() {
 
     local b="${host_binpkgs_base}"
     local mergeddir="${b}/merged"
-    create_directory "${mergeddir}"
+    create_directory "${mergeddir}" || return 1
     managed_mount "_active_binpkg_mounts" --options \
         "lowerdir=${b}/lower,upperdir=${b}/upper,workdir=${b}/work" \
         --types "overlay" "overlay" "${mergeddir}" || return 1
@@ -395,13 +396,13 @@ cancel_binary_packages_mount() {
     if [[ -n "${_binpkg_refresh_pid}" ]]; then
         local refresh_pid="${_binpkg_refresh_pid}"
         _binpkg_refresh_pid=""
-        _terminate_background_worker "${refresh_pid}"
+        _terminate_background_worker "${refresh_pid}" || true
     fi
     if [[ -n "${_binpkg_refresh_job_id}" ]]; then
         local job_id="${_binpkg_refresh_job_id}"
         _binpkg_refresh_job_id=""
         local host_binpkgs_base
-        host_binpkgs_base="$(get_host_binpkgs_dir)"
+        host_binpkgs_base="$(get_host_binpkgs_dir)" || host_binpkgs_base=""
         if [[ -n "${host_binpkgs_base}" \
             && -S "${host_binpkgs_base}/rc.sock" ]]; then
             rclone rc --no-output \
@@ -417,9 +418,9 @@ unmount_binary_packages_chroot() {
 }
 
 unmount_binary_packages() {
-    cancel_binary_packages_mount
+    cancel_binary_packages_mount || true
     if declare -F cancel_binary_packages_upload > /dev/null; then
-        cancel_binary_packages_upload
+        cancel_binary_packages_upload || true
     fi
     log_info "Unmounting binary packages"
     local chroot_rc=0 mounts_rc=0
@@ -429,7 +430,7 @@ unmount_binary_packages() {
         _binpkg_mount_profile=""
         _binpkg_mount_pid=""
     elif [[ -n "${_binpkg_mount_pid}" ]]; then
-        _terminate_binpkg_mount_process
+        _terminate_binpkg_mount_process || true
         mounts_rc=0
         if managed_unmount_all "_active_binpkg_mounts"; then
             _binpkg_mount_profile=""

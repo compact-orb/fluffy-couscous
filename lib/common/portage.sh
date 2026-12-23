@@ -34,9 +34,9 @@ configure_portage_profile() {
         chroot_create_symlink "${target_root}" "${relative_repo_profile_dir}" \
             "${portage_conf_profile_dir}" || return 1
     else
-        create_directory "${portage_conf_dir}"
+        create_directory "${portage_conf_dir}" || return 1
         create_symbolic_link "${relative_repo_profile_dir}" \
-            "${portage_conf_profile_dir}"
+            "${portage_conf_profile_dir}" || return 1
     fi
 }
 
@@ -103,24 +103,24 @@ _prepare_portage_cache_dirs() {
     if [[ -n "${target_root}" ]]; then
         chroot_create_nocow_directory "${target_root}" \
             "${target_root}/var/cache/distfiles" || return 1
-        chown 250:250 "${target_root}/var/cache/distfiles"
+        chown 250:250 "${target_root}/var/cache/distfiles" || return 1
         chroot_chmod "${target_root}" 0775 \
             "${target_root}/var/cache/distfiles" || return 1
         chroot_create_directory "${target_root}" \
             "${target_root}/var/tmp/portage" || return 1
-        chown 250:250 "${target_root}/var/tmp/portage"
+        chown 250:250 "${target_root}/var/tmp/portage" || return 1
         chroot_chmod "${target_root}" 0775 \
             "${target_root}/var/tmp/portage" || return 1
-        chroot_run "${target_root}" 'getuto'
+        chroot_run "${target_root}" 'getuto' || return 1
     else
-        create_nocow_directory "${target_root}/var/cache/distfiles"
-        chown 250:250 "${target_root}/var/cache/distfiles"
-        chmod 0775 "${target_root}/var/cache/distfiles"
-        create_directory "${target_root}/var/tmp/portage"
-        chown 250:250 "${target_root}/var/tmp/portage"
-        chmod 0775 "${target_root}/var/tmp/portage"
+        create_nocow_directory "${target_root}/var/cache/distfiles" || return 1
+        chown 250:250 "${target_root}/var/cache/distfiles" || return 1
+        chmod 0775 "${target_root}/var/cache/distfiles" || return 1
+        create_directory "${target_root}/var/tmp/portage" || return 1
+        chown 250:250 "${target_root}/var/tmp/portage" || return 1
+        chmod 0775 "${target_root}/var/tmp/portage" || return 1
         if command -v getuto > /dev/null 2>&1; then
-            getuto
+            getuto || return 1
         else
             log_warn "getuto command not found on host, skipping..."
         fi
@@ -140,36 +140,40 @@ _configure_portage_gpg_keyring() {
             || return 1
         chroot_chmod "${target_root}" 0755 "${portage_gnupg_dir}" || return 1
     else
-        create_directory "${portage_gnupg_dir}"
-        chmod 0755 -- "${portage_gnupg_dir}"
+        create_directory "${portage_gnupg_dir}" || return 1
+        chmod 0755 -- "${portage_gnupg_dir}" || return 1
     fi
 
     local tmp_gnupg=""
-    _create_empty_isolated_gnupghome "fluffy-portage-gnupg" tmp_gnupg
+    _create_empty_isolated_gnupghome "fluffy-portage-gnupg" tmp_gnupg \
+        || return 1
 
     local keyring_file src_file dst_file
     for keyring_file in pubring.kbx pubring.gpg trustdb.gpg; do
         src_file="${portage_gnupg_dir}/${keyring_file}"
         if [[ -L "${src_file}" ]]; then
-            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            cleanup_isolated_gnupghome "${tmp_gnupg}" || true
             log_error "Refusing symlink in Portage GnuPG dir: ${src_file}"
             return 1
         fi
         if [[ -n "${target_root}" ]] && \
             ! validate_chroot_path "${target_root}" "${src_file}"; then
-            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            cleanup_isolated_gnupghome "${tmp_gnupg}" || true
             return 1
         fi
         if [[ -f "${src_file}" ]]; then
-            cp --no-dereference -- "${src_file}" \
-                "${tmp_gnupg}/${keyring_file}"
-            chmod 0600 -- "${tmp_gnupg}/${keyring_file}"
+            if ! cp --no-dereference -- "${src_file}" \
+                "${tmp_gnupg}/${keyring_file}" || \
+                ! chmod 0600 -- "${tmp_gnupg}/${keyring_file}"; then
+                cleanup_isolated_gnupghome "${tmp_gnupg}" || true
+                return 1
+            fi
         fi
     done
 
     if ! gpg --batch --homedir "${tmp_gnupg}" --no-options \
         --import --quiet -- "${SIGNING_PUBLIC_KEY_FILE}"; then
-        cleanup_isolated_gnupghome "${tmp_gnupg}"
+        cleanup_isolated_gnupghome "${tmp_gnupg}" || true
         return 1
     fi
     if ! gpg --batch --homedir "${tmp_gnupg}" --no-options \
@@ -177,7 +181,7 @@ _configure_portage_gpg_keyring() {
         awk -F: '/^fpr/ {print $10 ":6:"}' | \
         gpg --batch --homedir "${tmp_gnupg}" --no-options \
             --import-ownertrust --quiet; then
-        cleanup_isolated_gnupghome "${tmp_gnupg}"
+        cleanup_isolated_gnupghome "${tmp_gnupg}" || true
         return 1
     fi
 
@@ -193,20 +197,23 @@ _configure_portage_gpg_keyring() {
         fi
         dst_file="${portage_gnupg_dir}/${keyring_file}"
         if [[ -L "${dst_file}" ]]; then
-            cleanup_isolated_gnupghome "${tmp_gnupg}"
+            cleanup_isolated_gnupghome "${tmp_gnupg}" || true
             log_error "Refusing symlink in Portage GnuPG dir: ${dst_file}"
             return 1
         fi
         if [[ -n "${target_root}" ]]; then
             if ! chroot_install_file "${target_root}" \
                 "${tmp_gnupg}/${keyring_file}" "${dst_file}" "0644"; then
-                cleanup_isolated_gnupghome "${tmp_gnupg}"
+                cleanup_isolated_gnupghome "${tmp_gnupg}" || true
                 return 1
             fi
         else
-            rm --force -- "${dst_file}"
-            cp -- "${tmp_gnupg}/${keyring_file}" "${dst_file}"
-            chmod 0644 -- "${dst_file}"
+            if ! rm --force -- "${dst_file}" || \
+                ! cp -- "${tmp_gnupg}/${keyring_file}" "${dst_file}" || \
+                ! chmod 0644 -- "${dst_file}"; then
+                cleanup_isolated_gnupghome "${tmp_gnupg}" || true
+                return 1
+            fi
         fi
     done
 
@@ -224,9 +231,10 @@ _mask_chroot_installkernel() {
             "${target_root}/etc/kernel/install.d/05-check-chroot.install" \
             || return 1
     else
-        create_directory "${target_root}/etc/kernel/install.d"
+        create_directory "${target_root}/etc/kernel/install.d" || return 1
         create_symbolic_link "/dev/null" \
-            "${target_root}/etc/kernel/install.d/05-check-chroot.install"
+            "${target_root}/etc/kernel/install.d/05-check-chroot.install" \
+            || return 1
     fi
 }
 

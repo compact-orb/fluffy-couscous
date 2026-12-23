@@ -9,7 +9,7 @@ create_directory() {
 }
 
 create_nocow_directory() {
-    create_directory "${1}"
+    create_directory "${1}" || return 1
     if [[ -z "$(find "${1}" -mindepth 1 -maxdepth 1 -print -quit \
         2> /dev/null)" ]]; then
         chattr +C "${1}" 2> /dev/null || true
@@ -267,7 +267,7 @@ chroot_create_directory() {
             return 1
         fi
         log_debug "Creating ${cur}"
-        mkdir "${cur}"
+        mkdir "${cur}" || return 1
     done
 }
 
@@ -312,7 +312,7 @@ _chroot_write_atomic_file() {
     fi
 
     local parent_dir
-    parent_dir="$(dirname "${file_path}")"
+    parent_dir="$(dirname "${file_path}")" || return 1
     if [[ ! -d "${parent_dir}" || -L "${parent_dir}" ]]; then
         log_error "Invalid parent directory for chroot file: ${parent_dir}"
         return 1
@@ -357,7 +357,7 @@ _chroot_write_atomic_file() {
     if (( write_ok == 0 )) || \
         ! chmod "${mode}" "${tmp_file}" || \
         ! mv --no-target-directory "${tmp_file}" "${file_path}"; then
-        rm --force "${tmp_file}"
+        rm --force "${tmp_file}" || true
         unregister_temp_path "${tmp_file}"
         return 1
     fi
@@ -447,8 +447,8 @@ chroot_remove() {
 
     log_debug "Removing chroot path ${target_clean}"
     if [[ -L "${target_clean}" ]]; then
-        rm --force -- "${target_clean}"
-        return "${?}"
+        rm --force -- "${target_clean}" || return "${?}"
+        return 0
     fi
 
     validate_chroot_path "${target_root}" "${target_clean}" || return 1

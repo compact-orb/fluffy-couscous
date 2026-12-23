@@ -60,18 +60,19 @@ _criu_restore_chroot() {
 
     local pidfile="${criu_dir}/restore.pid"
     validate_chroot_path "${criu_dir}" "${pidfile}" || return 1
-    rm --force "${pidfile}"
+    rm --force "${pidfile}" || return 1
     if ! criu restore \
         --cpu-cap="none" --file-locks --images-dir "${criu_dir}" \
         --link-remap --log-file="restore.log" --pidfile "${pidfile}" \
         --restore-detached --root "${real_target_root}" --tcp-close \
         --verbosity="${criu_verbosity}" "${restore_args_ref[@]}"; then
+        # lint: allow-unchecked (best-effort diagnostic log tail)
         _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/restore.log" 50 "" \
             "CRIU log file"
         log_error "CRIU restore failed for ${real_target_root}"
         return 1
     fi
-    out_ns_init_pid="$(<"${pidfile}")"
+    out_ns_init_pid="$(<"${pidfile}")" || return 1
     log_info "Restored CRIU process tree (PID ${out_ns_init_pid})"
     if ! python3 "${WORK_DIR}/lib/chroot_proc.py" resume \
         --target-root "${real_target_root}"; then
@@ -99,8 +100,8 @@ _criu_stage_start_files() {
 export PYTHONPATH=\"${criu_py_rel}\""
     fi
 
-    force_remove "${criu_dir}"
-    rm --force "${exit_file}" "${log_file}"
+    force_remove "${criu_dir}" || return 1
+    rm --force "${exit_file}" "${log_file}" || return 1
     chroot_remove "${real_target_root}" "${criu_py_dir}" || return 1
     chroot_create_empty_file "${real_target_root}" "${log_file}" || return 1
 
@@ -145,7 +146,7 @@ _criu_wait_for_ns_init_pid() {
     for (( attempt=0; attempt<100; attempt++ )); do
         discovered_pid="$(awk '{print $1; exit}' \
             "/proc/${unshare_pid}/task/${unshare_pid}/children" \
-            2> /dev/null || true)"
+            2> /dev/null)" || discovered_pid=""
         if [[ -n "${discovered_pid}" ]] && \
             is_chroot_process "/proc/${discovered_pid}" \
                 "${real_target_root}"; then
@@ -226,9 +227,11 @@ _criu_dump_chroot() {
 
     log_warn "Timeout (${CHROOT_TIMEOUT}) reached; checkpointing with CRIU"
     if ! wait_for_criu_safe_point "${real_target_root}"; then
+        # lint: allow-unchecked (best-effort log tail teardown)
         _stop_chroot_log_tail "${tail_pid}"
-        force_remove "${criu_dir}"
+        force_remove "${criu_dir}" || true
         kill_chroot_processes "${real_target_root}" || true
+        # lint: allow-unchecked (best-effort worker reap)
         _criu_wait_optional_pid "${unshare_pid}"
         log_error "Aborting CRIU dump for ${real_target_root}:" \
             "safe point not reached"
@@ -240,20 +243,23 @@ _criu_dump_chroot() {
         return 0
     fi
 
+    # lint: allow-unchecked (best-effort log tail teardown)
     _stop_chroot_log_tail "${tail_pid}"
-    force_remove "${criu_dir}"
-    mkdir --parents "$(dirname -- "${criu_dir}")"
-    mkdir --mode=0700 "${criu_dir}"
+    force_remove "${criu_dir}" || return 1
+    mkdir --parents "$(dirname -- "${criu_dir}")" || return 1
+    mkdir --mode=0700 "${criu_dir}" || return 1
 
     if ! criu dump \
         --file-locks --ghost-limit "1G" --images-dir "${criu_dir}" \
         --link-remap --log-file="dump.log" --network-lock "skip" \
         --tcp-close --tree "${ns_init_pid}" \
         --verbosity="${criu_verbosity}" "${dump_args_ref[@]}"; then
+        # lint: allow-unchecked (best-effort diagnostic log tail)
         _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/dump.log" 50 "" \
             "CRIU log file"
-        force_remove "${criu_dir}"
+        force_remove "${criu_dir}" || true
         kill_chroot_processes "${real_target_root}" || true
+        # lint: allow-unchecked (best-effort worker reap)
         _criu_wait_optional_pid "${unshare_pid}"
         log_error "CRIU dump failed for ${real_target_root}"
         return 1
@@ -261,8 +267,9 @@ _criu_dump_chroot() {
 
     local dump_log="${criu_dir}/dump.log"
     validate_chroot_path "${criu_dir}" "${dump_log}" || return 1
-    rm --force "${dump_log}"
+    rm --force "${dump_log}" || return 1
     log_info "CRIU checkpoint saved to ${criu_dir}"
+    # lint: allow-unchecked (best-effort worker reap)
     _criu_wait_optional_pid "${unshare_pid}"
     kill_chroot_processes "${real_target_root}" || true
     return 124
@@ -349,7 +356,8 @@ _criu_resolve_verbosity() {
 _criu_validate_paths() {
     local real_target_root="${1}" criu_dir="${2}"
     local real_criu_dir
-    real_criu_dir="$(realpath --canonicalize-missing -- "${criu_dir}")"
+    real_criu_dir="$(realpath --canonicalize-missing -- "${criu_dir}")" \
+        || return 1
     if [[ "${real_criu_dir}" == "${real_target_root}" || \
         "${real_criu_dir}" == "${real_target_root%/}/"* ]]; then
         log_error "CRIU directory must be outside chroot root: ${criu_dir}"

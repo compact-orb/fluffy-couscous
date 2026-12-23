@@ -63,7 +63,7 @@ _sync_ebuild_repository() {
     local repo_url="${2}"
     local repo_dir="${3}"
     local parent_dir
-    parent_dir="$(dirname "${repo_dir}")"
+    parent_dir="$(dirname "${repo_dir}")" || return 1
 
     if [[ -d "${repo_dir}" ]]; then
         log_info "Updating ${repo_name} in ${repo_dir}"
@@ -177,11 +177,11 @@ download_ebuild_repositories() {
 
     log_info "Downloading ebuild repositories"
 
-    load_ebuild_repositories
+    load_ebuild_repositories || return 1
 
-    create_directory "${LOCAL_REPOS_DIR}"
+    create_directory "${LOCAL_REPOS_DIR}" || return 1
     if (( EUID == 0 )); then
-        chown 250:250 "${LOCAL_REPOS_DIR}"
+        chown 250:250 "${LOCAL_REPOS_DIR}" || return 1
     fi
 
     _run_repo_worker_pool "${max_jobs}" "_sync_repo_entry_worker" \
@@ -288,7 +288,9 @@ _terminate_background_worker() {
     fi
     if kill -0 "${pid}" 2> /dev/null; then
         local -a child_pids=()
+        # lint: allow-unchecked (best-effort child PID discovery)
         _collect_process_children "${pid}" child_pids
+        # lint: allow-unchecked (best-effort worker termination)
         _signal_pids TERM "${pid}" "${child_pids[@]}"
     fi
     wait "${pid}" 2> /dev/null || true
@@ -314,7 +316,7 @@ _cleanup_repo_worker() {
 _ebuild_repositories_download_pid=""
 
 start_ebuild_repositories_download() {
-    load_ebuild_repositories
+    load_ebuild_repositories || return 1
     _ebuild_repositories_download_pid=""
     if [[ -v _ebuild_repositories_downloaded ]]; then
         return 0
@@ -364,13 +366,13 @@ configure_ebuild_repositories() {
     normalize_target_root "${1-}" target_root target_display
     log_info "Configuring ebuild repositories for ${target_display}"
 
-    download_ebuild_repositories
+    download_ebuild_repositories || return 1
 
     local repos_conf_dir="${target_root}/etc/portage/repos.conf"
     if [[ -n "${target_root}" ]]; then
         chroot_create_directory "${target_root}" "${repos_conf_dir}" || return 1
     else
-        create_directory "${repos_conf_dir}"
+        create_directory "${repos_conf_dir}" || return 1
     fi
 
     for repo_entry in "${_repo_entries[@]}"; do
@@ -389,7 +391,8 @@ sync-uri = ${repo_url}"
                 "${repos_conf_dir}/${repo_name}.conf" "${repo_conf}" \
                 || return 1
         else
-            create_file "${repos_conf_dir}/${repo_name}.conf" "${repo_conf}"
+            create_file "${repos_conf_dir}/${repo_name}.conf" "${repo_conf}" \
+                || return 1
         fi
     done
 }
@@ -400,13 +403,13 @@ mount_repos() {
     normalize_target_root "${1-}" target_root target_display
     log_info "Mounting ebuild repositories for ${target_display}"
 
-    load_ebuild_repositories
+    load_ebuild_repositories || return 1
 
     local repos_dir="${target_root}/var/db/repos"
     if [[ -n "${target_root}" ]]; then
         chroot_create_directory "${target_root}" "${repos_dir}" || return 1
     else
-        create_directory "${repos_dir}"
+        create_directory "${repos_dir}" || return 1
     fi
 
     for repo_entry in "${_repo_entries[@]}"; do
@@ -424,10 +427,10 @@ mount_repos() {
                 --bind --options "ro" \
                 "${source_repo_dir}" "${target_repo_dir}" || return 1
         else
-            create_directory "${target_repo_dir}"
+            create_directory "${target_repo_dir}" || return 1
             log_debug "Mounting ${source_repo_dir} to ${target_repo_dir}"
             managed_mount "_active_repo_mounts" --bind --options "ro" \
-                "${source_repo_dir}" "${target_repo_dir}"
+                "${source_repo_dir}" "${target_repo_dir}" || return 1
         fi
     done
 }
