@@ -162,18 +162,15 @@ def parse_unmask_file(
     return AllowlistState(overlays=overlays, atoms=frozenset(atoms))
 
 
-def _collect_repo_entries(path: Path) -> list[dict[str, object]]:
-    """Extract portage_ebuild_repositories entries from defaults/main.yml."""
-    lines = path.read_text(encoding="utf-8").splitlines()
+def _extract_repos_section(path: Path) -> list[tuple[int, int, str]]:
+    """Return (lineno, indent, text) lines for portage_ebuild_repositories."""
     found_key = False
     in_repos = False
-    repos: list[dict[str, object]] = []
-    current: dict[str, object] | None = None
-    item_indent: int | None = None
-    in_unmask = False
-    unmask_key_indent = 0
+    section: list[tuple[int, int, str]] = []
 
-    for lineno, raw in enumerate(lines, start=1):
+    for lineno, raw in enumerate(
+        path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
         cleaned = _strip_yaml_comment(raw).rstrip()
         stripped = cleaned.strip()
         if not stripped or stripped in ("---", "..."):
@@ -197,69 +194,111 @@ def _collect_repo_entries(path: Path) -> list[dict[str, object]]:
                 break
             continue
 
-        if not in_repos:
-            continue
-
-        if in_unmask and current is not None:
-            if indent >= unmask_key_indent and stripped.startswith("- "):
-                pkg = _unquote_yaml_scalar(stripped[2:])
-                if not pkg:
-                    raise ValueError(
-                        f"{path}:{lineno}: empty unmask_packages entry"
-                    )
-                cast_list = current["unmask_packages"]
-                assert isinstance(cast_list, list)
-                cast_list.append(pkg)
-                continue
-            if indent > unmask_key_indent and not stripped.startswith("-"):
-                raise ValueError(
-                    f"{path}:{lineno}: unexpected mapping under "
-                    f"unmask_packages: {stripped!r}"
-                )
-            in_unmask = False
-
-        if stripped.startswith("- ") and (
-            item_indent is None or indent == item_indent
-        ):
-            item_indent = indent
-            current = {
-                "name": None,
-                "community_overlay": False,
-                "unmask_packages": [],
-                "line": lineno,
-            }
-            repos.append(current)
-            rest = stripped[2:].strip()
-            if rest:
-                _apply_repo_field(
-                    current, rest, path, lineno, indent + 2
-                )
-            continue
-
-        if current is None or item_indent is None:
-            raise ValueError(
-                f"{path}:{lineno}: unexpected content under "
-                f"portage_ebuild_repositories: {stripped!r}"
-            )
-
-        if indent <= item_indent:
-            raise ValueError(
-                f"{path}:{lineno}: unexpected indentation under "
-                f"portage_ebuild_repositories: {stripped!r}"
-            )
-
-        if ":" in stripped and not stripped.startswith("- "):
-            is_unmask = _apply_repo_field(
-                current, stripped, path, lineno, indent
-            )
-            if is_unmask:
-                in_unmask = True
-                unmask_key_indent = indent
+        if in_repos:
+            section.append((lineno, indent, stripped))
 
     if not found_key:
         raise ValueError(
             f"{path}: missing top-level 'portage_ebuild_repositories' key"
         )
+    return section
+
+
+def _consume_unmask_item(
+    entry: dict[str, object],
+    stripped: str,
+    indent: int,
+    unmask_key_indent: int,
+    path: Path,
+    lineno: int,
+) -> bool:
+    """Consume an unmask_packages block-list line; return False when done."""
+    if indent >= unmask_key_indent and stripped.startswith("- "):
+        pkg = _unquote_yaml_scalar(stripped[2:])
+        if not pkg:
+            raise ValueError(
+                f"{path}:{lineno}: empty unmask_packages entry"
+            )
+        cast_list = entry["unmask_packages"]
+        assert isinstance(cast_list, list)
+        cast_list.append(pkg)
+        return True
+    if indent > unmask_key_indent and not stripped.startswith("-"):
+        raise ValueError(
+            f"{path}:{lineno}: unexpected mapping under "
+            f"unmask_packages: {stripped!r}"
+        )
+    return False
+
+
+def _start_repo_entry(
+    stripped: str, path: Path, lineno: int
+) -> dict[str, object]:
+    """Create a new repository entry dict from a '- ...' list line."""
+    entry: dict[str, object] = {
+        "name": None,
+        "community_overlay": False,
+        "unmask_packages": [],
+        "line": lineno,
+    }
+    rest = stripped[2:].strip()
+    if rest:
+        _apply_repo_field(entry, rest, path, lineno)
+    return entry
+
+
+def _apply_entry_field_line(
+    current: dict[str, object] | None,
+    item_indent: int | None,
+    indent: int,
+    stripped: str,
+    path: Path,
+    lineno: int,
+) -> bool:
+    """Validate indentation and apply a field line to the current repo."""
+    if current is None or item_indent is None:
+        raise ValueError(
+            f"{path}:{lineno}: unexpected content under "
+            f"portage_ebuild_repositories: {stripped!r}"
+        )
+    if indent <= item_indent:
+        raise ValueError(
+            f"{path}:{lineno}: unexpected indentation under "
+            f"portage_ebuild_repositories: {stripped!r}"
+        )
+    if ":" in stripped and not stripped.startswith("- "):
+        return _apply_repo_field(current, stripped, path, lineno)
+    return False
+
+
+def _collect_repo_entries(path: Path) -> list[dict[str, object]]:
+    """Extract portage_ebuild_repositories entries from defaults/main.yml."""
+    repos: list[dict[str, object]] = []
+    current: dict[str, object] | None = None
+    item_indent: int | None = None
+    unmask_key_indent: int | None = None
+
+    for lineno, indent, stripped in _extract_repos_section(path):
+        if unmask_key_indent is not None and current is not None:
+            if _consume_unmask_item(
+                current, stripped, indent, unmask_key_indent, path, lineno
+            ):
+                continue
+            unmask_key_indent = None
+
+        if stripped.startswith("- ") and (
+            item_indent is None or indent == item_indent
+        ):
+            item_indent = indent
+            current = _start_repo_entry(stripped, path, lineno)
+            repos.append(current)
+            continue
+
+        if _apply_entry_field_line(
+            current, item_indent, indent, stripped, path, lineno
+        ):
+            unmask_key_indent = indent
+
     return repos
 
 
@@ -268,10 +307,8 @@ def _apply_repo_field(
     text: str,
     path: Path,
     lineno: int,
-    indent: int,
 ) -> bool:
     """Apply a 'key: value' line to a repo entry; return True if block list."""
-    del indent
     if ":" not in text:
         raise ValueError(
             f"{path}:{lineno}: expected 'key: value', got {text!r}"
