@@ -11,7 +11,10 @@ require_commands() {
 }
 
 map_runner_arch() {
-    local raw_arch="${1:-$(uname --machine)}"
+    local raw_arch="${1:-}"
+    if [[ -z "${raw_arch}" ]]; then
+        raw_arch="$(uname --machine)" || return 1
+    fi
     case "${raw_arch}" in
         X64|x86_64|amd64)
             printf "amd64\n"

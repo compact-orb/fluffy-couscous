@@ -162,7 +162,7 @@ resolve_remote_sha() {
     local remote_url="${1}"
     local line
     line="$(git_network_retry -- ls-remote --heads "${remote_url}" \
-        "refs/heads/${BRANCH}")"
+        "refs/heads/${BRANCH}")" || return 1
     printf '%s\n' "${line%%[[:space:]]*}"
 }
 
@@ -244,7 +244,7 @@ is_signed_by_key() {
 
 commit_tree_sha() {
     local raw_commit
-    raw_commit="$(git cat-file -p "${1}")"
+    raw_commit="$(git cat-file -p "${1}")" || return 1
     awk '
         /^$/ { exit }
         $1 == "tree" { print $2; exit }

@@ -16,6 +16,19 @@ from tests.helpers import (
 )
 
 CLOUD_IMAGE_SH = REPO_ROOT / "lib" / "cloud-image.sh"
+SYNC_OVERLAY_SH = REPO_ROOT / "bin" / "sync-overlay.sh"
+
+
+def _extract_shell_func(path: Path, name: str) -> str:
+    """Return a top-level shell function definition from path."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"{name}() {{")
+    body: list[str] = []
+    for line in lines[start:]:
+        body.append(line)
+        if line == "}":
+            break
+    return "\n".join(body) + "\n"
 
 
 class TestErrexitSuppressionHelpers(unittest.TestCase):
@@ -452,6 +465,105 @@ class TestErrexitSuppressionHelpers(unittest.TestCase):
         self._run_suppressed_modes(
             setup,
             'verify_clearsigned_text "${key_file}" <<< "signed"',
+        )
+
+    def _assert_cmd_subst_fails_closed(
+        self,
+        script_body: str,
+        *,
+        forbid_stderr: str = "",
+    ) -> None:
+        script = (
+            "shopt -u inherit_errexit\n"
+            f'MARKER="{self.marker}"\n'
+            f"{script_body}\n"
+        )
+        if self.marker.exists():
+            self.marker.unlink()
+        res = run_bash(
+            script,
+            strict=True,
+            mock_bin=self.mock_bin,
+            tmpdir=self.tmp,
+        )
+        self.assertEqual(
+            res.returncode,
+            0,
+            msg=f"stdout={res.stdout}\nstderr={res.stderr}",
+        )
+        self.assertFalse(
+            self.marker.exists(),
+            msg="downstream command ran after failure inside $(...)",
+        )
+        if forbid_stderr:
+            self.assertNotIn(forbid_stderr, res.stderr)
+
+    def test_resolve_remote_sha_fails_closed_in_cmd_subst(self) -> None:
+        func_src = _extract_shell_func(SYNC_OVERLAY_SH, "resolve_remote_sha")
+        script = (
+            'BRANCH="main"\n'
+            "git_network_retry() { return 1; }\n"
+            f"{func_src}"
+            "rc=0\n"
+            'out="$(resolve_remote_sha "https://example.invalid/repo.git")" '
+            "|| rc=$?\n"
+            "if (( rc == 0 )); then\n"
+            '    echo "EXPECTED_NONZERO" >&2\n'
+            "    exit 99\n"
+            "fi\n"
+        )
+        self._assert_cmd_subst_fails_closed(script)
+
+    def test_commit_tree_sha_fails_closed_in_cmd_subst(self) -> None:
+        func_src = _extract_shell_func(SYNC_OVERLAY_SH, "commit_tree_sha")
+        script = (
+            "git() { return 1; }\n"
+            'awk() { touch "${MARKER}"; }\n'
+            f"{func_src}"
+            "rc=0\n"
+            'out="$(commit_tree_sha "deadbeef")" || rc=$?\n'
+            "if (( rc == 0 )); then\n"
+            '    echo "EXPECTED_NONZERO" >&2\n'
+            "    exit 99\n"
+            "fi\n"
+        )
+        self._assert_cmd_subst_fails_closed(script)
+
+    def test_resolve_profile_packages_fails_closed_in_cmd_subst(self) -> None:
+        prelude = bash_prelude(common_sh=self.common_sh)
+        profiles_file = REPO_ROOT / "config" / "profiles"
+        first_profile = next(
+            line.split()[0]
+            for line in profiles_file.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        )
+        script_awk = (
+            f"{prelude}"
+            "awk() { return 1; }\n"
+            'read_package_list() { touch "${MARKER}"; }\n'
+            "rc=0\n"
+            f'out="$(resolve_profile_packages "{first_profile}")" || rc=$?\n'
+            "if (( rc == 0 )); then\n"
+            '    echo "EXPECTED_NONZERO" >&2\n'
+            "    exit 99\n"
+            "fi\n"
+        )
+        self._assert_cmd_subst_fails_closed(
+            script_awk, forbid_stderr="not found in config/profiles"
+        )
+
+        script_read = (
+            f"{prelude}"
+            "read_package_list() { return 1; }\n"
+            "rc=0\n"
+            f'out="$(resolve_profile_packages "{first_profile}")" || rc=$?\n'
+            "if (( rc == 0 )); then\n"
+            '    echo "EXPECTED_NONZERO" >&2\n'
+            "    exit 99\n"
+            "fi\n"
+        )
+        self._assert_cmd_subst_fails_closed(
+            script_read, forbid_stderr="No packages resolved"
         )
 
 
