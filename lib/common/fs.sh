@@ -96,11 +96,17 @@ _parse_chroot_segments() {
         return 1
     fi
 
-    local -a _pcs_raw=()
-    IFS='/' read -r -d '' -a _pcs_raw < <(printf '%s\0' "${_pcs_rel}")
     _pcs_out=()
+    local _pcs_rem="${_pcs_rel}"
     local _pcs_part
-    for _pcs_part in "${_pcs_raw[@]}"; do
+    while [[ -n "${_pcs_rem}" ]]; do
+        if [[ "${_pcs_rem}" == */* ]]; then
+            _pcs_part="${_pcs_rem%%/*}"
+            _pcs_rem="${_pcs_rem#*/}"
+        else
+            _pcs_part="${_pcs_rem}"
+            _pcs_rem=""
+        fi
         if [[ -z "${_pcs_part}" ]]; then
             continue
         fi
@@ -227,20 +233,26 @@ chroot_validate_tree() {
         return 1
     fi
 
-    local link resolved find_pid
-    while IFS= read -r -d '' link; do
+    local link resolved find_fd find_pid
+    exec {find_fd}< <(find "${tree_path}" -type l -print0)
+    find_pid="${!}"
+    while IFS= read -r -d '' link <&"${find_fd}"; do
         resolved="$(realpath --canonicalize-missing -- "${link}" \
             2> /dev/null)" || {
             log_error "Failed to resolve symlink inside chroot: ${link}"
+            exec {find_fd}<&-
+            wait "${find_pid}" || true
             return 1
         }
         if [[ "${resolved}" != "${real_root}" && \
             "${resolved}" != "${real_root}/"* ]]; then
             log_error "Refusing symlink escaping chroot: ${link}"
+            exec {find_fd}<&-
+            wait "${find_pid}" || true
             return 1
         fi
-    done < <(find "${tree_path}" -type l -print0)
-    find_pid=$!
+    done
+    exec {find_fd}<&-
     wait "${find_pid}" || return 1
 }
 

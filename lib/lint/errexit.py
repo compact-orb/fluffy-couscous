@@ -47,7 +47,9 @@ _BENIGN_COMMANDS = frozenset({
     "unregister_temp_path",
     "unset",
 })
-_BENIGN_EXEC_FD_PATTERNS = ("{proc_fd}",)
+_BENIGN_EXEC_FD_PATTERNS = (
+    re.compile(r"^exec\s+\{[A-Za-z_][A-Za-z0-9_]*\}(?:[<>]&-\s*$|<\s*<\()"),
+)
 _STDERR_DUP_RE = re.compile(r"(?:^|\s)1?>&\s*2(?=\s|$)")
 _ARRAY_ASSIGN_RE = re.compile(
     r"^(?:(?:local|declare|readonly|export)\s+(?:-[A-Za-z]+\s+)*)?"
@@ -334,7 +336,7 @@ def is_benign_command_segment(seg: str) -> bool:
     if seg.startswith(("[[", "((")):
         return True
     if seg.startswith("exec ") and any(
-        pat in seg for pat in _BENIGN_EXEC_FD_PATTERNS
+        pat.search(seg) for pat in _BENIGN_EXEC_FD_PATTERNS
     ):
         return True
     if VAR_ASSIGN_RE.match(seg):

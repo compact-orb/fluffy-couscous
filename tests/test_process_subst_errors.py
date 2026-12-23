@@ -202,6 +202,165 @@ class TestProcessSubstErrors(unittest.TestCase):
         self.assertIn("Permission denied", res.stderr)
         self.assertEqual(list(self.tmp.glob("fluffy-portage-sign.*")), [])
 
+    def test_parse_chroot_segments_preserves_bang_and_rejects_unsafe(
+        self,
+    ) -> None:
+        (self.target_root / "etc" / "portage").mkdir(parents=True)
+        body = (
+            "sleep 0.2 &\n"
+            'bg_pid="${!}"\n'
+            f'validate_chroot_path "{self.target_root}" '
+            f'"{self.target_root}//etc///portage"\n'
+            'after_bang="${!}"\n'
+            'wait "${bg_pid}" || true\n'
+            'if [[ "${after_bang}" != "${bg_pid}" ]]; then\n'
+            '    echo "bang clobbered: ${bg_pid} -> ${after_bang}" >&2\n'
+            "    exit 1\n"
+            "fi\n"
+            f'if validate_chroot_path "{self.target_root}" '
+            f'"{self.target_root}/etc/../portage"; then\n'
+            "    exit 1\n"
+            "fi\n"
+            f'if validate_chroot_path "{self.target_root}" '
+            f'"{self.target_root}///"; then\n'
+            "    exit 1\n"
+            "fi\n"
+        )
+        res = self._run_strict_norc(body)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+    def test_portage_config_tree_multi_iteration_symlink_loop(self) -> None:
+        src_dir = self.tmp / "portage-multi-loop"
+        (src_dir / "sub").mkdir(parents=True)
+        (src_dir / "sub" / "a").symlink_to("b")
+        (src_dir / "sub" / "b").symlink_to("a")
+        dst_dir = self.target_root / "etc" / "portage"
+
+        res = self._run_strict_norc(
+            f'_install_portage_config_tree "{self.target_root}" '
+            f'"{src_dir}" "{dst_dir}"\n'
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertTrue((dst_dir / "sub").is_dir())
+
+    def test_portage_config_tree_multi_iteration_file_find_eacces(
+        self,
+    ) -> None:
+        src_dir = self.tmp / "portage-multi-eacces"
+        (src_dir / "package.use").mkdir(parents=True)
+        (src_dir / "package.use" / "00-ok").write_text(
+            "sys-apps/foo bar\n", encoding="utf-8"
+        )
+        dst_dir = self.target_root / "etc" / "portage"
+
+        mock_bin = self.tmp / "mock-bin"
+        mock_bin.mkdir(mode=0o700)
+        real_find = shutil.which("find")
+        self.assertIsNotNone(real_find)
+        write_mock_executable(
+            mock_bin,
+            "find",
+            'if [[ " $* " == *" -type f "* ]]; then\n'
+            "    printf './package.use/00-ok\\0'\n"
+            '    echo "find: Permission denied" >&2\n'
+            "    exit 1\n"
+            "fi\n"
+            f'exec "{real_find}" "$@"',
+        )
+
+        res = self._run_strict_norc(
+            f'_install_portage_config_tree "{self.target_root}" '
+            f'"{src_dir}" "{dst_dir}"\n',
+            mock_bin=mock_bin,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Permission denied", res.stderr)
+        self.assertTrue((dst_dir / "package.use" / "00-ok").is_file())
+
+    def test_chroot_validate_tree_multi_iteration_eacces(self) -> None:
+        boot_dir = self.target_root / "boot"
+        boot_dir.mkdir(parents=True)
+        (boot_dir / "vmlinuz").write_text("kernel\n", encoding="utf-8")
+        valid_link = boot_dir / "current"
+        valid_link.symlink_to("vmlinuz")
+
+        mock_bin = self.tmp / "mock-bin"
+        mock_bin.mkdir(mode=0o700)
+        write_mock_executable(
+            mock_bin,
+            "find",
+            f"printf '%s\\0' \"{valid_link}\"\n"
+            'echo "find: Permission denied" >&2\n'
+            "exit 1",
+        )
+
+        res = self._run_strict_norc(
+            f'chroot_validate_tree "{self.target_root}" "{boot_dir}"\n',
+            mock_bin=mock_bin,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Permission denied", res.stderr)
+
+    def test_install_portage_gpg_key_multi_iteration_eacces_cleans_up(
+        self,
+    ) -> None:
+        key_dir = self.tmp / "gen-key-multi"
+        self._gpg_dirs.append(key_dir)
+        keypair = generate_gpg_keypair(
+            key_dir,
+            "Test Signer Multi <signer-multi@example.invalid>",
+            export_secret=True,
+            kill_agent=True,
+        )
+        self.assertIsNotNone(keypair.secret_key)
+        assert keypair.secret_key is not None
+
+        (self.target_root / "etc" / "portage").mkdir(parents=True)
+        (self.target_root / "etc" / "portage" / "make.conf").write_text(
+            "# test\n", encoding="utf-8"
+        )
+        mock_bin = self.tmp / "mock-bin"
+        mock_bin.mkdir(mode=0o700)
+        real_find = shutil.which("find")
+        self.assertIsNotNone(real_find)
+        write_mock_executable(
+            mock_bin,
+            "find",
+            'if [[ "${1:-}" == */private-keys-v1.d ]]; then\n'
+            f'    first="$("{real_find}" "${{1}}" -mindepth 1 -maxdepth 1 '
+            '-type f -print -quit)"\n'
+            '    if [[ -n "${first}" ]]; then\n'
+            '        printf \'%s\\0\' "${first}"\n'
+            "    fi\n"
+            '    echo "find: \'${1}\': Permission denied" >&2\n'
+            "    exit 1\n"
+            "fi\n"
+            f'exec "{real_find}" "$@"',
+        )
+
+        body = (
+            "mount() { :; }\n"
+            f'install_portage_gpg_key "{self.target_root}"\n'
+        )
+        res = self._run_strict_norc(
+            body,
+            include_build=True,
+            mock_bin=mock_bin,
+            extra_env={"SIGNING_KEY": keypair.secret_key},
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Permission denied", res.stderr)
+        priv_dst = (
+            self.target_root
+            / "var"
+            / "lib"
+            / "portage"
+            / "gnupg-sign"
+            / "private-keys-v1.d"
+        )
+        self.assertTrue(any(priv_dst.glob("*.key")))
+        self.assertEqual(list(self.tmp.glob("fluffy-portage-sign.*")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

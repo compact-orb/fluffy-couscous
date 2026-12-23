@@ -337,14 +337,16 @@ elif [[ "${FORK_SHA}" == "${UPSTREAM_SHA}" ]]; then
 fi
 
 MATCHED_PATHS=()
-while IFS= read -r -d '' changed_path; do
+exec {diff_fd}< <(
+    git diff --name-only --no-renames -z "${FORK_SHA}" "${UPSTREAM_SHA}"
+)
+diff_pid="${!}"
+while IFS= read -r -d '' changed_path <&"${diff_fd}"; do
     if [[ -n "${changed_path}" ]] && is_sensitive_path "${changed_path}"; then
         MATCHED_PATHS+=("${changed_path}")
     fi
-done < <(
-    git diff --name-only --no-renames -z "${FORK_SHA}" "${UPSTREAM_SHA}"
-)
-diff_pid=$!
+done
+exec {diff_fd}<&-
 wait "${diff_pid}"
 
 if (( ${#MATCHED_PATHS[@]} == 0 )); then

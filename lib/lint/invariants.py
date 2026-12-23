@@ -41,12 +41,12 @@ _TEMP_REG_RE = re.compile(
 )
 _EXEMPT_MARKER = "lint: allow-untracked-mktemp"
 _DONE_PROC_SUBST_RE = re.compile(r"^done\s+<\s*<\(")
+_EXEC_PROC_SUBST_RE = re.compile(
+    r"^exec\s+\{[A-Za-z_][A-Za-z0-9_]*\}<\s*<\("
+)
 _PID_CAPTURE_RE = re.compile(
     r"^(?:(?:local|declare)\s+)?([A-Za-z_][A-Za-z0-9_]*)="
     r"[\"']?\$\{?!\}?[\"']?$"
-)
-_WAIT_BANG_RE = re.compile(
-    r"\bwait\s+[\"']?\$\{?!\}?[\"']?(?:\s|$|[;&|])"
 )
 
 
@@ -179,6 +179,14 @@ def _is_done_proc_subst(stmt_code: str) -> bool:
     )
 
 
+def _is_exec_proc_subst(stmt_code: str) -> bool:
+    """Return True if stmt_code opens a process substitution descriptor."""
+    return any(
+        _EXEC_PROC_SUBST_RE.match(sub)
+        for sub, _ in split_top_level(stmt_code, (";",))
+    )
+
+
 def _waits_for_pid_var(stmt_code: str, pid_var: str) -> bool:
     """Return True if stmt_code invokes wait on pid_var."""
     pattern = (
@@ -188,23 +196,29 @@ def _waits_for_pid_var(stmt_code: str, pid_var: str) -> bool:
     return bool(re.search(pattern, stmt_code))
 
 
-def _has_proc_subst_wait(stmts: list[LogicalStmt], idx: int) -> bool:
-    """Return True if stmts after idx await the process substitution PID."""
+def _reassigns_pid_var(stmt_code: str, pid_var: str) -> bool:
+    """Return True if stmt_code reassigns pid_var."""
+    pattern = (
+        rf"^(?:(?:local|declare|export|readonly)\s+)?{re.escape(pid_var)}="
+    )
+    return bool(re.match(pattern, stmt_code))
+
+
+def _has_exec_proc_subst_wait(stmts: list[LogicalStmt], idx: int) -> bool:
+    """Return True if exec {fd}< <(...) captures $! and waits on it."""
     if idx + 1 >= len(stmts):
         return False
-    nxt = stmts[idx + 1].code
-    if _WAIT_BANG_RE.search(nxt):
-        return True
-    match = _PID_CAPTURE_RE.match(nxt)
+    match = _PID_CAPTURE_RE.match(stmts[idx + 1].code)
     if not match:
         return False
     pid_var = match.group(1)
-    pos = idx + 2
-    while pos < len(stmts) and stmts[pos].code.startswith("local "):
-        if _waits_for_pid_var(stmts[pos].code, pid_var):
+    for pos in range(idx + 2, len(stmts)):
+        code = stmts[pos].code
+        if _waits_for_pid_var(code, pid_var):
             return True
-        pos += 1
-    return pos < len(stmts) and _waits_for_pid_var(stmts[pos].code, pid_var)
+        if _reassigns_pid_var(code, pid_var):
+            return False
+    return False
 
 
 def _check_stmt_list_proc_subst(
@@ -213,12 +227,21 @@ def _check_stmt_list_proc_subst(
     """Return unchecked process-substitution errors for one statement list."""
     errors: list[str] = []
     for idx, stmt in enumerate(stmts):
-        if stmt.exempt or not _is_done_proc_subst(stmt.code):
+        if stmt.exempt:
             continue
-        if not _has_proc_subst_wait(stmts, idx):
+        if _is_done_proc_subst(stmt.code):
             errors.append(
                 f"{rel_path}:{stmt.lineno}: unchecked process substitution "
-                "loop: capture producer PID with '$!' and 'wait' or add "
+                "loop: use 'exec {fd}< <(...)' with pre-loop '$!' capture "
+                "and 'wait' or add '# lint: allow-unchecked'"
+            )
+        elif _is_exec_proc_subst(stmt.code) and not _has_exec_proc_subst_wait(
+            stmts, idx
+        ):
+            errors.append(
+                f"{rel_path}:{stmt.lineno}: unchecked process substitution "
+                "descriptor: capture producer PID with '$!' on the next "
+                "statement and 'wait' in the same scope or add "
                 "'# lint: allow-unchecked'"
             )
     return errors
@@ -227,7 +250,7 @@ def _check_stmt_list_proc_subst(
 def check_proc_subst_waits(
     scanned_files: Sequence[tuple[str, Sequence[ScannedLine]]],
 ) -> list[str]:
-    """Flag done < <(...) loops that omit wait on the producer PID."""
+    """Reject unannotated done < <(...) and unchecked exec {fd}< <(...)."""
     errors: list[str] = []
     for rel_path, scanned_lines in scanned_files:
         funcs, top_stmts = extract_file_units(scanned_lines, rel_path)
