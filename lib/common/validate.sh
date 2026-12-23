@@ -224,7 +224,7 @@ resolve_profile_packages() {
     local line
     line="$(awk -v p="${target_profile}" \
         '{sub(/\r$/, ""); sub(/#.*/, ""); if (NF && $1 == p) {print; exit}}' \
-        "${WORK_DIR}/config/profiles")"
+        "${WORK_DIR}/config/profiles")" || return 1
     if [[ -z "${line}" ]]; then
         log_error "Profile '${target_profile}' not found in config/profiles"
         return 1
@@ -244,7 +244,7 @@ resolve_profile_packages() {
     done
 
     local packages
-    packages="$(read_package_list "${files[@]}")"
+    packages="$(read_package_list "${files[@]}")" || return 1
     if [[ -z "${packages}" ]]; then
         log_error "No packages resolved for profile '${target_profile}'"
         return 1

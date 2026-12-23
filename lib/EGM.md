@@ -654,10 +654,15 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
     statements and function definitions from pre-scanned lines and flags
     unchecked non-tail commands inside shell functions reachable from
     `errexit`-suppressed contexts (`||`, `&&`, `if`, `if !`, `elif`, `while`,
-    `until`, `!`, `$(...)` pipelines including bare assignments, per-scope
-    `"${arr[@]}"` indirect array calls, or callback wrappers) unless benign
-    (including named `_BENIGN_EXEC_FD_PATTERNS` allowlist) or annotated with
-    `# lint: allow-unchecked`.
+    `until`, `!`, any `$(...)` command substitution including non-conditional
+    assignments since scripts do not enable `shopt -s inherit_errexit`,
+    per-scope `"${arr[@]}"` indirect array calls, or callback wrappers) unless
+    benign (including named `_BENIGN_EXEC_FD_PATTERNS` and `echo`/`printf`
+    without file output redirection) or annotated with
+    `# lint: allow-unchecked`. Splits top-level `;` lists to validate every
+    non-tail sub-statement, requires `||` chains to have no fallible trailing
+    `&&` segment, and only treats a subshell's final command as tail when the
+    closing `)` is error-checked, backgrounded, or in function tail position.
   - **`lib/lint/workflow_yaml.py`** (`workflow-yaml`): lazily imports `yaml`
     to validate `.github/workflows/*.yml` and
     `.github/actions/*/action.yml` mappings, reports `yaml.YAMLError` parse
@@ -744,16 +749,20 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
 - **`errexit`-suppression safety (`lint.sh:check_shell_invariants`,
   `lib/**/*.sh`, `bin/*.sh`)**: Bash disables `set -e` across the entire call
   tree of any function invoked on the left-hand side of `||` / `&&`, inside
-  `if`/`elif`/`while`/`until` conditions, after `!`, inside `$(...)` pipelines
-  (including bare variable assignments) or per-scope `"${arr[@]}"` indirect
+  `if`/`elif`/`while`/`until` conditions, after `!`, inside any `$(...)`
+  command substitution (conditional or non-conditional, since scripts run with
+  default `shopt -u inherit_errexit`), via per-scope `"${arr[@]}"` indirect
   array calls in suppressed contexts, or through callback wrappers
   (`retry_command`, `_run_repo_worker_pool`, `_upload_binpkgs_with_publish`,
   `run_fifo_signing_pipeline`, `write_and_sign_stream`, `register_exit_hook`,
-  `register_failure_hook`). Every non-benign, non-tail command (and assignment
-  containing `$(...)`) inside such functions and their transitive local callees
-  must explicitly handle errors (`|| return 1`, `if ! ...`, `|| rc=$?`, etc.)
-  so internal failures never fall through silently; intentional best-effort
-  cleanup statements use `# lint: allow-unchecked` or `|| true`.
+  `register_failure_hook`). Every non-benign, non-tail command (including
+  assignments containing `$(...)`, non-tail `;`-separated sub-statements,
+  `|| ... &&` chains with fallible trailing segments, and unchecked subshells
+  not in function tail position) inside such functions and their transitive
+  local callees must explicitly handle errors (`|| return 1`, `if ! ...`,
+  `|| rc=$?`, etc.) so internal failures never fall through silently;
+  intentional best-effort cleanup statements use `# lint: allow-unchecked` or
+  `|| true`.
 - **Process-substitution `wait` safety (`lint.sh:check_shell_invariants`,
   `lib/**/*.sh`, `bin/*.sh`)**: Because Bash discards the exit status of
   process substitutions feeding `while ... done < <(...)` loops, every non-test
