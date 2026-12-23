@@ -46,8 +46,8 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser(
         "invariants",
         help=(
-            "Check required_commands, EXIT trap, mktemp, and errexit "
-            "suppression invariants."
+            "Check required_commands, EXIT trap, mktemp, errexit "
+            "suppression, and process-substitution wait invariants."
         ),
     )
     subparsers.add_parser(

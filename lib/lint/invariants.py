@@ -1,4 +1,4 @@
-"""Shell invariant checks (required_commands, EXIT traps, mktemp, errexit)."""
+"""Shell invariant checks (required_commands, traps, mktemp, errexit, wait)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,11 @@ from pathlib import Path
 from typing import Sequence
 
 from .errexit import check_errexit_suppression
+from .errexit_parser import (
+    LogicalStmt,
+    extract_file_units,
+    split_top_level,
+)
 from .scanner import (
     FUNC_DEF_RE,
     MAX_REPORTED_ERRORS,
@@ -35,6 +40,14 @@ _TEMP_REG_RE = re.compile(
     r"[\"']?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"
 )
 _EXEMPT_MARKER = "lint: allow-untracked-mktemp"
+_DONE_PROC_SUBST_RE = re.compile(r"^done\s+<\s*<\(")
+_PID_CAPTURE_RE = re.compile(
+    r"^(?:(?:local|declare)\s+)?([A-Za-z_][A-Za-z0-9_]*)="
+    r"[\"']?\$\{?!\}?[\"']?$"
+)
+_WAIT_BANG_RE = re.compile(
+    r"\bwait\s+[\"']?\$\{?!\}?[\"']?(?:\s|$|[;&|])"
+)
 
 
 @dataclass
@@ -158,8 +171,76 @@ def check_file_invariants(
     return errors
 
 
+def _is_done_proc_subst(stmt_code: str) -> bool:
+    """Return True if stmt_code closes a loop fed by process substitution."""
+    return any(
+        _DONE_PROC_SUBST_RE.match(sub)
+        for sub, _ in split_top_level(stmt_code, (";",))
+    )
+
+
+def _waits_for_pid_var(stmt_code: str, pid_var: str) -> bool:
+    """Return True if stmt_code invokes wait on pid_var."""
+    pattern = (
+        rf"\bwait\s+[\"']?\$\{{?{re.escape(pid_var)}\}}?[\"']?"
+        r"(?:\s|$|[;&|])"
+    )
+    return bool(re.search(pattern, stmt_code))
+
+
+def _has_proc_subst_wait(stmts: list[LogicalStmt], idx: int) -> bool:
+    """Return True if stmts after idx await the process substitution PID."""
+    if idx + 1 >= len(stmts):
+        return False
+    nxt = stmts[idx + 1].code
+    if _WAIT_BANG_RE.search(nxt):
+        return True
+    match = _PID_CAPTURE_RE.match(nxt)
+    if not match:
+        return False
+    pid_var = match.group(1)
+    pos = idx + 2
+    while pos < len(stmts) and stmts[pos].code.startswith("local "):
+        if _waits_for_pid_var(stmts[pos].code, pid_var):
+            return True
+        pos += 1
+    return pos < len(stmts) and _waits_for_pid_var(stmts[pos].code, pid_var)
+
+
+def _check_stmt_list_proc_subst(
+    rel_path: str, stmts: list[LogicalStmt]
+) -> list[str]:
+    """Return unchecked process-substitution errors for one statement list."""
+    errors: list[str] = []
+    for idx, stmt in enumerate(stmts):
+        if stmt.exempt or not _is_done_proc_subst(stmt.code):
+            continue
+        if not _has_proc_subst_wait(stmts, idx):
+            errors.append(
+                f"{rel_path}:{stmt.lineno}: unchecked process substitution "
+                "loop: capture producer PID with '$!' and 'wait' or add "
+                "'# lint: allow-unchecked'"
+            )
+    return errors
+
+
+def check_proc_subst_waits(
+    scanned_files: Sequence[tuple[str, Sequence[ScannedLine]]],
+) -> list[str]:
+    """Flag done < <(...) loops that omit wait on the producer PID."""
+    errors: list[str] = []
+    for rel_path, scanned_lines in scanned_files:
+        funcs, top_stmts = extract_file_units(scanned_lines, rel_path)
+        errors.extend(_check_stmt_list_proc_subst(rel_path, top_stmts))
+        for func in funcs:
+            errors.extend(
+                _check_stmt_list_proc_subst(func.rel_path, func.stmts)
+            )
+    return errors
+
+
 def check_shell_invariants(root: Path = Path(".")) -> int:
-    """Enforce required_commands, EXIT trap, mktemp, and errexit invariants."""
+    """Enforce shell invariants (commands, traps, mktemp, errexit, wait)."""
     shell_files = sorted(
         p
         for p in root.rglob("*.sh")
@@ -180,6 +261,7 @@ def check_shell_invariants(root: Path = Path(".")) -> int:
         errors.extend(check_file_invariants(scanned_lines, rel_path))
         scanned_files.append((rel_path, scanned_lines))
     errors.extend(check_errexit_suppression(scanned_files))
+    errors.extend(check_proc_subst_waits(scanned_files))
 
     if errors:
         for err in errors[:MAX_REPORTED_ERRORS]:

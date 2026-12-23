@@ -82,7 +82,8 @@ sourced individually with no load-time traps or `readonly` mutations.
     `_validate_chroot_path_parts`, and `_resolve_chroot_parent_and_leaf` for
     newline/CR rejection, component-wise symlink rejection, canonical root
     containment, and atomic temp-file writes): `validate_chroot_path`,
-    `validate_chroot_read_path`, `chroot_validate_tree`,
+    `validate_chroot_read_path`, `chroot_validate_tree` (awaits its `find`
+    producer PID via `wait` so `EACCES` or scan errors fail closed),
     `chroot_create_directory`, `chroot_create_nocow_directory`, `chroot_chmod`,
     `chroot_create_empty_file`, `chroot_create_file`, `chroot_install_file`,
     `chroot_append_file` (backed by `_chroot_write_atomic_file`),
@@ -220,7 +221,9 @@ sourced individually with no load-time traps or `readonly` mutations.
     `configure_portage_overlay_masks`, `load_binpkg_repositories`,
     `configure_portage_binary_packages`.
   - `configure_portage(target_root, profile, portage_conf_name)`: delegates to
-    `_install_portage_config_tree`, `_prepare_portage_cache_dirs`,
+    `_install_portage_config_tree` (verifies `src_conf_dir` exists before
+    creating target dirs, rejects dangling symlinks under `find -L`, and
+    awaits both `find` producer PIDs via `wait`), `_prepare_portage_cache_dirs`,
     `_configure_portage_gpg_keyring`, and `_mask_chroot_installkernel` to set
     profile, copy `portage/<name>/.`, create `250:250` `0775`
     `var/cache/distfiles` and `var/tmp/portage`, run `getuto`, stage
@@ -311,7 +314,8 @@ omitting optional image/`storage.to` tools), sources `logs.sh`, `keys.sh`,
   - `import_signing_key`, `install_portage_gpg_key` (mounts `16m` `tmpfs` at
     `PORTAGE_GPG_DIR=/var/lib/portage/gnupg-sign`, stages secret key import in
     a host-isolated `0700` temp homedir with `--no-options` before copying
-    keyring files into `tmpfs`, sets `BINPKG_GPG_SIGNING_KEY`),
+    keyring files into `tmpfs`, awaits the `private-keys-v1.d` `find` PID with
+    temp-homedir cleanup on failure, and sets `BINPKG_GPG_SIGNING_KEY`),
     `sign_file(file, [sig_file])` (`-` reads stdin with explicit `sig_file`),
     `clearsign_text(output_file)` (clearsigns stdin using
     `_signing_key_fingerprint`).
@@ -640,8 +644,11 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
     `check_required_commands` pairing, prohibits top-level `EXIT` traps in
     `lib/common.sh` callers, requires `mktemp` / `sudo mktemp` registration in
     `lib/` and `lib/common.sh` callers (matching code outside inline comments
-    while honoring `# lint: allow-untracked-mktemp`), and feeds the pre-scanned
-    lines into `check_errexit_suppression` (50-error cap with overflow
+    while honoring `# lint: allow-untracked-mktemp`), feeds the pre-scanned
+    lines into `check_errexit_suppression`, and runs `check_proc_subst_waits`
+    to flag unchecked `done < <(...)` process-substitution loops across
+    non-test `*.sh` files unless the producer PID (`$!`) is awaited via `wait`
+    or annotated with `# lint: allow-unchecked` (50-error cap with overflow
     summary).
   - **`lib/lint/errexit_parser.py` & `lib/lint/errexit.py`**: parses logical
     statements and function definitions from pre-scanned lines and flags
@@ -747,6 +754,14 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
   must explicitly handle errors (`|| return 1`, `if ! ...`, `|| rc=$?`, etc.)
   so internal failures never fall through silently; intentional best-effort
   cleanup statements use `# lint: allow-unchecked` or `|| true`.
+- **Process-substitution `wait` safety (`lint.sh:check_shell_invariants`,
+  `lib/**/*.sh`, `bin/*.sh`)**: Because Bash discards the exit status of
+  process substitutions feeding `while ... done < <(...)` loops, every non-test
+  `done < <(...)` loop must capture and `wait` on the producer PID (`$!`) so
+  `find`/producer failures fail closed (including
+  `_install_portage_config_tree`, `chroot_validate_tree`, and
+  `install_portage_gpg_key`), unless annotated with `# lint: allow-unchecked`
+  for intentional best-effort or trivial builtin producers.
 - **Temp-path registration (`lint.sh:check_shell_invariants`,
   `lib/` and `lib/common.sh` callers)**: Every `mktemp` and `sudo mktemp`
   assignment in scripts under `lib/` or any caller that sources `lib/common.sh`

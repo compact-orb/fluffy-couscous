@@ -95,7 +95,7 @@ install_portage_gpg_key() {
             cleanup_isolated_gnupghome "${tmp_gnupg}" || true
             return 1
         fi
-        local priv_file
+        local priv_file find_pid
         while IFS= read -r -d '' priv_file; do
             if ! chroot_install_file "${target_root}" "${priv_file}" \
                 "${dst_priv_dir}/$(basename "${priv_file}")" "0600"; then
@@ -104,6 +104,11 @@ install_portage_gpg_key() {
             fi
         done < <(find "${tmp_gnupg}/private-keys-v1.d" -mindepth 1 -maxdepth 1 \
             -type f -print0)
+        find_pid=$!
+        if ! wait "${find_pid}"; then
+            cleanup_isolated_gnupghome "${tmp_gnupg}" || true
+            return 1
+        fi
     fi
 
     cleanup_isolated_gnupghome "${tmp_gnupg}" || return 1

@@ -74,23 +74,38 @@ _install_portage_config_tree() {
     local src_conf_dir="${2}"
     local portage_conf_dir="${3}"
 
+    if [[ ! -d "${src_conf_dir}" ]]; then
+        log_error "Portage configuration directory not found: ${src_conf_dir}"
+        return 1
+    fi
+
     if [[ -n "${target_root}" ]]; then
         chroot_create_directory "${target_root}" "${portage_conf_dir}" \
             || return 1
-        local rel_path
+        local rel_path find_pid
         while IFS= read -r -d '' rel_path; do
             rel_path="${rel_path#./}"
             chroot_create_directory "${target_root}" \
                 "${portage_conf_dir}/${rel_path}" || return 1
         done < <(cd "${src_conf_dir}" && \
             find -L . -mindepth 1 -type d -print0)
+        find_pid=$!
+        wait "${find_pid}" || return 1
         while IFS= read -r -d '' rel_path; do
             rel_path="${rel_path#./}"
+            if [[ -L "${src_conf_dir}/${rel_path}" && \
+                ! -e "${src_conf_dir}/${rel_path}" ]]; then
+                log_error "Dangling Portage config symlink:" \
+                    "${src_conf_dir}/${rel_path}"
+                return 1
+            fi
             chroot_install_file "${target_root}" \
                 "${src_conf_dir}/${rel_path}" \
                 "${portage_conf_dir}/${rel_path}" || return 1
         done < <(cd "${src_conf_dir}" && \
-            find -L . -mindepth 1 -type f -print0)
+            find -L . -mindepth 1 \( -type f -o -type l \) -print0)
+        find_pid=$!
+        wait "${find_pid}" || return 1
     else
         cp --dereference --recursive --remove-destination \
             "${src_conf_dir}/." "${portage_conf_dir}"

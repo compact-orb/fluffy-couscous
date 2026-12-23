@@ -63,6 +63,7 @@ if [[ -f "${env_file}" ]]; then
         if [[ -n "${_var_name}" && -n "${!_var_name}" ]]; then
             _preserved_env["${_var_name}"]="${!_var_name}"
         fi
+    # lint: allow-unchecked (trivial builtin compgen -e producer)
     done < <(compgen -e)
 
     # shellcheck disable=SC1090
