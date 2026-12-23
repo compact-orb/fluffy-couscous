@@ -28,9 +28,10 @@
   overlay allowlist drift checker comparing
   `portage/stage3/package.{mask,unmask}/overlays` against
   `potential-memory/roles/portage/defaults/main.yml`.
-- [`lint_checks.py`](./lint_checks.py): static lint CLI (`style`, `invariants`,
-  `workflow-yaml`) with a shared character-level Bash scanner invoked by
-  `lint.sh`.
+- [`lint_checks.py`](./lint_checks.py): thin static lint CLI facade (`style`,
+  `invariants`, `workflow-yaml`) invoked by `lint.sh`, backed by modular
+  analyzers in `lib/lint/` (`__init__.py`, `scanner.py`, `style.py`,
+  `invariants.py`, `errexit_parser.py`, `errexit.py`, `workflow_yaml.py`).
 - [`workaround.sh`](./workaround.sh): Clang/LLD/aria2 bootstrap workaround.
 
 ## Interface
@@ -619,26 +620,44 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
     `--warn-only`), and on drift prints a sorted diff and either emits
     `::warning::` with exit `0` (`--warn-only`) or `::error::` with exit `1`
     (strict mode).
-- **`lib/lint_checks.py`** (standalone Python 3 CLI invoked by `lint.sh`,
-  stdlib-only except for a lazy `PyYAML` import in `workflow-yaml`):
-  - **Shared scanner (`BashLineScanner`)**: character-level Bash line scanner
-    tracking heredoc delimiters (`<<`/`<<-` with optional quotes), single
-    quotes, double quotes with backslash escapes and nested `$(...)`, `$'...'`
-    ANSI-C strings, unquoted backslash escapes, inline `#` comments outside
-    quotes, and odd-count trailing backslash continuation parity.
-  - `style`: enforces zero tabs and `<=80` columns on all `*.sh`/`*.py` files
-    plus 4-space indentation on `*.sh` files (50-error cap with overflow
-    summary).
-  - `invariants`: enforces `required_commands` / `check_required_commands`
-    pairing, prohibits top-level `EXIT` traps in `lib/common.sh` callers,
-    requires `mktemp` / `sudo mktemp` registration in `lib/` and
-    `lib/common.sh` callers, and flags unchecked non-tail commands inside shell
-    functions reachable from `errexit`-suppressed contexts (`||`, `&&`, `if`,
-    `if !`, `elif`, `while`, `until`, `!`, or callback wrappers) unless
-    annotated with `# lint: allow-unchecked` (50-error cap).
-  - `workflow-yaml`: lazily imports `yaml` to validate `.github/workflows/*.yml`
-    and `.github/actions/*/action.yml` mappings plus inline `run:` block tabs,
-    80-column limits, and `bash -n` syntax (50-error cap).
+- **`lib/lint_checks.py` & `lib/lint/`** (thin Python 3 CLI facade and
+  compatibility re-export layer invoked by `lint.sh`, stdlib-only except for a
+  lazy `PyYAML` import in `workflow-yaml`):
+  - **`lib/lint/scanner.py`**: shared character-level `BashLineScanner`,
+    `ScannedLine`, `scan_bash_lines`, `FUNC_DEF_RE`, `MAX_REPORTED_ERRORS`,
+    `has_odd_trailing_backslashes`, and shared quote-parsing helpers
+    (`scan_single_quoted`, `scan_double_quoted`, `skip_quoted_or_escape`,
+    `read_quoted_word_part`) tracking heredoc delimiters (`<<`/`<<-` with
+    optional quotes), single quotes, double quotes with backslash escapes and
+    nested `$(...)`, `$'...'` ANSI-C strings, unquoted backslash escapes,
+    inline `#` comments outside quotes, and odd-count trailing backslash
+    continuation parity.
+  - **`lib/lint/style.py`** (`style`): enforces zero tabs and `<=80` columns
+    on all `*.sh`/`*.py` files plus 4-space indentation on `*.sh` files
+    (50-error cap with overflow summary).
+  - **`lib/lint/invariants.py`** (`invariants`): reads and scans each `.sh`
+    file once via `scan_bash_lines`, enforces `required_commands` /
+    `check_required_commands` pairing, prohibits top-level `EXIT` traps in
+    `lib/common.sh` callers, requires `mktemp` / `sudo mktemp` registration in
+    `lib/` and `lib/common.sh` callers, and feeds the pre-scanned lines into
+    `check_errexit_suppression` (50-error cap with overflow summary).
+  - **`lib/lint/errexit_parser.py` & `lib/lint/errexit.py`**: parses logical
+    statements and function definitions from pre-scanned lines and flags
+    unchecked non-tail commands inside shell functions reachable from
+    `errexit`-suppressed contexts (`||`, `&&`, `if`, `if !`, `elif`, `while`,
+    `until`, `!`, or callback wrappers) unless benign (including named
+    `_BENIGN_EXEC_FD_PATTERNS` allowlist) or annotated with
+    `# lint: allow-unchecked`.
+  - **`lib/lint/workflow_yaml.py`** (`workflow-yaml`): lazily imports `yaml`
+    to validate `.github/workflows/*.yml` and
+    `.github/actions/*/action.yml` mappings, reports `yaml.YAMLError` parse
+    failures cleanly to stderr with exit code `1`, and checks inline `run:`
+    block tabs, 80-column limits, and `bash -n` syntax (50-error cap with
+    overflow summary).
+  - **`lib/lint/__init__.py`**: re-exports public symbols (`BashLineScanner`,
+    `ScannedLine`, `MAX_REPORTED_ERRORS`, `has_odd_trailing_backslashes`,
+    `check_style_rules`, `check_shell_invariants`, `check_workflow_yaml`,
+    `iter_run_blocks`) for `lib/lint_checks.py` and tests.
 - **`lib/workaround.sh`**: guards against direct execution (falling back to
   stderr when `log_error` is undefined), requires non-empty `SEED_DIR`,
   `PROFILE`, `make_jobs`, `emerge_jobs`, and `cpus`, validates optional
