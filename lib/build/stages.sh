@@ -108,8 +108,8 @@ package_sparse_image() {
     local output_archive="${2}"
 
     local source_dir source_name
-    source_dir="$(dirname "${source_image}")"
-    source_name="$(basename "${source_image}")"
+    source_dir="$(dirname "${source_image}")" || return 1
+    source_name="$(basename "${source_image}")" || return 1
 
     tar --create \
         --directory="${source_dir}" \

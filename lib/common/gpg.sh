@@ -232,28 +232,29 @@ verify_clearsigned_text() {
     expected_fprs="$(_extract_primary_fingerprints "${tmp_gnupg}" \
         "${key_file}")" || true
     if [[ -z "${expected_fprs}" ]]; then
-        cleanup_isolated_gnupghome "${tmp_gnupg}"
+        cleanup_isolated_gnupghome "${tmp_gnupg}" || true
         log_error "No primary PGP fingerprints found in ${key_file}"
         return 1
     fi
 
-    local status_file=""
-    status_file="$(mktemp --tmpdir "fluffy-gpg-status.XXXXXX")"
-    register_temp_path "${status_file}"
-    chmod 0600 "${status_file}"
-
-    local decrypted=""
-    local gpg_rc=0
-    decrypted="$(gpg --batch --decrypt --homedir "${tmp_gnupg}" --quiet \
-        --status-fd 3 3>"${status_file}")" || gpg_rc="${?}"
-
-    local status_output=""
-    if [[ -f "${status_file}" ]]; then
-        status_output="$(<"${status_file}")"
+    local status_file="" decrypted="" status_output="" gpg_rc=0
+    if ! status_file="$(mktemp --tmpdir "fluffy-gpg-status.XXXXXX")"; then
+        cleanup_isolated_gnupghome "${tmp_gnupg}" || true
+        return 1
     fi
-    _gpg_remove_path "${status_file}"
+    register_temp_path "${status_file}"
+    if chmod 0600 "${status_file}"; then
+        decrypted="$(gpg --batch --decrypt --homedir "${tmp_gnupg}" --quiet \
+            --status-fd 3 3>"${status_file}")" || gpg_rc="${?}"
+        if [[ -f "${status_file}" ]]; then
+            status_output="$(<"${status_file}")" || status_output=""
+        fi
+    else
+        gpg_rc=1
+    fi
+    _gpg_remove_path "${status_file}" || true
     unregister_temp_path "${status_file}"
-    cleanup_isolated_gnupghome "${tmp_gnupg}"
+    cleanup_isolated_gnupghome "${tmp_gnupg}" || true
 
     if (( gpg_rc != 0 )); then
         log_error "GPG clearsigned verification failed using ${key_file}"
@@ -261,8 +262,7 @@ verify_clearsigned_text() {
     fi
 
     if ! _check_validsig_fingerprint "${status_output}" "${expected_fprs}"; then
-        log_error \
-            "Clearsigned payload did not match any key in ${key_file}"
+        log_error "Clearsigned payload did not match any key in ${key_file}"
         return 1
     fi
 
@@ -411,11 +411,11 @@ encrypt_resume_file() {
         --passphrase-fd 3 --pinentry-mode loopback --symmetric --yes \
         "${in_args[@]}" 3<<< "${RESUME_ENCRYPTION_KEY}" || gpg_rc="${?}"
 
-    cleanup_isolated_gnupghome "${tmp_gnupg}"
+    cleanup_isolated_gnupghome "${tmp_gnupg}" || true
 
     if (( gpg_rc != 0 )); then
         if [[ "${output_file}" != "-" ]]; then
-            _gpg_remove_path "${output_file}"
+            _gpg_remove_path "${output_file}" || true
         fi
         log_error "Failed to encrypt resume archive ${input_file}"
         return 1

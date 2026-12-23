@@ -197,14 +197,14 @@ chroot_run() {
         ( -v CHROOT_CRIU_RESUME && "${CHROOT_CRIU_RESUME}" == "1" ) || \
         ( -v CRIU_DIR && -n "${CRIU_DIR}" ) ]]; then
         if declare -F chroot_run_criu > /dev/null; then
-            local -a criu_cmd=(chroot_run_criu)
+            local -a criu_env_args=()
             local entry
             for entry in "${extra_env[@]}"; do
-                criu_cmd+=(--env "${entry}")
+                criu_env_args+=(--env "${entry}")
             done
-            criu_cmd+=("${target_root}" "${*}")
             local exit_code="0"
-            "${criu_cmd[@]}" || exit_code="${?}"
+            chroot_run_criu "${criu_env_args[@]}" "${target_root}" "${*}" \
+                || exit_code="${?}"
             return "${exit_code}"
         else
             log_error "CRIU checkpoint/timeout requires lib/build.sh" \

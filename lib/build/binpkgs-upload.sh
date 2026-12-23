@@ -23,7 +23,8 @@ _inspect_binpkg_upperdir() {
     if [[ -n "${WORK_DIR:-}" ]]; then
         helper_script="${WORK_DIR}/lib/binpkg_upperdir.py"
     else
-        helper_script="$(dirname "${BASH_SOURCE[0]}")/../binpkg_upperdir.py"
+        helper_script="$(dirname "${BASH_SOURCE[0]}")/../binpkg_upperdir.py" \
+            || return 1
     fi
     python3 "${helper_script}" "${upperdir}" "${lowerdir}" \
         "${upload_list}" "${delete_list}"

@@ -328,14 +328,14 @@ _criu_finalize_exit() {
         log_warn "Kernel dmesg (last 30 lines):"
         dmesg --ctime 2> /dev/null | tail --lines=30 >&2 || true
         _tail_safe_chroot_file "${criu_dir}" "${criu_dir}/restore.log" 100 \
-            "CRIU restore log output:" "CRIU log file"
+            "CRIU restore log output:" "CRIU log file" || true
         _tail_safe_chroot_file "${real_target_root}" "${log_file}" 200 \
-            "Chroot command log output:"
+            "Chroot command log output:" || true
     else
-        rm --force "${cmd_file}" "${exit_file}" "${log_file}"
+        rm --force "${cmd_file}" "${exit_file}" "${log_file}" || true
         chroot_remove "${real_target_root}" "${criu_py_dir}" \
             2> /dev/null || true
-        force_remove "${criu_dir}"
+        force_remove "${criu_dir}" || true
     fi
     rmdir "${real_target_root}/.oldroot" 2> /dev/null || true
     kill_chroot_processes "${real_target_root}" || true
@@ -383,7 +383,7 @@ chroot_run_criu() {
     set -- "${positional_args[@]}"
 
     local real_target_root
-    real_target_root="$(realpath "${1}")"
+    real_target_root="$(realpath "${1}")" || return 1
     shift
 
     prepare_criu_chroot_filesystem "${real_target_root}" || return 1
@@ -393,19 +393,20 @@ chroot_run_criu() {
     _criu_validate_paths "${real_target_root}" "${criu_dir}" || return 1
 
     local criu_tunables criu_verbosity
-    criu_tunables="$(get_criu_glibc_tunables)"
-    criu_verbosity="$(_criu_resolve_verbosity)"
+    criu_tunables="$(get_criu_glibc_tunables)" || return 1
+    criu_verbosity="$(_criu_resolve_verbosity)" || return 1
 
     # shellcheck disable=SC2034
     local -a ext_dump_args=()
     # shellcheck disable=SC2034
     local -a ext_restore_args=()
     collect_criu_ext_mount_maps "${real_target_root}" \
-        ext_dump_args ext_restore_args
+        ext_dump_args ext_restore_args || return 1
 
     local timeout_secs=0
     if [[ -v CHROOT_TIMEOUT && -n "${CHROOT_TIMEOUT}" ]]; then
-        timeout_secs="$(parse_duration_seconds "${CHROOT_TIMEOUT}")"
+        timeout_secs="$(parse_duration_seconds "${CHROOT_TIMEOUT}")" \
+            || return 1
     fi
 
     local ns_init_pid="" unshare_pid=""
@@ -423,7 +424,7 @@ chroot_run_criu() {
         tail_start_arg="--lines=0"
     fi
     _tail_safe_chroot_file --follow "${tail_start_arg}" "${real_target_root}" \
-        "${real_target_root}/var/tmp/.fluffy-chroot.log" tail_pid
+        "${real_target_root}/var/tmp/.fluffy-chroot.log" tail_pid || true
 
     local wait_rc=0
     _criu_wait_or_dump "${real_target_root}" "${criu_dir}" \
@@ -433,8 +434,8 @@ chroot_run_criu() {
         return "${wait_rc}"
     fi
 
-    _criu_wait_optional_pid "${unshare_pid}"
+    _criu_wait_optional_pid "${unshare_pid}" || true
     sleep 0.2
-    _stop_chroot_log_tail "${tail_pid}"
+    _stop_chroot_log_tail "${tail_pid}" || true
     _criu_finalize_exit "${real_target_root}" "${criu_dir}"
 }

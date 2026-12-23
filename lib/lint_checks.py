@@ -70,10 +70,19 @@ _BENIGN_COMMANDS = frozenset({
     "unregister_temp_path",
     "unset",
 })
+_ARRAY_ASSIGN_RE = re.compile(
+    r"^(?:(?:local|declare|readonly|export)\s+(?:-[A-Za-z]+\s+)*)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)(\+?)=\((.*)\)$"
+)
+_ARRAY_EXPAND_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\[[@*]\]\}$")
 _CALLBACK_WRAPPERS = frozenset({
     "_run_repo_worker_pool",
     "_upload_binpkgs_with_publish",
+    "register_exit_hook",
+    "register_failure_hook",
     "retry_command",
+    "run_fifo_signing_pipeline",
+    "write_and_sign_stream",
 })
 _STRUCTURAL_TOKENS = frozenset({
     "(",
@@ -356,19 +365,22 @@ class _InvariantState:
 
 def _record_mktemp_activity(
     state: _InvariantState,
-    lineno: int,
-    line: str,
+    scanned: ScannedLine,
     lines: list[str],
 ) -> None:
-    mk_match = _MKTEMP_ASSIGN_RE.match(line)
+    lineno = scanned.lineno
+    mk_match = _MKTEMP_ASSIGN_RE.match(scanned.code)
     if mk_match:
         prev_line = lines[lineno - 2] if lineno >= 2 else ""
-        if _EXEMPT_MARKER not in line and _EXEMPT_MARKER not in prev_line:
+        if (
+            _EXEMPT_MARKER not in scanned.raw
+            and _EXEMPT_MARKER not in prev_line
+        ):
             state.mktemp_assigns.append(
                 (state.scope_id, lineno, mk_match.group(1))
             )
 
-    for reg_match in _TEMP_REG_RE.finditer(line):
+    for reg_match in _TEMP_REG_RE.finditer(scanned.code):
         state.temp_regs.append((state.scope_id, lineno, reg_match.group(1)))
 
 
@@ -396,7 +408,7 @@ def _process_invariant_line(
     elif line.startswith("}"):
         state.scope_id = 0
 
-    _record_mktemp_activity(state, lineno, line, lines)
+    _record_mktemp_activity(state, scanned, lines)
 
     if (
         not continues
@@ -487,6 +499,24 @@ def _skip_single_quoted(
     return n
 
 
+def _skip_cmd_subst(text: str, i: int) -> int:
+    """Advance past a $(...) span starting after '$('."""
+    n = len(text)
+    depth = 1
+    while i < n and depth > 0:
+        nxt = _skip_quoted_or_escape(text, i)
+        if nxt > i:
+            i = nxt
+            continue
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        i += 1
+    return i
+
+
 def _skip_double_quoted(text: str, i: int) -> int:
     """Advance past a double-quoted span starting after opening quote."""
     n = len(text)
@@ -494,6 +524,12 @@ def _skip_double_quoted(text: str, i: int) -> int:
         ch = text[i]
         if ch == "\\" and i + 1 < n:
             i += 2
+        elif (
+            ch == "$"
+            and text[i : i + 2] == "$("
+            and text[i : i + 3] != "$(("
+        ):
+            i = _skip_cmd_subst(text, i + 2)
         elif ch == '"':
             return i + 1
         else:
@@ -867,8 +903,68 @@ def _strip_redirs_and_prefixes(cmd: str) -> list[str]:
     return _drop_cmd_prefixes(words)
 
 
+def _extract_cmd_subst_bodies(text: str) -> list[str]:
+    """Return balanced $(...) bodies outside single quotes."""
+    bodies: list[str] = []
+    i = 0
+    n = len(text)
+    in_dq = False
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if not in_dq and ch == "$" and i + 1 < n and text[i + 1] == "'":
+            i = _skip_single_quoted(text, i + 2, allow_escape=True)
+            continue
+        if not in_dq and ch == "'":
+            i = _skip_single_quoted(text, i + 1, allow_escape=False)
+            continue
+        if ch == '"':
+            in_dq = not in_dq
+            i += 1
+            continue
+        if (
+            ch == "$"
+            and text[i : i + 2] == "$("
+            and text[i : i + 3] != "$(("
+        ):
+            end = _skip_cmd_subst(text, i + 2)
+            body_end = end - 1 if end > i + 2 and text[end - 1] == ")" else end
+            bodies.append(text[i + 2 : body_end])
+            i = end
+            continue
+        i += 1
+    return bodies
+
+
+def _resolve_stage_words(
+    words: list[str],
+    known_funcs: set[str],
+    array_funcs: dict[str, set[str]] | None,
+) -> list[str]:
+    """Return function names invoked directly or via array/callback."""
+    found: list[str] = []
+    cmd = words[0]
+    targets: list[str] = [cmd]
+    if array_funcs:
+        arr_match = _ARRAY_EXPAND_RE.match(cmd)
+        if arr_match:
+            targets = sorted(array_funcs.get(arr_match.group(1), ()))
+    for target in targets:
+        if target in known_funcs:
+            found.append(target)
+        if target in _CALLBACK_WRAPPERS:
+            for arg in words[1:]:
+                if arg in known_funcs:
+                    found.append(arg)
+    return found
+
+
 def _commands_in_pipeline(
-    seg: str, known_funcs: set[str]
+    seg: str,
+    known_funcs: set[str],
+    array_funcs: dict[str, set[str]] | None = None,
 ) -> list[str]:
     """Return function names invoked in a pipeline segment (incl. callbacks)."""
     found: list[str] = []
@@ -877,21 +973,15 @@ def _commands_in_pipeline(
         text = text[1:-1].strip().rstrip(";").strip()
     for stage, _ in _split_top_level(text, ("|",)):
         words = _strip_redirs_and_prefixes(stage)
-        if not words:
-            continue
-        cmd = words[0]
-        if cmd in known_funcs:
-            found.append(cmd)
-        if cmd in _CALLBACK_WRAPPERS:
-            for arg in words[1:]:
-                if arg in known_funcs:
-                    found.append(arg)
+        if words:
+            found.extend(
+                _resolve_stage_words(words, known_funcs, array_funcs)
+            )
         if _contains_cmd_subst(stage):
-            for match in re.finditer(
-                r"\$\(\s*([A-Za-z_][A-Za-z0-9_]*)\b", stage
-            ):
-                if match.group(1) in known_funcs:
-                    found.append(match.group(1))
+            for body in _extract_cmd_subst_bodies(stage):
+                found.extend(
+                    _extract_all_calls(body, known_funcs, array_funcs)
+                )
     return found
 
 
@@ -914,19 +1004,36 @@ def _strip_substmt_prefix(sub: str) -> tuple[str, bool]:
 
 
 def _callback_calls_in_pipeline(
-    seg: str, known_funcs: set[str]
+    seg: str,
+    known_funcs: set[str],
+    array_funcs: dict[str, set[str]] | None = None,
 ) -> set[str]:
     """Return known functions passed as arguments to callback wrappers."""
     found: set[str] = set()
     for stage, _ in _split_top_level(seg, ("|",)):
         words = _strip_redirs_and_prefixes(stage)
-        if words and words[0] in _CALLBACK_WRAPPERS:
-            found.update(arg for arg in words[1:] if arg in known_funcs)
+        if words:
+            cmd = words[0]
+            targets = [cmd]
+            if array_funcs:
+                arr_match = _ARRAY_EXPAND_RE.match(cmd)
+                if arr_match:
+                    targets = sorted(array_funcs.get(arr_match.group(1), ()))
+            if any(t in _CALLBACK_WRAPPERS for t in targets):
+                found.update(t for t in targets if t in known_funcs)
+                found.update(arg for arg in words[1:] if arg in known_funcs)
+        if _contains_cmd_subst(stage):
+            for body in _extract_cmd_subst_bodies(stage):
+                found.update(
+                    _extract_suppressed_calls(body, known_funcs, array_funcs)
+                )
     return found
 
 
 def _extract_suppressed_calls(
-    stmt_code: str, known_funcs: set[str]
+    stmt_code: str,
+    known_funcs: set[str],
+    array_funcs: dict[str, set[str]] | None = None,
 ) -> set[str]:
     """Return function names invoked in errexit-suppressed positions."""
     suppressed: set[str] = set()
@@ -940,21 +1047,31 @@ def _extract_suppressed_calls(
                 continue
             negated = seg_s.startswith("! ") or seg_s == "!"
             if is_cond or op in ("||", "&&") or negated:
-                suppressed.update(_commands_in_pipeline(seg_s, known_funcs))
+                suppressed.update(
+                    _commands_in_pipeline(seg_s, known_funcs, array_funcs)
+                )
             else:
                 suppressed.update(
-                    _callback_calls_in_pipeline(seg_s, known_funcs)
+                    _callback_calls_in_pipeline(
+                        seg_s, known_funcs, array_funcs
+                    )
                 )
     return suppressed
 
 
-def _extract_all_calls(stmt_code: str, known_funcs: set[str]) -> set[str]:
+def _extract_all_calls(
+    stmt_code: str,
+    known_funcs: set[str],
+    array_funcs: dict[str, set[str]] | None = None,
+) -> set[str]:
     """Return all known function names called anywhere in stmt_code."""
     calls: set[str] = set()
     for sub, _ in _split_top_level(stmt_code, (";",)):
         text, _ = _strip_substmt_prefix(sub)
         for seg, _ in _split_top_level(text, ("||", "&&")):
-            calls.update(_commands_in_pipeline(seg, known_funcs))
+            calls.update(
+                _commands_in_pipeline(seg, known_funcs, array_funcs)
+            )
     return calls
 
 
@@ -1143,6 +1260,32 @@ def _mark_suppressed(
             worklist.append(fdef)
 
 
+def _collect_scope_array_funcs(
+    stmts: list[_LogicalStmt], known_funcs: set[str]
+) -> dict[str, set[str]]:
+    """Map local array variable names to referenced function/wrapper names."""
+    array_funcs: dict[str, set[str]] = {}
+    candidates = known_funcs | _CALLBACK_WRAPPERS
+    for stmt in stmts:
+        for sub, _ in _split_top_level(stmt.code, (";",)):
+            text, _ = _strip_substmt_prefix(sub)
+            match = _ARRAY_ASSIGN_RE.match(text)
+            if not match:
+                continue
+            name, plus, inner = match.groups()
+            words = _strip_redirs_and_prefixes(inner)
+            if not words:
+                continue
+            first = words[0]
+            if first in candidates and (not plus or name not in array_funcs):
+                array_funcs.setdefault(name, set()).add(first)
+            if first in _CALLBACK_WRAPPERS:
+                for arg in words[1:]:
+                    if arg in known_funcs:
+                        array_funcs.setdefault(name, set()).add(arg)
+    return array_funcs
+
+
 def _seed_suppressed_funcs(
     all_funcs: list[_FuncDef],
     file_top_stmts: list[tuple[str, list[_LogicalStmt]]],
@@ -1155,8 +1298,11 @@ def _seed_suppressed_funcs(
     stmt_groups: list[tuple[str, list[_LogicalStmt]]] = list(file_top_stmts)
     stmt_groups.extend((func.rel_path, func.stmts) for func in all_funcs)
     for caller_path, stmts in stmt_groups:
+        array_funcs = _collect_scope_array_funcs(stmts, known_funcs)
         for stmt in stmts:
-            for callee in _extract_suppressed_calls(stmt.code, known_funcs):
+            for callee in _extract_suppressed_calls(
+                stmt.code, known_funcs, array_funcs
+            ):
                 _mark_suppressed(
                     callee, caller_path, by_name, suppressed, worklist
                 )
@@ -1172,8 +1318,11 @@ def _expand_suppressed_funcs(
     known_funcs = set(by_name)
     while worklist:
         cur = worklist.pop()
+        array_funcs = _collect_scope_array_funcs(cur.stmts, known_funcs)
         for stmt in cur.stmts:
-            for callee in _extract_all_calls(stmt.code, known_funcs):
+            for callee in _extract_all_calls(
+                stmt.code, known_funcs, array_funcs
+            ):
                 _mark_suppressed(
                     callee, cur.rel_path, by_name, suppressed, worklist
                 )
