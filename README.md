@@ -328,9 +328,9 @@ Shared shell runtime libraries are split into pure domain modules under
 `lib/core.sh`, host `lib/common.sh`, `lib/build.sh`, and opt-in
 `lib/image.sh`, `lib/cloud-image.sh`, `lib/storageto.sh`), alongside
 standalone Python 3 helpers (`lib/chroot_proc.py`, `lib/binpkg_upperdir.py`,
-`lib/check_overlay_allowlist.py`, and `lib/lint_checks.py`). For component
-contracts, invariants, side effects, and verification workflows, see
-[EGM.md](./EGM.md) and [lib/EGM.md](./lib/EGM.md).
+`lib/check_overlay_allowlist.py`, and the `lib/lint_checks.py` CLI facade over
+`lib/lint/`). For component contracts, invariants, side effects, and
+verification workflows, see [EGM.md](./EGM.md) and [lib/EGM.md](./lib/EGM.md).
 
 Run `./lint.sh` to execute offline static checks (`bash -n`, `shellcheck`,
 `py_compile`, style rules, shell invariant checks, and workflow YAML
