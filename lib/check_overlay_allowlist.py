@@ -102,6 +102,61 @@ def parse_unmask_file(
     return AllowlistState(overlays=overlays, atoms=frozenset(atoms))
 
 
+def _parse_unmask_packages(
+    raw_pkgs: object, name: str, path: Path
+) -> list[str]:
+    """Validate and qualify unmask_packages entries for one overlay."""
+    if raw_pkgs is None:
+        return []
+    if not isinstance(raw_pkgs, list):
+        raise ValueError(
+            f"{path}: repository {name!r} unmask_packages must be a list "
+            "or null"
+        )
+    atoms: list[str] = []
+    for pkg in raw_pkgs:
+        if not isinstance(pkg, str) or not PKG_RE.match(pkg):
+            raise ValueError(
+                f"{path}: invalid unmask_packages atom {pkg!r} "
+                f"for overlay {name!r}"
+            )
+        atoms.append(f"{pkg}::{name}")
+    return atoms
+
+
+def _parse_repo_entry(
+    entry: object, idx: int, path: Path, seen_names: set[str]
+) -> tuple[str, list[str]] | None:
+    """Validate one repository entry; return (name, atoms) for overlays."""
+    if not isinstance(entry, dict):
+        raise ValueError(
+            f"{path}: repository entry #{idx} must be a mapping"
+        )
+
+    name = entry.get("name")
+    if not isinstance(name, str) or not OVERLAY_RE.match(name):
+        raise ValueError(
+            f"{path}: repository entry #{idx} has invalid or missing "
+            f"'name': {name!r}"
+        )
+    if name in seen_names:
+        raise ValueError(f"{path}: duplicate repository name {name!r}")
+    seen_names.add(name)
+
+    community_overlay = entry.get("community_overlay", False)
+    if not isinstance(community_overlay, bool):
+        raise ValueError(
+            f"{path}: repository {name!r} has non-boolean "
+            f"community_overlay: {community_overlay!r}"
+        )
+    if not community_overlay:
+        return None
+
+    return name, _parse_unmask_packages(
+        entry.get("unmask_packages"), name, path
+    )
+
+
 def parse_potential_memory_defaults(path: Path) -> AllowlistState:
     """Parse community overlays and unmasked atoms from defaults/main.yml."""
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -125,46 +180,11 @@ def parse_potential_memory_defaults(path: Path) -> AllowlistState:
     atoms: set[str] = set()
 
     for idx, entry in enumerate(repos, start=1):
-        if not isinstance(entry, dict):
-            raise ValueError(
-                f"{path}: repository entry #{idx} must be a mapping"
-            )
-
-        name = entry.get("name")
-        if not isinstance(name, str) or not OVERLAY_RE.match(name):
-            raise ValueError(
-                f"{path}: repository entry #{idx} has invalid or missing "
-                f"'name': {name!r}"
-            )
-        if name in seen_names:
-            raise ValueError(f"{path}: duplicate repository name {name!r}")
-        seen_names.add(name)
-
-        community_overlay = entry.get("community_overlay", False)
-        if not isinstance(community_overlay, bool):
-            raise ValueError(
-                f"{path}: repository {name!r} has non-boolean "
-                f"community_overlay: {community_overlay!r}"
-            )
-        if not community_overlay:
-            continue
-
-        overlays.add(name)
-        pkgs = entry.get("unmask_packages")
-        if pkgs is None:
-            pkgs = []
-        if not isinstance(pkgs, list):
-            raise ValueError(
-                f"{path}: repository {name!r} unmask_packages must be a list "
-                "or null"
-            )
-        for pkg in pkgs:
-            if not isinstance(pkg, str) or not PKG_RE.match(pkg):
-                raise ValueError(
-                    f"{path}: invalid unmask_packages atom {pkg!r} "
-                    f"for overlay {name!r}"
-                )
-            atoms.add(f"{pkg}::{name}")
+        parsed = _parse_repo_entry(entry, idx, path, seen_names)
+        if parsed is not None:
+            name, entry_atoms = parsed
+            overlays.add(name)
+            atoms.update(entry_atoms)
 
     return AllowlistState(
         overlays=frozenset(overlays), atoms=frozenset(atoms)
