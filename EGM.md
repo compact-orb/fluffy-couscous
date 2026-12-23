@@ -209,8 +209,8 @@ flowchart TD
   `errexit`-suppression safety including `$(...)` pipelines, `"${arr[@]}"`
   array calls, and callback wrappers) across `lib/` and `lib/common.sh`
   callers, and workflow/action YAML parsing with inline `run:` `bash -n`/width/
-  tab checks — then runs the full offline Python (via `tests/run_tests.py`) and
-  Bash test suites (`./lint.sh --lint-only` runs static checks only;
+  tab checks — then runs the full offline Python (via `tests/run_tests.py`)
+  and Bash test suites (`./lint.sh --lint-only` runs static checks only;
   `tests/test_lint.py` covers `lint.sh`, `lib/lint_checks.py`, and
   `lib/lint/`).
 - Automated CI (`.github/workflows/ci.yml`): runs on `pull_request`, `push` to
