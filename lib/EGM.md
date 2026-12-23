@@ -28,6 +28,9 @@
   overlay allowlist drift checker comparing
   `portage/stage3/package.{mask,unmask}/overlays` against
   `potential-memory/roles/portage/defaults/main.yml`.
+- [`lint_checks.py`](./lint_checks.py): static lint CLI (`style`, `invariants`,
+  `workflow-yaml`) with a shared character-level Bash scanner invoked by
+  `lint.sh`.
 - [`workaround.sh`](./workaround.sh): Clang/LLD/aria2 bootstrap workaround.
 
 ## Interface
@@ -616,6 +619,23 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
     `--warn-only`), and on drift prints a sorted diff and either emits
     `::warning::` with exit `0` (`--warn-only`) or `::error::` with exit `1`
     (strict mode).
+- **`lib/lint_checks.py`** (standalone Python 3 CLI invoked by `lint.sh`,
+  stdlib-only except for a lazy `PyYAML` import in `workflow-yaml`):
+  - **Shared scanner (`BashLineScanner`)**: character-level Bash line scanner
+    tracking heredoc delimiters (`<<`/`<<-` with optional quotes), single
+    quotes, double quotes with backslash escapes and nested `$(...)`, `$'...'`
+    ANSI-C strings, unquoted backslash escapes, inline `#` comments outside
+    quotes, and odd-count trailing backslash continuation parity.
+  - `style`: enforces zero tabs and `<=80` columns on all `*.sh`/`*.py` files
+    plus 4-space indentation on `*.sh` files (50-error cap with overflow
+    summary).
+  - `invariants`: enforces `required_commands` / `check_required_commands`
+    pairing, prohibits top-level `EXIT` traps in `lib/common.sh` callers, and
+    requires `mktemp` / `sudo mktemp` registration in `lib/` and
+    `lib/common.sh` callers (50-error cap).
+  - `workflow-yaml`: lazily imports `yaml` to validate `.github/workflows/*.yml`
+    and `.github/actions/*/action.yml` mappings plus inline `run:` block tabs,
+    80-column limits, and `bash -n` syntax (50-error cap).
 - **`lib/workaround.sh`**: guards against direct execution (falling back to
   stderr when `log_error` is undefined), requires non-empty `SEED_DIR`,
   `PROFILE`, `make_jobs`, `emerge_jobs`, and `cpus`, validates optional

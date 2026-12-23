@@ -3,8 +3,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,7 +18,13 @@ try:
 except ModuleNotFoundError:
     from helpers import REPO_ROOT, run_bash
 
+if str(REPO_ROOT / "lib") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "lib"))
+
+import lint_checks  # noqa: E402
+
 LINT_SH = REPO_ROOT / "lint.sh"
+HAS_YAML = importlib.util.find_spec("yaml") is not None
 
 
 class TestLintStyleRules(unittest.TestCase):
@@ -586,6 +596,255 @@ class TestLintCli(unittest.TestCase):
                 self.assertEqual(res.stdout, "")
                 self.assertIn(f"ERROR: Unknown option: {flag}", res.stderr)
                 self.assertIn("Usage: ./lint.sh [options]", res.stderr)
+
+
+class TestBashLineScanner(unittest.TestCase):
+    """Direct unit tests for the shared BashLineScanner."""
+
+    def test_apostrophes_in_double_quotes_and_comments_do_not_flip_quote(
+        self,
+    ) -> None:
+        scanner = lint_checks.BashLineScanner()
+        lines = [
+            'echo "don\'t break"',
+            'echo "$(echo "still don\'t")"',
+            'echo "escaped \\" quote and don\'t"',
+            "echo ok # don't treat comment apostrophe as quote",
+            "echo ok;# also don't flip",
+            "echo ${#arr[@]} # ${#arr[@]} is not a comment; don't flip",
+            r"echo unquoted\'apostrophe",
+            r"echo $'ansi-c with \' escaped quote'",
+        ]
+        for lineno, line in enumerate(lines, start=1):
+            scanned = scanner.scan_line(lineno, line)
+            self.assertFalse(scanned.started_in_single_quote, msg=line)
+            self.assertFalse(scanned.ended_in_single_quote, msg=line)
+            self.assertFalse(scanner.in_double_quote, msg=line)
+
+    def test_trailing_backslash_parity(self) -> None:
+        self.assertFalse(lint_checks.has_odd_trailing_backslashes("echo ok"))
+        self.assertTrue(lint_checks.has_odd_trailing_backslashes("echo a \\"))
+        self.assertFalse(
+            lint_checks.has_odd_trailing_backslashes("echo a \\\\")
+        )
+        self.assertTrue(
+            lint_checks.has_odd_trailing_backslashes("echo a \\\\\\")
+        )
+
+        scanner = lint_checks.BashLineScanner()
+        even_bs = scanner.scan_line(1, "echo a \\\\")
+        self.assertFalse(even_bs.continues_backslash)
+        self.assertFalse(even_bs.continues_operator)
+
+        odd_bs = scanner.scan_line(2, "echo a \\")
+        self.assertTrue(odd_bs.continues_backslash)
+        self.assertTrue(odd_bs.continues_operator)
+
+        comment_bs = scanner.scan_line(3, "echo a # trailing \\")
+        self.assertFalse(comment_bs.continues_backslash)
+        self.assertFalse(comment_bs.continues_operator)
+
+    def test_multiline_single_quotes_and_heredocs(self) -> None:
+        scanner = lint_checks.BashLineScanner()
+        s1 = scanner.scan_line(1, "msg='start <<FAKE")
+        self.assertFalse(s1.started_in_single_quote)
+        self.assertTrue(s1.ended_in_single_quote)
+        self.assertFalse(s1.started_heredoc)
+
+        s2 = scanner.scan_line(2, "  still in single quote")
+        self.assertTrue(s2.started_in_single_quote)
+        self.assertTrue(s2.ended_in_single_quote)
+
+        s3 = scanner.scan_line(3, "  end'")
+        self.assertTrue(s3.started_in_single_quote)
+        self.assertFalse(s3.ended_in_single_quote)
+
+        s4 = scanner.scan_line(4, 'cat <<< "here-string"')
+        self.assertFalse(s4.started_heredoc)
+
+        s5 = scanner.scan_line(5, "cat <<-'EOF'")
+        self.assertTrue(s5.started_heredoc)
+
+        s6 = scanner.scan_line(6, "  don't flip inside heredoc")
+        self.assertTrue(s6.in_heredoc)
+
+        s7 = scanner.scan_line(7, "    EOF")
+        self.assertTrue(s7.in_heredoc)
+
+        s8 = scanner.scan_line(8, "echo after")
+        self.assertFalse(s8.in_heredoc)
+        self.assertFalse(s8.started_in_single_quote)
+
+
+class TestLintScannerRegressions(unittest.TestCase):
+    """Direct regression tests for apostrophes and even backslashes."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="lint-regress-test-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_fixture(self, rel_path: str, content: str) -> Path:
+        path = self.tmp / rel_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def _run_check(
+        self, fn: object
+    ) -> tuple[int, str, str]:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc = fn(self.tmp)  # type: ignore[operator]
+        return rc, stdout.getvalue(), stderr.getvalue()
+
+    def test_apostrophes_do_not_bypass_style_or_invariants(self) -> None:
+        self._write_fixture(
+            "bin/apostrophe.sh",
+            "#!/usr/bin/env bash\n"
+            'echo "don\'t bypass style or invariants"\n'
+            "echo ok # inline comment with it's apostrophe\n"
+            "  echo bad_indent_after_apostrophe\n"
+            "required_commands=(\n"
+            '    "rm"\n'
+            ")\n"
+            "source lib/common.sh\n"
+            "trap cleanup EXIT\n"
+            'leaked="$(mktemp)"\n',
+        )
+
+        style_rc, _, style_err = self._run_check(lint_checks.check_style_rules)
+        self.assertEqual(style_rc, 1)
+        self.assertIn(
+            "bin/apostrophe.sh:4: indentation 2 is not a multiple of 4 spaces",
+            style_err,
+        )
+
+        inv_rc, _, inv_err = self._run_check(
+            lint_checks.check_shell_invariants
+        )
+        self.assertEqual(inv_rc, 1)
+        self.assertIn(
+            "bin/apostrophe.sh:5: declares required_commands=(", inv_err
+        )
+        self.assertIn(
+            "bin/apostrophe.sh:9: top-level EXIT trap overwrites", inv_err
+        )
+        self.assertIn(
+            "bin/apostrophe.sh:10: mktemp assignment 'leaked' is not "
+            "registered",
+            inv_err,
+        )
+
+    def test_even_trailing_backslashes_do_not_suppress_indent_check(
+        self,
+    ) -> None:
+        self._write_fixture(
+            "even_bs.sh",
+            "#!/usr/bin/env bash\n"
+            "echo literal_backslash \\\\\n"
+            "  echo bad_indent_after_even_backslashes\n",
+        )
+        rc, _, stderr = self._run_check(lint_checks.check_style_rules)
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "even_bs.sh:3: indentation 2 is not a multiple of 4 spaces",
+            stderr,
+        )
+
+
+@unittest.skipUnless(HAS_YAML, "PyYAML is required for workflow-yaml tests")
+class TestLintWorkflowYaml(unittest.TestCase):
+    """Direct unit tests for lib/lint_checks.py workflow-yaml validation."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="lint-yaml-test-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_fixture(self, rel_path: str, content: str) -> Path:
+        path = self.tmp / rel_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def _run_yaml_check(self) -> tuple[int, str, str]:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc = lint_checks.check_workflow_yaml(self.tmp)
+        return rc, stdout.getvalue(), stderr.getvalue()
+
+    def test_valid_workflow_and_action_pass(self) -> None:
+        self._write_fixture(
+            ".github/workflows/ci.yml",
+            "name: CI\n"
+            "jobs:\n"
+            "  test:\n"
+            "    steps:\n"
+            "      - name: Run\n"
+            "        run: |\n"
+            '          echo "${{ github.ref }}"\n',
+        )
+        self._write_fixture(
+            ".github/actions/demo/action.yml",
+            "name: Demo\n"
+            "runs:\n"
+            "  using: composite\n"
+            "  steps:\n"
+            "    - name: Step\n"
+            "      shell: bash\n"
+            "      run: echo ok\n",
+        )
+        rc, stdout, stderr = self._run_yaml_check()
+        self.assertEqual(rc, 0, msg=stderr)
+        self.assertIn(
+            "Validated 2 YAML files and 2 inline run blocks.", stdout
+        )
+
+    def test_missing_yaml_files_errors(self) -> None:
+        rc, _, stderr = self._run_yaml_check()
+        self.assertEqual(rc, 1)
+        self.assertIn("ERROR: No workflow or action YAML files found", stderr)
+
+    def test_rejects_tabs_long_lines_and_bash_syntax_errors(self) -> None:
+        long_line = "echo " + ("x" * 76)
+        self._write_fixture(
+            ".github/workflows/bad.yml",
+            "name: Bad\n"
+            "jobs:\n"
+            "  lint:\n"
+            "    steps:\n"
+            "      - name: Broken\n"
+            "        run: |\n"
+            "          echo ok\n"
+            "          echo\ttab\n"
+            f"          {long_line}\n"
+            "          if true; then\n",
+        )
+        rc, _, stderr = self._run_yaml_check()
+        self.assertEqual(rc, 1)
+        self.assertIn("tab character not allowed", stderr)
+        self.assertIn("exceeds 80 columns (81)", stderr)
+        self.assertIn("bash -n failed:", stderr)
+
+    def test_rejects_non_mapping_yaml(self) -> None:
+        self._write_fixture(".github/workflows/list.yml", "- item1\n- item2\n")
+        rc, _, stderr = self._run_yaml_check()
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            ".github/workflows/list.yml did not parse to a YAML mapping",
+            stderr,
+        )
 
 
 if __name__ == "__main__":

@@ -38,7 +38,7 @@ flowchart TD
     BinSync["bin/sync-overlay.sh (PR-Gated Overlay Sync)"]
     Lib["lib/ ({core,common,build,image,cloud-image,storageto}.sh,
         chroot_proc.py, binpkg_upperdir.py, check_overlay_allowlist.py,
-        workaround.sh)"]
+        lint_checks.py, workaround.sh)"]
     Cfg["config/, portage/, keys/, .env.example"]
     S3["BunnyCDN S3 (stage3, binpkgs, resumes, logs)"]
     StorageTo["storage.to (7-day ISO/GCE/OCI/PS4 images + .sig)"]
@@ -146,7 +146,7 @@ flowchart TD
   facades over `lib/common/*.sh`, `build.sh` and opt-in `image.sh`,
   `cloud-image.sh`, `storageto.sh` facades over `lib/build/*.sh`,
   `chroot_proc.py`, `binpkg_upperdir.py`, `check_overlay_allowlist.py`,
-  `workaround.sh`) handling validation,
+  `lint_checks.py`, `workaround.sh`) handling validation,
   GPG isolation, LIFO teardown, OverlayFS binpkgs, and CRIU checkpoint/restore.
 - [.github](./.github/EGM.md) - GitHub Actions workflows and composite actions
   (`configure-apt-retries`, `setup-tools`, `run-resumable-attempt`,
@@ -199,14 +199,17 @@ flowchart TD
 ## System Verification
 
 - Local entrypoint (`./lint.sh`): requires `shellcheck` and enforces
-  `bash -n`, `shellcheck`, zero tabs, `<=80` columns, 4-space indentation
-  across all `*.sh` (including colocated `.github/actions/*/*.sh` scripts),
-  shell invariants (`required_commands`, `EXIT` traps, and `mktemp`
-  registration) across `lib/` and `lib/common.sh` callers, workflow/action
-  YAML parsing with inline `run:` `bash -n`/width/tab checks, and runs the
-  full offline Python (via `tests/run_tests.py`) and Bash test suites
-  (`./lint.sh --lint-only` runs static checks only; `tests/test_lint.py`
-  covers `lint.sh` style rules, shell invariants, and prerequisite checks).
+  `bash -n`, `shellcheck`, `py_compile`, and delegates style, shell invariant,
+  and workflow/action YAML validation to `lib/lint_checks.py` (`style`,
+  `invariants`, `workflow-yaml`) — enforcing zero tabs, `<=80` columns,
+  4-space indentation across all `*.sh` (including colocated
+  `.github/actions/*/*.sh` scripts), shell invariants (`required_commands`,
+  `EXIT` traps, and `mktemp` registration) across `lib/` and `lib/common.sh`
+  callers, and workflow/action YAML parsing with inline `run:`
+  `bash -n`/width/tab checks — then runs the full offline Python (via
+  `tests/run_tests.py`) and Bash test suites (`./lint.sh --lint-only` runs
+  static checks only; `tests/test_lint.py` covers `lint.sh` and
+  `lib/lint_checks.py`).
 - Automated CI (`.github/workflows/ci.yml`): runs on `pull_request`, `push` to
   `main`, daily `schedule`, and `workflow_dispatch` on `ubuntu-26.04` without
   secrets. Its `ci` job (skipped on `schedule`) executes
