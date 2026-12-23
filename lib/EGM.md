@@ -24,6 +24,10 @@
   points and process teardown.
 - [`binpkg_upperdir.py`](./binpkg_upperdir.py): OverlayFS binary-package
   `upperdir` inspector for S3 delta/sync planning.
+- [`check_overlay_allowlist.py`](./check_overlay_allowlist.py): cross-repo
+  overlay allowlist drift checker comparing
+  `portage/stage3/package.{mask,unmask}/overlays` against
+  `potential-memory/roles/portage/defaults/main.yml`.
 - [`workaround.sh`](./workaround.sh): Clang/LLD/aria2 bootstrap workaround.
 
 ## Interface
@@ -597,6 +601,19 @@ Thin opt-in facade loader: auto-sources `lib/common.sh`, `lib/build.sh`, and
     - **Flags**: `--target-root` (req), `--proc-root` (`"/proc"`).
     - **Behavior**: refuses `/` or empty root; sends `SIGCONT` to any stopped
       (`T`/`t`) chroot processes after `criu restore`.
+- **`lib/check_overlay_allowlist.py`** (stdlib Python 3 CLI invoked by the
+  `overlay-allowlist-drift` job in `.github/workflows/ci.yml`):
+  - **Flags**: `--defaults-file <path>` (req), `--mask-file <path>` (optional),
+    `--unmask-file <path>` (req), `--warn-only` (optional flag).
+  - **Behavior**: parses `category/package::repo` atoms from `--unmask-file`
+    (and `*/*::<overlay>` masks from `--mask-file` when provided, rejecting
+    unmasked overlays absent from the mask file), parses
+    `portage_ebuild_repositories` entries with `community_overlay: true` and
+    their `unmask_packages` from `--defaults-file`, and compares both the
+    community overlay sets and `category/package::repo` atom sets. Exits `0` on
+    match, `2` on I/O or parse errors (even with `--warn-only`), and on drift
+    prints a sorted diff and either emits `::warning::` with exit `0`
+    (`--warn-only`) or `::error::` with exit `1` (strict mode).
 - **`lib/workaround.sh`**: guards against direct execution (falling back to
   stderr when `log_error` is undefined), requires non-empty `SEED_DIR`,
   `PROFILE`, `make_jobs`, `emerge_jobs`, and `cpus`, validates optional

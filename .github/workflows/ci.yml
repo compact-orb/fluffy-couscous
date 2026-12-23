@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - main
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +19,7 @@ concurrency:
 jobs:
   ci:
     name: CI
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -65,3 +69,37 @@ jobs:
         run: |
           ./tests/test_binpkg_upload.sh
           ./tests/test_sparse_packaging.sh
+
+  overlay-allowlist-drift:
+    name: Overlay Allowlist Drift
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout potential-memory
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          path: potential-memory
+          persist-credentials: false
+          repository: compact-orb/potential-memory
+
+      - name: Check Overlay Allowlist Drift
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          args=(
+            --defaults-file potential-memory/roles/portage/defaults/main.yml
+            --mask-file portage/stage3/package.mask/overlays
+            --unmask-file portage/stage3/package.unmask/overlays
+          )
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            args+=(--warn-only)
+          fi
+          PYTHONDONTWRITEBYTECODE=1 python3 \
+            lib/check_overlay_allowlist.py "${args[@]}"

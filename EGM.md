@@ -37,7 +37,8 @@ flowchart TD
     BinInst["bin/install.sh (Target Installer)"]
     BinSync["bin/sync-overlay.sh (PR-Gated Overlay Sync)"]
     Lib["lib/ ({core,common,build,image,cloud-image,storageto}.sh,
-        chroot_proc.py, binpkg_upperdir.py, workaround.sh)"]
+        chroot_proc.py, binpkg_upperdir.py, check_overlay_allowlist.py,
+        workaround.sh)"]
     Cfg["config/, portage/, keys/, .env.example"]
     S3["BunnyCDN S3 (stage3, binpkgs, resumes, logs)"]
     StorageTo["storage.to (7-day ISO/GCE/OCI/PS4 images + .sig)"]
@@ -144,7 +145,8 @@ flowchart TD
 - [lib](./lib/EGM.md) - Shared Bash/Python runtime (`core.sh` and `common.sh`
   facades over `lib/common/*.sh`, `build.sh` and opt-in `image.sh`,
   `cloud-image.sh`, `storageto.sh` facades over `lib/build/*.sh`,
-  `chroot_proc.py`, `binpkg_upperdir.py`, `workaround.sh`) handling validation,
+  `chroot_proc.py`, `binpkg_upperdir.py`, `check_overlay_allowlist.py`,
+  `workaround.sh`) handling validation,
   GPG isolation, LIFO teardown, OverlayFS binpkgs, and CRIU checkpoint/restore.
 - [.github](./.github/EGM.md) - GitHub Actions workflows and composite actions
   (`configure-apt-retries`, `setup-tools`, `run-resumable-attempt`,
@@ -205,11 +207,17 @@ flowchart TD
   full offline Python (via `tests/run_tests.py`) and Bash test suites
   (`./lint.sh --lint-only` runs static checks only; `tests/test_lint.py`
   covers `lint.sh` style rules, shell invariants, and prerequisite checks).
-- Automated CI (`.github/workflows/ci.yml`): runs on every `pull_request` and
-  `push` to `main` on `ubuntu-26.04` without secrets, executing
+- Automated CI (`.github/workflows/ci.yml`): runs on `pull_request`, `push` to
+  `main`, daily `schedule`, and `workflow_dispatch` on `ubuntu-26.04` without
+  secrets. Its `ci` job (skipped on `schedule`) executes
   `./lint.sh --lint-only`, the parallel offline Python runner
   (`PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py`), and the Bash suites
-  below.
+  below. Its `overlay-allowlist-drift` job checks out
+  `compact-orb/potential-memory` (`fetch-depth: 1`) and runs
+  `lib/check_overlay_allowlist.py` against
+  `potential-memory/roles/portage/defaults/main.yml` (passing `--warn-only` on
+  `pull_request` so PRs emit a `::warning::` annotation without deadlocking,
+  and failing on `push` to `main`, `schedule`, and `workflow_dispatch`).
 - Offline Python unit suite:
   `PYTHONDONTWRITEBYTECODE=1 python3 tests/run_tests.py` (parallel stdlib
   runner with per-module temp/GPG isolation) or
