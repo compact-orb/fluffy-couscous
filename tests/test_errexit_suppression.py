@@ -410,6 +410,50 @@ class TestErrexitSuppressionHelpers(unittest.TestCase):
             '_criu_stage_start_files "${TARGET}" "${TMPDIR}/criu" "" "true"',
         )
 
+    def test_chroot_run_and_criu_fail_closed_on_invalid_timeout(self) -> None:
+        base_setup = (
+            "prepare_criu_chroot_filesystem() { return 0; }\n"
+            'get_criu_dir() { printf "%s/criu\\n" "${TMPDIR}"; }\n'
+            "_criu_validate_paths() { return 0; }\n"
+            'get_criu_glibc_tunables() { printf ""; }\n'
+            'collect_criu_ext_mount_maps() { return 0; }\n'
+            '_criu_launch_chroot() { touch "${MARKER}"; }\n'
+            '_criu_wait_or_dump() { touch "${MARKER}"; }\n'
+        )
+        self._run_suppressed_modes(
+            f'CHROOT_TIMEOUT="not-a-duration"\n{base_setup}',
+            'chroot_run "${TARGET}" "true"',
+        )
+        self._run_suppressed_modes(
+            f'CHROOT_TIMEOUT="10x"\n{base_setup}',
+            'chroot_run_criu "${TARGET}" "true"',
+        )
+
+    def test_verify_clearsigned_text_fails_closed_on_mktemp_failure(
+        self,
+    ) -> None:
+        setup = (
+            'key_file="${TMPDIR}/release.asc"\n'
+            ': > "${key_file}"\n'
+            'gnupg_dir="${TMPDIR}/fake-gnupg"\n'
+            'mkdir -p "${gnupg_dir}"\n'
+            "create_isolated_gnupghome() {\n"
+            '    local -n out_ref="${2}"\n'
+            '    out_ref="${gnupg_dir}"\n'
+            "}\n"
+            "_extract_primary_fingerprints() {\n"
+            '    printf "ABCDEF1234567890\\n"\n'
+            "}\n"
+            "mktemp() { return 1; }\n"
+            'register_temp_path() { touch "${MARKER}"; }\n'
+            'chmod() { touch "${MARKER}"; }\n'
+            'gpg() { touch "${MARKER}"; }\n'
+        )
+        self._run_suppressed_modes(
+            setup,
+            'verify_clearsigned_text "${key_file}" <<< "signed"',
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -65,18 +65,21 @@ class _InvariantState:
 
 def _record_mktemp_activity(
     state: _InvariantState,
-    lineno: int,
-    line: str,
+    scanned: ScannedLine,
     prev_line: str,
 ) -> None:
-    mk_match = _MKTEMP_ASSIGN_RE.match(line)
+    lineno = scanned.lineno
+    mk_match = _MKTEMP_ASSIGN_RE.match(scanned.code)
     if mk_match:
-        if _EXEMPT_MARKER not in line and _EXEMPT_MARKER not in prev_line:
+        if (
+            _EXEMPT_MARKER not in scanned.raw
+            and _EXEMPT_MARKER not in prev_line
+        ):
             state.mktemp_assigns.append(
                 (state.scope_id, lineno, mk_match.group(1))
             )
 
-    for reg_match in _TEMP_REG_RE.finditer(line):
+    for reg_match in _TEMP_REG_RE.finditer(scanned.code):
         state.temp_regs.append((state.scope_id, lineno, reg_match.group(1)))
 
 
@@ -104,7 +107,7 @@ def _process_invariant_line(
     elif line.startswith("}"):
         state.scope_id = 0
 
-    _record_mktemp_activity(state, lineno, line, prev_line)
+    _record_mktemp_activity(state, scanned, prev_line)
 
     if (
         not continues

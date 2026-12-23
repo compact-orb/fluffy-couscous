@@ -205,10 +205,11 @@ flowchart TD
   over `lib/lint/` (`style`, `invariants`, `workflow-yaml`) — enforcing zero
   tabs, `<=80` columns, 4-space indentation across all `*.sh` (including
   colocated `.github/actions/*/*.sh` scripts), shell invariants
-  (`required_commands`, `EXIT` traps, `mktemp` registration, `errexit`
-  suppression safety, and process-substitution `wait` checks) across non-test
-  `*.sh` files, and workflow/action YAML parsing with inline `run:`
-  `bash -n`/width/tab checks — then runs the full offline Python (via
+  (`required_commands`, `EXIT` traps, `mktemp` registration,
+  `errexit`-suppression safety including `$(...)` pipelines, `"${arr[@]}"`
+  array calls, and callback wrappers, and process-substitution `wait` checks)
+  across non-test `*.sh` files, and workflow/action YAML parsing with inline
+  `run:` `bash -n`/width/tab checks — then runs the full offline Python (via
   `tests/run_tests.py`) and Bash test suites (`./lint.sh --lint-only` runs
   static checks only; `tests/test_lint.py` covers `lint.sh`,
   `lib/lint_checks.py`, and `lib/lint/`).

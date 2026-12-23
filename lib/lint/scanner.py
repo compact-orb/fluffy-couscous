@@ -37,6 +37,24 @@ def scan_single_quoted(
     return n, False
 
 
+def skip_cmd_subst(text: str, i: int) -> int:
+    """Advance past a $(...) span starting after '$('."""
+    n = len(text)
+    depth = 1
+    while i < n and depth > 0:
+        nxt = skip_quoted_or_escape(text, i)
+        if nxt > i:
+            i = nxt
+            continue
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        i += 1
+    return i
+
+
 def scan_double_quoted(
     text: str, i: int, *, stop_on_cmdsub: bool = False
 ) -> tuple[int, str]:
@@ -47,12 +65,13 @@ def scan_double_quoted(
         if ch == "\\" and i + 1 < n:
             i += 2
         elif (
-            stop_on_cmdsub
-            and ch == "$"
+            ch == "$"
             and text[i : i + 2] == "$("
             and text[i : i + 3] != "$(("
         ):
-            return i + 2, "cmdsub"
+            if stop_on_cmdsub:
+                return i + 2, "cmdsub"
+            i = skip_cmd_subst(text, i + 2)
         elif ch == '"':
             return i + 1, "closed"
         else:

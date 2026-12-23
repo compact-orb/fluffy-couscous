@@ -10,6 +10,8 @@ from .scanner import (
     FUNC_DEF_RE,
     ScannedLine,
     read_quoted_word_part,
+    scan_single_quoted,
+    skip_cmd_subst,
     skip_quoted_or_escape,
 )
 
@@ -102,6 +104,43 @@ def contains_cmd_subst(text: str) -> bool:
             return True
         i += 1
     return False
+
+
+def extract_cmd_subst_bodies(text: str) -> list[str]:
+    """Return balanced $(...) bodies outside single quotes."""
+    bodies: list[str] = []
+    i = 0
+    n = len(text)
+    in_dq = False
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if not in_dq and ch == "$" and i + 1 < n and text[i + 1] == "'":
+            i = scan_single_quoted(text, i + 2, allow_escape=True)[0]
+            continue
+        if not in_dq and ch == "'":
+            i = scan_single_quoted(text, i + 1, allow_escape=False)[0]
+            continue
+        if ch == '"':
+            in_dq = not in_dq
+            i += 1
+            continue
+        if (
+            ch == "$"
+            and text[i : i + 2] == "$("
+            and text[i : i + 3] != "$(("
+        ):
+            end = skip_cmd_subst(text, i + 2)
+            body_end = (
+                end - 1 if end > i + 2 and text[end - 1] == ")" else end
+            )
+            bodies.append(text[i + 2 : body_end])
+            i = end
+            continue
+        i += 1
+    return bodies
 
 
 def _is_non_bg_amp(text: str, i: int) -> bool:
