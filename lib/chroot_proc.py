@@ -356,6 +356,30 @@ def _drain_compilers(
     return set()
 
 
+def _wait_until_safe(
+    proc_root: str,
+    target_root: str,
+    target_dev_ino: Optional[Tuple[int, int]],
+    fd_substrings: Tuple[str, ...],
+    *,
+    remaining_attempts: int,
+    poll_interval: float,
+    sleep_fn: Callable[[float], None],
+) -> Tuple[bool, int]:
+    """Poll until no unsafe process is active or remaining_attempts ends."""
+    while remaining_attempts > 0:
+        if not has_unsafe_process(
+            proc_root, target_root, target_dev_ino, fd_substrings
+        ):
+            return True, remaining_attempts
+        sleep_fn(poll_interval)
+        remaining_attempts -= 1
+    is_safe = not has_unsafe_process(
+        proc_root, target_root, target_dev_ino, fd_substrings
+    )
+    return is_safe, 0
+
+
 def wait_safe_point(
     target_root: str,
     *,
@@ -381,42 +405,63 @@ def wait_safe_point(
     fd_substrings = _build_fd_substrings(
         gpg_dir, secureboot_dir, binpkgs_dir=binpkgs_dir
     )
+    remaining_attempts = max(0, max_attempts)
+    remaining_drain = max(0, compiler_drain_attempts)
 
-    for _ in range(max_attempts):
+    def drain_sleep(interval: float) -> None:
+        nonlocal remaining_drain
+        remaining_drain = max(0, remaining_drain - 1)
+        sleep_fn(interval)
+
+    while True:
+        is_safe, remaining_attempts = _wait_until_safe(
+            proc_root,
+            norm_root,
+            target_dev_ino,
+            fd_substrings,
+            remaining_attempts=remaining_attempts,
+            poll_interval=poll_interval,
+            sleep_fn=sleep_fn,
+        )
+        if not is_safe:
+            return 1
+
+        stopped_pids = _drain_compilers(
+            proc_root,
+            norm_root,
+            target_dev_ino,
+            drain_attempts=remaining_drain,
+            poll_interval=poll_interval,
+            kill_fn=kill_fn,
+            sleep_fn=drain_sleep,
+        )
+
         if not has_unsafe_process(
             proc_root, norm_root, target_dev_ino, fd_substrings
         ):
-            break
-        sleep_fn(poll_interval)
-    else:
-        if has_unsafe_process(
-            proc_root, norm_root, target_dev_ino, fd_substrings
-        ):
-            return 1
+            rc = _stop_gpg_daemons(
+                proc_root,
+                norm_root,
+                target_dev_ino,
+                agent_attempts=agent_attempts,
+                agent_kill_attempts=agent_kill_attempts,
+                agent_poll_interval=agent_poll_interval,
+                kill_fn=kill_fn,
+                sleep_fn=sleep_fn,
+            )
+            if rc != 0:
+                _resume_pids(stopped_pids, kill_fn)
+                return rc
+            if not has_unsafe_process(
+                proc_root, norm_root, target_dev_ino, fd_substrings
+            ):
+                return 0
 
-    stopped_pids = _drain_compilers(
-        proc_root,
-        norm_root,
-        target_dev_ino,
-        drain_attempts=compiler_drain_attempts,
-        poll_interval=poll_interval,
-        kill_fn=kill_fn,
-        sleep_fn=sleep_fn,
-    )
-
-    rc = _stop_gpg_daemons(
-        proc_root,
-        norm_root,
-        target_dev_ino,
-        agent_attempts=agent_attempts,
-        agent_kill_attempts=agent_kill_attempts,
-        agent_poll_interval=agent_poll_interval,
-        kill_fn=kill_fn,
-        sleep_fn=sleep_fn,
-    )
-    if rc != 0 and stopped_pids:
         _resume_pids(stopped_pids, kill_fn)
-    return rc
+        if remaining_attempts <= 0:
+            return 1
+        sleep_fn(poll_interval)
+        remaining_attempts -= 1
 
 
 def resume_chroot_processes(

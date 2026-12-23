@@ -75,8 +75,10 @@ _criu_restore_chroot() {
     log_info "Restored CRIU process tree (PID ${out_ns_init_pid})"
     if ! python3 "${WORK_DIR}/lib/chroot_proc.py" resume \
         --target-root "${real_target_root}"; then
-        log_warn "Failed to resume stopped chroot processes for" \
+        log_error "Failed to resume stopped chroot processes for" \
             "${real_target_root}"
+        kill_chroot_processes "${real_target_root}" || true
+        return 1
     fi
 }
 

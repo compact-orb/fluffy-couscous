@@ -1424,6 +1424,375 @@ printf 'PID=%s\\n' "${{ns_pid}}"
             ],
         )
 
+    def test_wait_safe_point_rechecks_unsafe_process_after_drain_and_retries(
+        self,
+    ) -> None:
+        make_fake_proc(
+            self.proc_root,
+            100,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/ninja",
+            status="State:\tS (sleeping)\nPPid:\t1\n",
+        )
+        make_fake_proc(
+            self.proc_root,
+            200,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/lib/llvm/23/bin/clang-23",
+            status="State:\tR (running)\nPPid:\t100\n",
+        )
+
+        signals: List[Tuple[int, int]] = []
+        sleeps = 0
+
+        def fake_sleep(_: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps == 1:
+                # Compiler exits during drain while a parallel job runs gpg.
+                shutil.rmtree(self.proc_root / "200")
+                make_fake_proc(
+                    self.proc_root,
+                    300,
+                    root_target=str(self.chroot_dir),
+                    exe_target="/usr/bin/gpg",
+                    fds={"3": "/var/cache/binpkgs/app/foo.gpkg.tar"},
+                )
+            elif sleeps == 2:
+                # Unsafe process clears on retry.
+                shutil.rmtree(self.proc_root / "300")
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            max_attempts=5,
+            compiler_drain_attempts=5,
+            kill_fn=lambda pid, sig: signals.append((pid, sig)),
+            sleep_fn=fake_sleep,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(sleeps, 2)
+        self.assertEqual(
+            signals,
+            [
+                (100, signal.SIGSTOP),
+                (100, signal.SIGCONT),
+                (100, signal.SIGSTOP),
+            ],
+        )
+
+    def test_wait_safe_point_fails_closed_when_post_drain_unsafe_persists(
+        self,
+    ) -> None:
+        make_fake_proc(
+            self.proc_root,
+            100,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/ninja",
+            status="State:\tS (sleeping)\nPPid:\t1\n",
+        )
+        make_fake_proc(
+            self.proc_root,
+            200,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/lib/llvm/23/bin/clang-23",
+            status="State:\tR (running)\nPPid:\t100\n",
+        )
+
+        signals: List[Tuple[int, int]] = []
+        sleeps = 0
+
+        def fake_sleep(_: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps == 1:
+                shutil.rmtree(self.proc_root / "200")
+                make_fake_proc(
+                    self.proc_root,
+                    300,
+                    root_target=str(self.chroot_dir),
+                    exe_target="/usr/bin/gpg",
+                    fds={"3": "/var/cache/binpkgs/app/foo.gpkg.tar"},
+                )
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            max_attempts=2,
+            compiler_drain_attempts=5,
+            kill_fn=lambda pid, sig: signals.append((pid, sig)),
+            sleep_fn=fake_sleep,
+        )
+        self.assertEqual(rc, 1)
+        # 1 drain sleep + 2 safe-point retry sleeps.
+        self.assertEqual(sleeps, 3)
+        self.assertEqual(
+            signals,
+            [(100, signal.SIGSTOP), (100, signal.SIGCONT)],
+        )
+
+    def test_wait_safe_point_fails_closed_on_unsafe_after_drain_timeout(
+        self,
+    ) -> None:
+        make_fake_proc(
+            self.proc_root,
+            100,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/ninja",
+            status="State:\tS (sleeping)\nPPid:\t1\n",
+        )
+        make_fake_proc(
+            self.proc_root,
+            200,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/lib/llvm/23/bin/clang-23",
+            status="State:\tR (running)\nPPid:\t100\n",
+        )
+
+        signals: List[Tuple[int, int]] = []
+        sleeps = 0
+
+        def fake_sleep(_: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps == 1:
+                make_fake_proc(
+                    self.proc_root,
+                    300,
+                    root_target=str(self.chroot_dir),
+                    exe_target="/usr/bin/wget",
+                )
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            max_attempts=2,
+            compiler_drain_attempts=2,
+            kill_fn=lambda pid, sig: signals.append((pid, sig)),
+            sleep_fn=fake_sleep,
+        )
+        self.assertEqual(rc, 1)
+        # Drain timeout already resumed driver 100; no duplicate SIGCONT.
+        self.assertEqual(
+            signals,
+            [(100, signal.SIGSTOP), (100, signal.SIGCONT)],
+        )
+
+    def test_wait_safe_point_rechecks_unsafe_after_stop_gpg_daemons(
+        self,
+    ) -> None:
+        make_fake_proc(
+            self.proc_root,
+            100,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/ninja",
+            status="State:\tS (sleeping)\nPPid:\t1\n",
+        )
+        p_agent = make_fake_proc(
+            self.proc_root,
+            400,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/gpg-agent",
+        )
+
+        signals: List[Tuple[int, int]] = []
+        sleeps: List[float] = []
+
+        def fake_kill(pid: int, sig: int) -> None:
+            signals.append((pid, sig))
+            if pid == 400 and sig == signal.SIGTERM and p_agent.exists():
+                # Agent exits, while a parallel job starts curl.
+                shutil.rmtree(p_agent)
+                make_fake_proc(
+                    self.proc_root,
+                    500,
+                    root_target=str(self.chroot_dir),
+                    exe_target="/usr/bin/curl",
+                )
+
+        def fake_sleep(interval: float) -> None:
+            sleeps.append(interval)
+            p_curl = self.proc_root / "500"
+            if p_curl.exists():
+                shutil.rmtree(p_curl)
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            max_attempts=3,
+            compiler_drain_attempts=5,
+            kill_fn=fake_kill,
+            sleep_fn=fake_sleep,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(sleeps, [0.5])
+        self.assertEqual(
+            signals,
+            [
+                (100, signal.SIGSTOP),
+                (400, signal.SIGTERM),
+                (100, signal.SIGCONT),
+                (100, signal.SIGSTOP),
+            ],
+        )
+
+    def test_wait_safe_point_fails_closed_when_post_gpg_unsafe_persists(
+        self,
+    ) -> None:
+        make_fake_proc(
+            self.proc_root,
+            100,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/ninja",
+            status="State:\tS (sleeping)\nPPid:\t1\n",
+        )
+        p_agent = make_fake_proc(
+            self.proc_root,
+            400,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/gpg-agent",
+        )
+
+        signals: List[Tuple[int, int]] = []
+        sleeps: List[float] = []
+
+        def fake_kill(pid: int, sig: int) -> None:
+            signals.append((pid, sig))
+            if pid == 400 and sig == signal.SIGTERM and p_agent.exists():
+                shutil.rmtree(p_agent)
+                make_fake_proc(
+                    self.proc_root,
+                    500,
+                    root_target=str(self.chroot_dir),
+                    exe_target="/usr/bin/curl",
+                )
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            max_attempts=2,
+            compiler_drain_attempts=5,
+            kill_fn=fake_kill,
+            sleep_fn=sleeps.append,
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(sleeps, [0.5, 0.5])
+        self.assertEqual(
+            signals,
+            [
+                (100, signal.SIGSTOP),
+                (400, signal.SIGTERM),
+                (100, signal.SIGCONT),
+            ],
+        )
+
+    def test_wait_safe_point_fails_closed_when_zero_attempts_left_post_drain(
+        self,
+    ) -> None:
+        p_fetch = make_fake_proc(
+            self.proc_root,
+            150,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/wget",
+        )
+        make_fake_proc(
+            self.proc_root,
+            100,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/bin/ninja",
+            status="State:\tS (sleeping)\nPPid:\t1\n",
+        )
+        make_fake_proc(
+            self.proc_root,
+            200,
+            root_target=str(self.chroot_dir),
+            exe_target="/usr/lib/llvm/23/bin/clang-23",
+            status="State:\tR (running)\nPPid:\t100\n",
+        )
+
+        signals: List[Tuple[int, int]] = []
+        sleeps = 0
+
+        def fake_sleep(_: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps == 1:
+                # Pre-drain unsafe clears on the last available attempt.
+                shutil.rmtree(p_fetch)
+            elif sleeps == 2:
+                # During drain, compiler exits and a new unsafe process starts.
+                shutil.rmtree(self.proc_root / "200")
+                make_fake_proc(
+                    self.proc_root,
+                    300,
+                    root_target=str(self.chroot_dir),
+                    exe_target="/usr/bin/gpg",
+                )
+
+        rc = chroot_proc.wait_safe_point(
+            str(self.chroot_dir),
+            proc_root=str(self.proc_root),
+            max_attempts=1,
+            compiler_drain_attempts=5,
+            kill_fn=lambda pid, sig: signals.append((pid, sig)),
+            sleep_fn=fake_sleep,
+        )
+        self.assertEqual(rc, 1)
+        # 1 pre-drain sleep + 1 drain sleep; zero extra sleeps after budget=0.
+        self.assertEqual(sleeps, 2)
+        self.assertEqual(
+            signals,
+            [(100, signal.SIGSTOP), (100, signal.SIGCONT)],
+        )
+
+    def test_bash_criu_restore_fails_closed_when_resume_fails(self) -> None:
+        criu_dir = self.tmp / "criu-images"
+        criu_dir.mkdir()
+        (self.chroot_dir / "var" / "tmp").mkdir(parents=True)
+        killed_log = self.tmp / "killed-root.txt"
+
+        script = f"""
+{bash_prelude(strict=True, include_build=True)}
+criu() {{
+    local pidfile="" prev="" arg
+    for arg in "$@"; do
+        if [[ "${{prev}}" == "--pidfile" ]]; then
+            pidfile="${{arg}}"
+        fi
+        prev="${{arg}}"
+    done
+    printf '4242\\n' > "${{pidfile}}"
+    return 0
+}}
+python3() {{
+    return 1
+}}
+kill_chroot_processes() {{
+    printf '%s\\n' "${{1}}" > "{killed_log}"
+    return 0
+}}
+
+declare -a restore_args=()
+ns_pid=""
+_criu_restore_chroot "{self.chroot_dir}" "{criu_dir}" 2 restore_args ns_pid
+"""
+        res = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertIn(
+            f"ERROR: Failed to resume stopped chroot processes for "
+            f"{self.chroot_dir}",
+            res.stderr,
+        )
+        self.assertEqual(
+            killed_log.read_text(encoding="utf-8").strip(),
+            str(self.chroot_dir),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
