@@ -103,6 +103,8 @@ _sync_max_attempts="${SYNC_GIT_MAX_ATTEMPTS:-3}"
 _sync_retry_delay="${SYNC_RETRY_DELAY:-2}"
 GIT_RETRY_MAX_ATTEMPTS="${GIT_RETRY_MAX_ATTEMPTS:-${_sync_max_attempts}}"
 GIT_RETRY_DELAY="${GIT_RETRY_DELAY:-${_sync_retry_delay}}"
+GH_RETRY_MAX_ATTEMPTS="${GH_RETRY_MAX_ATTEMPTS:-${_sync_max_attempts}}"
+GH_RETRY_DELAY="${GH_RETRY_DELAY:-${_sync_retry_delay}}"
 
 if [[ -z "${FORK_URL}" ]]; then
     FORK_URL="https://github.com/${FORK_REPO}.git"
@@ -426,27 +428,33 @@ build_pr_body() {
 
 PR_BODY="$(build_pr_body)"
 
-EXISTING_PR="$(gh pr list \
-    --base "${BRANCH}" \
-    --head "${SYNC_BRANCH}" \
-    --jq '.[0].number // empty' \
-    --json number \
-    --repo "${FORK_REPO}" \
-    --state open)"
-
-if [[ -n "${EXISTING_PR}" ]]; then
-    printf 'Updating existing PR #%s on %s.\n' "${EXISTING_PR}" "${FORK_REPO}"
-    gh pr edit "${EXISTING_PR}" \
-        --body "${PR_BODY}" \
-        --repo "${FORK_REPO}" \
-        --title "${PR_TITLE}"
-else
-    printf 'Opening new PR on %s (%s -> %s).\n' \
-        "${FORK_REPO}" "${SYNC_BRANCH}" "${BRANCH}"
-    gh pr create \
+upsert_sync_pr() {
+    local existing_pr
+    existing_pr="$(gh pr list \
         --base "${BRANCH}" \
-        --body "${PR_BODY}" \
         --head "${SYNC_BRANCH}" \
+        --jq '.[0].number // empty' \
+        --json number \
         --repo "${FORK_REPO}" \
-        --title "${PR_TITLE}"
-fi
+        --state open)" || return 1
+
+    if [[ -n "${existing_pr}" ]]; then
+        printf 'Updating existing PR #%s on %s.\n' \
+            "${existing_pr}" "${FORK_REPO}"
+        gh pr edit "${existing_pr}" \
+            --body "${PR_BODY}" \
+            --repo "${FORK_REPO}" \
+            --title "${PR_TITLE}"
+    else
+        printf 'Opening new PR on %s (%s -> %s).\n' \
+            "${FORK_REPO}" "${SYNC_BRANCH}" "${BRANCH}" || return 1
+        gh pr create \
+            --base "${BRANCH}" \
+            --body "${PR_BODY}" \
+            --head "${SYNC_BRANCH}" \
+            --repo "${FORK_REPO}" \
+            --title "${PR_TITLE}"
+    fi
+}
+
+retry_command "${GH_RETRY_MAX_ATTEMPTS}" "${GH_RETRY_DELAY}" upsert_sync_pr
