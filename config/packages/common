@@ -48,6 +48,7 @@ net-analyzer/nmap
 net-analyzer/openbsd-netcat
 net-analyzer/traceroute
 net-dns/bind
+net-firewall/nftables
 net-fs/nfs-utils
 net-libs/nodejs
 net-misc/moonlight

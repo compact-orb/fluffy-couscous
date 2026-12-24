@@ -72,7 +72,8 @@ flowchart TD
   `<repo:profile/path>` targets
   (`automatic-journey:amd64/{goldmont-plus,ps4,x86-64-v3}/gnome`,
   `automatic-journey:arm64/armv8.2-a/gnome`) to plain-text package-set files
-  (`common`, `amd64`, `uefi`, `amd64-uefi`, `goldmont-plus`, `x86-64-v3`).
+  (`common`, `amd64`, `uefi`, `amd64-uefi`, `armv8.2-a`, `goldmont-plus`,
+  `x86-64-v3`).
   `config/packages/pre` (`llvm-runtimes/clang-runtime:21`) is resolved by
   `resolve_pre_packages` (`lib/common.sh`) and emerged by `bin/build.sh` when
   both `--packages` and `--pre-packages` are empty.
