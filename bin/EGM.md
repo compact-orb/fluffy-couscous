@@ -178,7 +178,8 @@ artifacts on completion.
   - `required_commands` adds `awk`, `date`, `dirname`, `du`, `mkfs.fat`,
     `mksquashfs`, `realpath`, `sed`, `truncate`, `xorriso` (sources
     `lib/common.sh`, `lib/build.sh`, `lib/storageto.sh`).
-  - Builds `install-<profile>-<YYYYMMDD>.iso` without `unshare`.
+  - Calls `reexec_private_mount_namespace "_INSTALL_ISO_UNSHARED"` and builds
+    `install-<profile>-<YYYYMMDD>.iso`.
   - **Packages & config**: Emerges live packages (`--buildpkg=n --usepkgonly`),
     deletes `root` password, enables `NetworkManager*` +
     `systemd-resolved.service`, copies repo code into `/opt/fluffy-couscous`
@@ -275,12 +276,12 @@ artifacts on completion.
   unexpected positional arguments (`cli_parse`), validate package atoms via
   `validate_package_atoms`, and pass atoms safely via `printf -v ... '%q'` or
   positional args to `chroot_run`.
-- `build-gce.sh`, `build-oci.sh`, `build-ps4.sh`, and `install.sh` run
-  `cli_parse`, `check_root`, and `check_required_commands` first, then re-exec
-  under `unshare --mount --propagation private` with a unique
-  `_${TARGET}_UNSHARED=1` guard via `reexec_private_mount_namespace` and
-  register mounts/cryptsetup/loops with `managed_*` so `managed_cleanup_all`
-  tears down in Last-In, First-Out (`LIFO`) order.
+- `build-gce.sh`, `build-install.sh`, `build-oci.sh`, `build-ps4.sh`, and
+  `install.sh` run `cli_parse`, `check_root`, and `check_required_commands`
+  first, then re-exec under `unshare --mount --propagation private` with a
+  unique `_${TARGET}_UNSHARED=1` guard via `reexec_private_mount_namespace`
+  and register mounts/cryptsetup/loops with `managed_*` so
+  `managed_cleanup_all` tears down in Last-In, First-Out (`LIFO`) order.
 - The disk image builders (`build-gce.sh`, `build-oci.sh`, `build-ps4.sh`) call
   idempotent `start_binary_packages_mount "${PROFILE}"` right after `unshare`
   so S3 `vfs/refresh` warmup overlaps local disk and Btrfs preparation.

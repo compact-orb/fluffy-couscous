@@ -51,7 +51,11 @@ jobs:
         uses: eclipse-score/apt-install@c1b9a8ff92a064cd3eac3a3e5071ae62ac7eb496
         with:
           packages: |
+            btrfs-progs
+            dosfstools
+            squashfs-tools
             xorriso
+            zstd
 
       - name: Run build-install.sh
         env:
