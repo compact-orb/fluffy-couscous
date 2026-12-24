@@ -74,6 +74,7 @@ sys-apps/smartmontools
 sys-apps/usbutils
 sys-apps/zram-generator
 sys-auth/pam_ssh_agent_auth
+sys-auth/polkit
 sys-block/io-scheduler-udev-rules
 sys-devel/bc
 sys-devel/bison
