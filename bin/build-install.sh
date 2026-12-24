@@ -33,6 +33,7 @@ readonly TARGET_ARCH EFI_ARCH
 
 check_root
 check_required_commands
+reexec_private_mount_namespace "_INSTALL_ISO_UNSHARED" "$0" "${@}"
 readonly STAGE_DIR="${BUILD_DIR}/stage"
 readonly ESP_MOUNT_DIR="${BUILD_DIR}/esp"
 readonly ESP_IMG="${BUILD_DIR}/esp.img"
