@@ -267,8 +267,9 @@ artifacts on completion.
   `fetch`, and `push`): pushes `fork/<branch>` with `--force-with-lease` when
   no allowlisted paths changed (creating a GPG-signed merge commit via
   `git commit-tree` when `--sign` is enabled), or pushes
-  `sync/upstream-<branch>` and creates/updates a GitHub PR (`gh pr create` /
-  `gh pr edit`) listing up to 50 matched paths.
+  `sync/upstream-<branch>` and creates/updates a GitHub PR (`gh pr list`,
+  `gh pr create`, and `gh pr edit` via `retry_command` using
+  `GH_RETRY_MAX_ATTEMPTS` and `GH_RETRY_DELAY`) listing up to 50 matched paths.
 
 ## Invariants
 

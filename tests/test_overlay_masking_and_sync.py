@@ -417,6 +417,18 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
             "with open(log_path, 'a', encoding='utf-8') as f:\n"
             "    f.write(json.dumps(args) + '\\n')\n"
             "state = json.loads(open(state_path, encoding='utf-8').read())\n"
+            "subcmd = ' '.join(args[:2])\n"
+            "failures = state.get('failures', {})\n"
+            "rem = failures.get(subcmd, 0)\n"
+            "if rem > 0:\n"
+            "    failures[subcmd] = rem - 1\n"
+            "    state['failures'] = failures\n"
+            "    if subcmd == 'pr create' and state.get('post_create_fail'):\n"
+            "        state['open_pr'] = '42'\n"
+            "    with open(state_path, 'w', encoding='utf-8') as f:\n"
+            "        f.write(json.dumps(state))\n"
+            "    sys.stderr.write(f'gh {subcmd}: transient API error\\n')\n"
+            "    sys.exit(1)\n"
             "if args[:2] == ['pr', 'list']:\n"
             "    if state.get('open_pr'):\n"
             "        print(state['open_pr'])\n"
@@ -1395,6 +1407,102 @@ class SyncOverlayEndToEndTests(unittest.TestCase):
         fork_head = _git(self.fork_bare, "rev-parse", "refs/heads/master")
         self.assertEqual(fork_head, normal_sha)
         self.assertEqual(self._gh_calls(), [])
+
+    def _push_sensitive_change(self, rel_path: str = "eclass/demo.eclass"):
+        sens_sha = _commit_file(
+            self.work, rel_path, "# sensitive\n", f"add {rel_path}"
+        )
+        _git(self.work, "push", "--quiet", "upstream", "master")
+        return sens_sha
+
+    def test_gh_pr_list_transient_failure_retries_and_opens_pr(self) -> None:
+        self._push_sensitive_change()
+        self.gh_state.write_text(
+            json.dumps({"open_pr": "", "failures": {"pr list": 1}}),
+            encoding="utf-8",
+        )
+        res = self._run_sync("guru", extra_env={"SYNC_RETRY_DELAY": "0"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("WARNING: Command failed (attempt 1/3", res.stderr)
+        calls = [c[:2] for c in self._gh_calls()]
+        self.assertEqual(
+            calls, [["pr", "list"], ["pr", "list"], ["pr", "create"]]
+        )
+
+    def test_gh_pr_edit_transient_failure_retries_and_updates_pr(self) -> None:
+        self._push_sensitive_change()
+        self.gh_state.write_text(
+            json.dumps({"open_pr": "42", "failures": {"pr edit": 1}}),
+            encoding="utf-8",
+        )
+        res = self._run_sync("guru", extra_env={"SYNC_RETRY_DELAY": "0"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("WARNING: Command failed (attempt 1/3", res.stderr)
+        calls = [c[:2] for c in self._gh_calls()]
+        self.assertEqual(
+            calls,
+            [["pr", "list"], ["pr", "edit"], ["pr", "list"], ["pr", "edit"]],
+        )
+
+    def test_gh_pr_create_transient_failure_retries_and_opens_pr(self) -> None:
+        self._push_sensitive_change()
+        self.gh_state.write_text(
+            json.dumps({"open_pr": "", "failures": {"pr create": 1}}),
+            encoding="utf-8",
+        )
+        res = self._run_sync("guru", extra_env={"SYNC_RETRY_DELAY": "0"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("WARNING: Command failed (attempt 1/3", res.stderr)
+        calls = [c[:2] for c in self._gh_calls()]
+        self.assertEqual(
+            calls,
+            [
+                ["pr", "list"],
+                ["pr", "create"],
+                ["pr", "list"],
+                ["pr", "create"],
+            ],
+        )
+
+    def test_gh_pr_create_post_create_timeout_recovers_via_edit(self) -> None:
+        self._push_sensitive_change()
+        self.gh_state.write_text(
+            json.dumps(
+                {
+                    "open_pr": "",
+                    "failures": {"pr create": 1},
+                    "post_create_fail": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        res = self._run_sync("guru", extra_env={"SYNC_RETRY_DELAY": "0"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("WARNING: Command failed (attempt 1/3", res.stderr)
+        calls = [c[:2] for c in self._gh_calls()]
+        self.assertEqual(
+            calls,
+            [["pr", "list"], ["pr", "create"], ["pr", "list"], ["pr", "edit"]],
+        )
+
+    def test_gh_pr_upsert_exits_nonzero_after_retry_exhaustion(self) -> None:
+        self._push_sensitive_change()
+        self.gh_state.write_text(
+            json.dumps({"open_pr": "", "failures": {"pr list": 5}}),
+            encoding="utf-8",
+        )
+        res = self._run_sync(
+            "guru",
+            check=False,
+            extra_env={
+                "GH_RETRY_MAX_ATTEMPTS": "2",
+                "GH_RETRY_DELAY": "0",
+            },
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("WARNING: Command failed (attempt 1/2", res.stderr)
+        calls = [c[:2] for c in self._gh_calls()]
+        self.assertEqual(calls, [["pr", "list"], ["pr", "list"]])
 
 
 class SyncWorkflowParallelTests(unittest.TestCase):
