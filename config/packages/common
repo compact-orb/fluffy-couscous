@@ -51,6 +51,7 @@ net-dns/bind
 net-firewall/nftables
 net-fs/nfs-utils
 net-libs/nodejs
+net-mail/mail-mcp
 net-misc/moonlight
 net-misc/mosh
 net-misc/networkmanager
@@ -63,6 +64,7 @@ net-p2p/qbittorrent
 net-print/cups-filters
 net-print/cups-meta
 net-print/gutenprint
+net-proxy/mcp-auth-proxy
 net-vpn/glowing-computing-machine
 net-vpn/windscribe-bin
 net-vpn/wireguard-tools
