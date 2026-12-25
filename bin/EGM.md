@@ -153,8 +153,9 @@ for teardown; `sync-overlay.sh` sources the lightweight `../lib/core.sh` facade
   - **Subvolumes & packages**: Creates 8 Btrfs subvolumes (`@`, `@home`,
     `@var_log`, `@var_tmp`, `@var_tmp_portage`, `@var_cache_binpkgs`,
     `@var_cache_binhost`, `@swap`), fetches `stage3`, configures
-    `portage/install` + `BINPKG_REPOS`, and emerges `@world` + 19 base packages
-    (plus `sys-firmware/intel-microcode` on `amd64`/`x86_64`).
+    `portage/install` + `BINPKG_REPOS`, and emerges `@world` + 17 base packages
+    (plus `sys-boot/mokutil`, `sys-firmware/intel-microcode`, and
+    `sys-firmware/sof-firmware` on `amd64`/`x86_64`).
   - **Boot & config**: Sets Plymouth `bgrt` before emerging
     `sys-kernel/gentoo-kernel` and running `--depclean`, generates `/etc/fstab`
     + `Secure Boot Certificate.der`, persists repos (`move` mode), and installs

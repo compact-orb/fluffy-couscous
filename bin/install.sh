@@ -327,10 +327,8 @@ install_packages=(
     "sys-apps/fwupd"
     "sys-apps/zram-generator"
     "sys-auth/pam_ssh_agent_auth"
-    "sys-boot/mokutil"
     "sys-boot/plymouth"
     "sys-boot/shim"
-    "sys-firmware/sof-firmware"
     "sys-fs/btrfs-progs"
     "sys-fs/dosfstools"
     "sys-kernel/installkernel"
@@ -339,7 +337,9 @@ install_packages=(
 )
 
 if [[ "${TARGET_ARCH}" == "amd64" || "${TARGET_ARCH}" == "x86_64" ]]; then
+    install_packages+=("sys-boot/mokutil")
     install_packages+=("sys-firmware/intel-microcode")
+    install_packages+=("sys-firmware/sof-firmware")
 fi
 
 IFS=" "

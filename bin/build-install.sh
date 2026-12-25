@@ -83,9 +83,7 @@ install_packages=(
     "net-misc/networkmanager"
     "net-misc/rclone"
     "sys-apps/fwupd"
-    "sys-boot/mokutil"
     "sys-boot/shim"
-    "sys-firmware/sof-firmware"
     "sys-fs/btrfs-progs"
     "sys-fs/dosfstools"
     "sys-fs/e2fsprogs"
@@ -96,7 +94,9 @@ install_packages=(
 )
 
 if [[ "${TARGET_ARCH}" == "amd64" || "${TARGET_ARCH}" == "x86_64" ]]; then
+    install_packages+=("sys-boot/mokutil")
     install_packages+=("sys-firmware/intel-microcode")
+    install_packages+=("sys-firmware/sof-firmware")
 fi
 
 IFS=" "
