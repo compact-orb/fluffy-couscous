@@ -22,6 +22,111 @@ collect_shell_scripts() {
     find . -name '*.sh' -not -path './.git/*' -print0 | sort --zero-terminated
 }
 
+_resolve_lint_jobs() {
+    local jobs=""
+    if [[ -n "${LINT_JOBS+x}" ]]; then
+        jobs="${LINT_JOBS}"
+        if [[ ! "${jobs}" =~ ^[1-9][0-9]*$ ]]; then
+            printf 'ERROR: LINT_JOBS must be a positive integer (got %q)\n' \
+                "${jobs}" >&2
+            return 1
+        fi
+    else
+        if command -v nproc >/dev/null 2>&1; then
+            jobs="$(nproc 2>/dev/null)" || jobs=""
+        fi
+        if [[ ! "${jobs}" =~ ^[1-9][0-9]*$ ]]; then
+            jobs=1
+        fi
+    fi
+    printf '%s\n' "${jobs}"
+}
+
+_run_shellcheck_parallel() {
+    local -a scripts=("$@")
+    local total="${#scripts[@]}"
+    if (( total == 0 )); then
+        return 0
+    fi
+
+    local jobs=""
+    jobs="$(_resolve_lint_jobs)" || return 1
+
+    local -a sc_args=(
+        "--exclude=SC1090,SC2034,SC2154"
+        --external-sources
+        --severity=warning
+        --shell=bash
+    )
+
+    if (( jobs == 1 || total == 1 )); then
+        shellcheck "${sc_args[@]}" "${scripts[@]}"
+        return "${?}"
+    fi
+
+    if (( jobs > total )); then
+        jobs="${total}"
+    fi
+
+    local -a schedule_indices=()
+    local idx
+    local size
+    local sched_fd
+    local sched_pid
+    exec {sched_fd}< <(
+        for idx in "${!scripts[@]}"; do
+            size="$(stat --format=%s "${scripts[${idx}]}")"
+            printf '%s %d\n' "${size}" "${idx}"
+        done | LC_ALL=C sort --key=1,1nr --key=2,2n
+    )
+    sched_pid="${!}"
+    while IFS=' ' read -r -u "${sched_fd}" _ idx; do
+        schedule_indices+=("${idx}")
+    done
+    exec {sched_fd}<&-
+    wait "${sched_pid}" || return 1
+
+    (
+        log_dir="$(mktemp --directory)"
+        trap 'rm --force --recursive "${log_dir}"' EXIT
+        active=0
+        for idx in "${schedule_indices[@]}"; do
+            (
+                rc=0
+                shellcheck "${sc_args[@]}" \
+                    "${scripts[${idx}]}" \
+                    >"${log_dir}/${idx}.out" \
+                    2>"${log_dir}/${idx}.err" || rc="${?}"
+                printf '%d\n' "${rc}" >"${log_dir}/${idx}.rc"
+            ) &
+            active=$(( active + 1 ))
+            if (( active >= jobs )); then
+                wait -n || true
+                active=$(( active - 1 ))
+            fi
+        done
+        wait || true
+
+        failed=0
+        for (( idx = 0; idx < total; idx++ )); do
+            if [[ -s "${log_dir}/${idx}.out" ]]; then
+                cat "${log_dir}/${idx}.out"
+            fi
+            if [[ -s "${log_dir}/${idx}.err" ]]; then
+                cat "${log_dir}/${idx}.err" >&2
+            fi
+            script_rc=""
+            if [[ -s "${log_dir}/${idx}.rc" ]]; then
+                script_rc="$(cat "${log_dir}/${idx}.rc")"
+            fi
+            if [[ "${script_rc}" != "0" ]]; then
+                failed=1
+            fi
+        done
+        exit "${failed}"
+    )
+}
+
 check_shell_syntax_and_lint() {
     if ! command -v shellcheck >/dev/null 2>&1; then
         echo "ERROR: shellcheck is required" >&2
@@ -44,11 +149,7 @@ check_shell_syntax_and_lint() {
         bash -n "${script}"
     done
 
-    shellcheck \
-        --exclude=SC1090,SC2034,SC2154 \
-        --severity=warning \
-        --shell=bash \
-        "${scripts[@]}"
+    _run_shellcheck_parallel "${scripts[@]}"
     echo "Checked ${#scripts[@]} shell scripts with bash -n and shellcheck."
 }
 
@@ -115,6 +216,10 @@ fluffy-couscous.
 Options:
   --help, -h   Show this help message and exit
   --lint-only  Run only static lint, style, invariant, and YAML checks
+
+Environment:
+  LINT_JOBS    Positive integer worker count for shellcheck (default: nproc
+               or 1)
 
 Exit codes:
   0  All selected checks passed
