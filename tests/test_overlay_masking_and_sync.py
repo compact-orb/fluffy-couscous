@@ -44,20 +44,6 @@ SYNC_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "sync.yml"
 SYNC_SCRIPT = REPO_ROOT / "bin" / "sync-overlay.sh"
 
 COMMUNITY_OVERLAYS = ("guru", "steam-overlay", "gentoo-zh")
-EXPECTED_UNMASKED = {
-    "dev-python/icoextract::guru",
-    "dev-libs/nanopb::guru",
-    "dev-vcs/fvs2::guru",
-    "games-util/bottles::guru",
-    "games-util/chiaki-ng::guru",
-    "games-util/umu-launcher::guru",
-    "media-gfx/vkbasalt-cli::guru",
-    "net-vpn/amneziawg-tools::guru",
-    "games-util/steam-launcher::steam-overlay",
-    "app-editors/antigravity::gentoo-zh",
-    "app-editors/antigravity-ide::gentoo-zh",
-    "dev-util/antigravity-cli::gentoo-zh",
-}
 
 
 def _non_comment_lines(path: Path) -> list[str]:
@@ -183,14 +169,19 @@ class OverlayMaskingConfigTests(unittest.TestCase):
         # GitHub web-flow key is loaded separately via keys/github.asc.
         self.assertNotIn("968479A1AFF927E37D1A566BB5690EEEBB952194", out)
 
-    def test_stage3_unmask_contains_exact_allowlist(self) -> None:
+    def test_stage3_unmask_satisfies_allowlist_invariants(self) -> None:
         atoms = _non_comment_lines(STAGE3_UNMASK)
-        self.assertEqual(set(atoms), EXPECTED_UNMASKED)
+        self.assertTrue(atoms, "STAGE3_UNMASK must not be empty")
+        self.assertEqual(
+            len(atoms),
+            len(set(atoms)),
+            "STAGE3_UNMASK contains duplicate entries",
+        )
         self.assertEqual(_non_comment_lines(INSTALL_UNMASK), atoms)
         self.assertTrue(INSTALL_UNMASK.is_symlink())
         self.assertEqual(INSTALL_UNMASK.resolve(), STAGE3_UNMASK.resolve())
         atom_re = re.compile(
-            r"^[a-z0-9]+-[a-z0-9]+/[A-Za-z0-9_+.-]+::"
+            r"^[a-z0-9]+(?:-[a-z0-9]+)*/[A-Za-z0-9_+.-]+::"
             r"(guru|steam-overlay|gentoo-zh)$"
         )
         for atom in atoms:

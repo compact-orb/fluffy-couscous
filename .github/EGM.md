@@ -299,8 +299,8 @@ workflow defines input `choices`.
   `portage/install/package.unmask/overlays` symlink to the `portage/stage3`
   files and stay in sync automatically). Add a `./bin/sync-overlay.sh` call
   (passing `--branch` explicitly; `sync.yml` uses `--branch "master"`) in
-  `sync.yml`, and update `COMMUNITY_OVERLAYS`, `EXPECTED_UNMASKED`, and
-  `atom_re` in `tests/test_overlay_masking_and_sync.py`.
+  `sync.yml`, and update `COMMUNITY_OVERLAYS` and `atom_re` in
+  `tests/test_overlay_masking_and_sync.py`.
 
 ## Side Effects
 
