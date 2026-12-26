@@ -1029,7 +1029,46 @@ class TestLintShellInvariants(unittest.TestCase):
 
 
 class TestLintShellSyntaxAndLint(unittest.TestCase):
-    """Exercise check_shell_syntax_and_lint prerequisite checks in lint.sh."""
+    """Exercise check_shell_syntax_and_lint and LINT_JOBS in lint.sh."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="lint-shell-test-"))
+        self.work = self.tmp / "work"
+        self.work.mkdir()
+        self.bin_dir = self.tmp / "bin"
+        self.bin_dir.mkdir()
+        self.tmpdir = self.tmp / "tmpdir"
+        self.tmpdir.mkdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_script(self, name: str, content: str) -> Path:
+        path = self.work / name
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def _write_mock_shellcheck(self, body: str) -> Path:
+        path = self.bin_dir / "shellcheck"
+        path.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+        path.chmod(0o700)
+        return path
+
+    def _run_check(
+        self, env_prefix: str = "", use_mock: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        path_line = (
+            f'export PATH="{self.bin_dir}:${{PATH}}"\n' if use_mock else ""
+        )
+        script = (
+            f'cd "{self.work}"\n'
+            f'export TMPDIR="{self.tmpdir}"\n'
+            f"{path_line}"
+            f"{env_prefix}"
+            f'source "{LINT_SH}"\n'
+            "check_shell_syntax_and_lint\n"
+        )
+        return run_bash(script, strict=True)
 
     def test_missing_shellcheck_reports_clear_error(self) -> None:
         script = (
@@ -1040,6 +1079,158 @@ class TestLintShellSyntaxAndLint(unittest.TestCase):
         res = run_bash(script, strict=True)
         self.assertEqual(res.returncode, 1)
         self.assertIn("ERROR: shellcheck is required", res.stderr)
+
+    def test_resolve_lint_jobs_validation_and_nproc_fallback(self) -> None:
+        for bad in ("0", "-1", "abc", "", "1.5"):
+            with self.subTest(bad=bad):
+                script = (
+                    f'source "{LINT_SH}"\n'
+                    f'LINT_JOBS="{bad}" _resolve_lint_jobs\n'
+                )
+                res = run_bash(script, strict=True)
+                self.assertEqual(res.returncode, 1)
+                self.assertEqual(res.stdout, "")
+                self.assertIn(
+                    "ERROR: LINT_JOBS must be a positive integer", res.stderr
+                )
+
+        script = (
+            f'source "{LINT_SH}"\n'
+            'unset LINT_JOBS\n'
+            'PATH="" _resolve_lint_jobs\n'
+        )
+        res = run_bash(script, strict=True)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertEqual(res.stdout.strip(), "1")
+
+    def test_invalid_lint_jobs_rejected_by_check(self) -> None:
+        self._write_script("a.sh", "#!/usr/bin/env bash\necho ok\n")
+        self._write_mock_shellcheck("exit 0\n")
+        for bad in ("0", "nope", ""):
+            with self.subTest(bad=bad):
+                res = self._run_check(f'export LINT_JOBS="{bad}"\n')
+                self.assertEqual(res.returncode, 1)
+                self.assertEqual(res.stdout, "")
+                self.assertIn(
+                    "ERROR: LINT_JOBS must be a positive integer", res.stderr
+                )
+
+    def test_serial_fallback_with_lint_jobs_one(self) -> None:
+        self._write_script("a.sh", "#!/usr/bin/env bash\necho a\n")
+        self._write_script("b.sh", "#!/usr/bin/env bash\necho b\n")
+        invocations = self.tmp / "invocations.log"
+        self._write_mock_shellcheck(
+            f'printf "%s\\n" "$*" >> "{invocations}"\n'
+        )
+        res = self._run_check("export LINT_JOBS=1\n")
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn(
+            "Checked 2 shell scripts with bash -n and shellcheck.",
+            res.stdout,
+        )
+        lines = invocations.read_text(encoding="utf-8").splitlines()
+        expected_argv = (
+            "--exclude=SC1090,SC2034,SC2154 --external-sources "
+            "--severity=warning --shell=bash ./a.sh ./b.sh"
+        )
+        self.assertEqual(lines, [expected_argv])
+        self.assertEqual(list(self.tmpdir.iterdir()), [])
+
+    def test_parallel_passing_runs_and_no_leaked_temp_dirs(self) -> None:
+        self._write_script("a.sh", "#!/usr/bin/env bash\necho a\n")
+        self._write_script(
+            "b.sh", "#!/usr/bin/env bash\n" + ("# pad\n" * 10) + "echo b\n"
+        )
+        self._write_script(
+            "c.sh", "#!/usr/bin/env bash\n" + ("# pad\n" * 30) + "echo c\n"
+        )
+        active_file = self.tmp / "started"
+        concurrent_flag = self.tmp / "concurrent"
+        self._write_mock_shellcheck(
+            'target="${@: -1}"\n'
+            f'if [[ ! -f "{active_file}" ]]; then\n'
+            f'    : > "{active_file}"\n'
+            "    for _ in 1 2 3 4 5 6 7 8 9 10; do\n"
+            f'        [[ -f "{concurrent_flag}" ]] && break\n'
+            "        sleep 0.05\n"
+            "    done\n"
+            "else\n"
+            f'    : > "{concurrent_flag}"\n'
+            "fi\n"
+            'printf "out:%s\\n" "${target}"\n'
+            'printf "err:%s\\n" "${target}" >&2\n'
+        )
+
+        res = self._run_check("export LINT_JOBS=2\n")
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertTrue(
+            concurrent_flag.exists(),
+            msg="Expected LINT_JOBS=2 to execute shellcheck concurrently",
+        )
+        out_lines = [
+            line for line in res.stdout.splitlines() if line.startswith("out:")
+        ]
+        self.assertEqual(out_lines, ["out:./a.sh", "out:./b.sh", "out:./c.sh"])
+        err_lines = [
+            line for line in res.stderr.splitlines() if line.startswith("err:")
+        ]
+        self.assertEqual(
+            err_lines,
+            ["err:./a.sh", "err:./b.sh", "err:./c.sh"],
+        )
+        self.assertEqual(list(self.tmpdir.iterdir()), [])
+
+        res_capped = self._run_check("export LINT_JOBS=10\n")
+        self.assertEqual(res_capped.returncode, 0, msg=res_capped.stderr)
+        self.assertEqual(list(self.tmpdir.iterdir()), [])
+
+    def test_parallel_failing_run_replays_deterministic_sorted_output(
+        self,
+    ) -> None:
+        self._write_script("a.sh", "#!/usr/bin/env bash\necho a\n")
+        self._write_script(
+            "b.sh", "#!/usr/bin/env bash\n" + ("# pad\n" * 10) + "echo b\n"
+        )
+        self._write_script(
+            "c.sh", "#!/usr/bin/env bash\n" + ("# pad\n" * 30) + "echo c\n"
+        )
+        self._write_mock_shellcheck(
+            'target="${@: -1}"\n'
+            'case "${target}" in\n'
+            "    ./a.sh)\n"
+            "        sleep 0.15\n"
+            '        printf "out:%s\\n" "${target}"\n'
+            '        printf "fail:%s\\n" "${target}" >&2\n'
+            "        exit 1\n"
+            "        ;;\n"
+            "    ./b.sh)\n"
+            '        printf "out:%s\\n" "${target}"\n'
+            "        exit 0\n"
+            "        ;;\n"
+            "    ./c.sh)\n"
+            '        printf "out:%s\\n" "${target}"\n'
+            '        printf "fail:%s\\n" "${target}" >&2\n'
+            "        exit 1\n"
+            "        ;;\n"
+            "esac\n"
+        )
+
+        res = self._run_check("export LINT_JOBS=2\n")
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(
+            res.stdout.splitlines(),
+            ["out:./a.sh", "out:./b.sh", "out:./c.sh"],
+        )
+        fail_lines = [
+            line
+            for line in res.stderr.splitlines()
+            if line.startswith("fail:")
+        ]
+        self.assertEqual(
+            fail_lines,
+            ["fail:./a.sh", "fail:./c.sh"],
+        )
+        self.assertEqual(list(self.tmpdir.iterdir()), [])
 
 
 class TestLintPythonSyntax(unittest.TestCase):
@@ -1103,6 +1294,8 @@ class TestLintCli(unittest.TestCase):
             "Options:",
             "--help, -h",
             "--lint-only",
+            "Environment:",
+            "LINT_JOBS",
             "Exit codes:",
         ):
             self.assertIn(token, short_res.stdout)
