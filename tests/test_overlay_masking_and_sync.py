@@ -52,6 +52,7 @@ EXPECTED_UNMASKED = {
     "games-util/chiaki-ng::guru",
     "games-util/umu-launcher::guru",
     "media-gfx/vkbasalt-cli::guru",
+    "net-vpn/amneziawg-tools::guru",
     "games-util/steam-launcher::steam-overlay",
     "app-editors/antigravity::gentoo-zh",
     "app-editors/antigravity-ide::gentoo-zh",
