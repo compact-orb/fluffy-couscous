@@ -12,6 +12,7 @@ games-util/bottles::guru
 games-util/chiaki-ng::guru
 games-util/umu-launcher::guru
 media-gfx/vkbasalt-cli::guru
+net-vpn/amneziawg-tools::guru
 
 # ::steam-overlay
 games-util/steam-launcher::steam-overlay
