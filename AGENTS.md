@@ -135,8 +135,8 @@ Sibling checkouts may exist alongside this repo at `../<repo>`:
 3. Update hardcoded test registries when adding target workflows
    (`TARGET_WORKFLOWS` in `tests/test_workflow_profile_validation.py`,
    `EXPECTED_WORKFLOWS` and `IMAGE_WORKFLOWS` in
-   `tests/test_workflow_security.py`), community overlays/unmasks
-   (`COMMUNITY_OVERLAYS`, `EXPECTED_UNMASKED`, `atom_re` in
+   `tests/test_workflow_security.py`), community overlays
+   (`COMMUNITY_OVERLAYS`, `atom_re` in
    `tests/test_overlay_masking_and_sync.py`), or default pinned tool versions
    (`tests/test_setup_tools.py`).
 4. Check `automatic-journey` and `potential-memory` parity when changing
