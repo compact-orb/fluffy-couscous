@@ -35,6 +35,7 @@ EXPECTED_BASE_PACKAGES = (
     "dev-vcs/git",
     "net-misc/networkmanager",
     "sec-policy/apparmor-d",
+    "sys-apps/apparmor-utils",
     "sys-apps/zram-generator",
     "sys-auth/pam_ssh_agent_auth",
     "sys-auth/polkit",
