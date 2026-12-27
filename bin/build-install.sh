@@ -82,6 +82,7 @@ install_packages=(
     "dev-vcs/git"
     "net-misc/networkmanager"
     "net-misc/rclone"
+    "sys-apps/apparmor-utils"
     "sys-apps/fwupd"
     "sys-auth/polkit"
     "sys-boot/shim"
