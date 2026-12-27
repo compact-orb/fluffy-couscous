@@ -4,10 +4,16 @@
 from __future__ import annotations
 
 import re
+import shlex
+import subprocess
 import unittest
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    from tests.helpers import REPO_ROOT, bash_prelude
+except ModuleNotFoundError:
+    from helpers import REPO_ROOT, bash_prelude
+
+IMAGE_SH = REPO_ROOT / "lib" / "image.sh"
 INSTALL_SCRIPT = REPO_ROOT / "bin" / "install.sh"
 
 REQUIRED_FIRST_EMERGE_PACKAGES = (
@@ -20,15 +26,27 @@ REQUIRED_FIRST_EMERGE_PACKAGES = (
 
 
 def _extract_install_packages(script_text: str) -> list[str]:
-    """Return package atoms declared in the install_packages array."""
+    """Evaluate the initial install_packages array with lib/image.sh loaded."""
     match = re.search(
-        r"install_packages=\((.*?)\)",
+        r"install_packages=\(.*?\)",
         script_text,
         flags=re.DOTALL,
     )
     if match is None:
         raise AssertionError("install_packages array not found in install.sh")
-    return re.findall(r'"([^"]+)"', match.group(1))
+    harness = (
+        f"{bash_prelude(strict=True)}"
+        f"source {shlex.quote(str(IMAGE_SH))}\n"
+        f"{match.group(0)}\n"
+        'printf "%s\\n" "${install_packages[@]}"\n'
+    )
+    proc = subprocess.run(
+        ["bash", "-c", harness],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    return [line for line in proc.stdout.splitlines() if line]
 
 
 def _extract_package_chroot_commands(script_text: str) -> list[str]:

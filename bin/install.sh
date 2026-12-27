@@ -22,6 +22,7 @@ required_commands=(
 # relative to the real script location.
 source "$(realpath \
     "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/common.sh")"
+source "${WORK_DIR}/lib/image.sh"
 
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -317,25 +318,13 @@ chroot_create_file "${INSTALL_MOUNT_DIR}" \
     "${cmdline}"
 
 install_packages=(
-    "app-admin/ansible"
-    "app-admin/sudo"
+    "${IMAGE_BASE_PACKAGES[@]}"
     "app-crypt/tpm2-tools"
-    "app-editors/nano"
-    "dev-vcs/git"
-    "net-misc/networkmanager"
-    "sec-policy/apparmor-d"
-    "sys-apps/apparmor-utils"
     "sys-apps/fwupd"
-    "sys-apps/zram-generator"
-    "sys-auth/pam_ssh_agent_auth"
-    "sys-auth/polkit"
     "sys-boot/plymouth"
     "sys-boot/shim"
-    "sys-fs/btrfs-progs"
-    "sys-fs/dosfstools"
     "sys-kernel/installkernel"
     "sys-kernel/linux-firmware"
-    "sys-process/audit"
 )
 
 if [[ "${TARGET_ARCH}" == "amd64" || "${TARGET_ARCH}" == "x86_64" ]]; then

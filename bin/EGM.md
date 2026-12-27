@@ -122,8 +122,8 @@ for teardown; `sync-overlay.sh` sources the lightweight `../lib/core.sh` facade
 - `required_commands`: `blkid`, `btrfs`, `dirname`, `mkfs.btrfs`, `mkfs.fat`,
   `realpath`, `sfdisk`, `sync`, `udevadm`, `wipefs` (plus `base32`, `chmod`,
   `cryptsetup`, `fold`, `head`, `mktemp`, `paste`, `shred`,
-  `systemd-cryptenroll` when `--encrypt` is set, plus
-  `lib/common.sh`).
+  `systemd-cryptenroll` when `--encrypt` is set, plus `lib/common.sh`; also
+  sources `lib/image.sh`).
 - Required options: `-p|--profile`, `-d|--drive`, `-s|--swap` (non-negative
   integer swapfile size in GiB, validated against `^[0-9]+$`).
 - Optional options & flags: `-e|--encrypt` (flag, default `0`), `-u|--user`
@@ -153,7 +153,8 @@ for teardown; `sync-overlay.sh` sources the lightweight `../lib/core.sh` facade
   - **Subvolumes & packages**: Creates 8 Btrfs subvolumes (`@`, `@home`,
     `@var_log`, `@var_tmp`, `@var_tmp_portage`, `@var_cache_binpkgs`,
     `@var_cache_binhost`, `@swap`), fetches `stage3`, configures
-    `portage/install` + `BINPKG_REPOS`, and emerges `@world` + 17 base packages
+    `portage/install` + `BINPKG_REPOS`, and emerges `@world` +
+    `IMAGE_BASE_PACKAGES` (from `lib/image.sh`) + installer-specific packages
     (plus `sys-boot/mokutil`, `sys-firmware/intel-microcode`, and
     `sys-firmware/sof-firmware` on `amd64`/`x86_64`).
   - **Boot & config**: Sets Plymouth `bgrt` before emerging

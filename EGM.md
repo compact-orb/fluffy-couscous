@@ -49,7 +49,7 @@ flowchart TD
     GHA -->|"dispatches fork & overlay sync"| BinSync
     BinStage -->|"sources runtime & CRIU"| Lib
     BinImg -->|"sources runtime & signing"| Lib
-    BinInst -->|"sources common.sh"| Lib
+    BinInst -->|"sources common.sh & image.sh"| Lib
     BinSync -->|"reads package.unmask/overlays"| Cfg
     Lib -->|"reads profiles, masks, keys"| Cfg
     Lib -->|"reads/writes stages, binpkgs, logs"| S3
