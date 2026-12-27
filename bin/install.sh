@@ -327,6 +327,7 @@ install_packages=(
     "sys-apps/fwupd"
     "sys-apps/zram-generator"
     "sys-auth/pam_ssh_agent_auth"
+    "sys-auth/polkit"
     "sys-boot/plymouth"
     "sys-boot/shim"
     "sys-fs/btrfs-progs"
