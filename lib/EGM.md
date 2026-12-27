@@ -538,9 +538,9 @@ direct host tools (`chmod`, `env`, `find`, `mktemp`, `sed`, `shred`,
 ### `lib/image.sh`
 
 Thin opt-in facade loader: auto-sources `lib/common.sh` if unset, sets
-`_IMAGE_SH_INCLUDED=1`, declares readonly `IMAGE_BASE_PACKAGES` (11-package
-base list shared by GCE, OCI, and PS4 image builders), and sources
-`lib/build/image.sh`:
+`_IMAGE_SH_INCLUDED=1`, declares readonly `IMAGE_BASE_PACKAGES` (shared base
+package list used by `bin/install.sh` and the GCE, OCI, and PS4 image
+builders), and sources `lib/build/image.sh`:
 - `scrub_target_machine_id(target_root)` (empties `/etc/machine-id` and removes
   `/var/lib/dbus/machine-id`, `/etc/hostname`, `/root/.ansible`, and
   `/etc/ssh/ssh_host_*` with `validate_chroot_path`).

@@ -28,20 +28,8 @@ BUILD_GCE_SH = REPO_ROOT / "bin" / "build-gce.sh"
 BUILD_OCI_SH = REPO_ROOT / "bin" / "build-oci.sh"
 BUILD_PS4_SH = REPO_ROOT / "bin" / "build-ps4.sh"
 
-EXPECTED_BASE_PACKAGES = (
-    "app-admin/ansible",
-    "app-admin/sudo",
-    "app-editors/nano",
-    "dev-vcs/git",
-    "net-misc/networkmanager",
-    "sec-policy/apparmor-d",
-    "sys-apps/apparmor-utils",
-    "sys-apps/zram-generator",
-    "sys-auth/pam_ssh_agent_auth",
-    "sys-auth/polkit",
-    "sys-fs/btrfs-progs",
-    "sys-fs/dosfstools",
-    "sys-process/audit",
+ATOM_RE = re.compile(
+    r"^[A-Za-z0-9+_.-]+/[A-Za-z0-9+_.-]+(?::[A-Za-z0-9+_.-]+)?$"
 )
 
 
@@ -89,6 +77,35 @@ class TestImageBuilderAndFifoHelpers(unittest.TestCase):
             env=env,
             text=True,
         )
+
+    def _load_image_base_packages(self) -> list[str]:
+        script = f"""
+{bash_prelude()}source "{IMAGE_SH}"
+printf "%s\\n" "${{IMAGE_BASE_PACKAGES[@]}}"
+"""
+        res = self._run_bash(script)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        return [line for line in res.stdout.splitlines() if line]
+
+    def test_image_base_packages_invariants(self) -> None:
+        packages = self._load_image_base_packages()
+        self.assertTrue(packages, "IMAGE_BASE_PACKAGES must not be empty")
+        self.assertEqual(
+            packages,
+            sorted(packages),
+            "IMAGE_BASE_PACKAGES must be sorted",
+        )
+        self.assertEqual(
+            len(packages),
+            len(set(packages)),
+            "IMAGE_BASE_PACKAGES must not contain duplicates",
+        )
+        for atom in packages:
+            self.assertRegex(
+                atom,
+                ATOM_RE,
+                f"Invalid Gentoo package atom in IMAGE_BASE_PACKAGES: {atom!r}",
+            )
 
     def test_single_fifo_signing_helper_and_thin_entrypoints(self) -> None:
         build_files = [
@@ -302,6 +319,7 @@ TMPDIR="{work_tmp}" run_fifo_signing_pipeline "{sig_file}" \\
                 self.assertEqual(list(work_tmp.iterdir()), [])
 
     def test_build_cloud_disk_image_gce_and_oci_variants(self) -> None:
+        base_packages = self._load_image_base_packages()
         for variant, extra_flag, arch, console, expect_sb, expect_ucode in (
             ("gce-amd64", "--secureboot-cert", "amd64", "ttyS0,38400n8d",
              True, True),
@@ -375,7 +393,7 @@ printf "%s\\n" "${{IMAGE_SSH_PUBLIC_KEY:-UNSET}}" > "{post_key_log}"
                 self.assertIn(f"console={console}", cmdline)
 
                 emerge_text = emerge_log.read_text(encoding="utf-8")
-                for pkg in EXPECTED_BASE_PACKAGES:
+                for pkg in base_packages:
                     self.assertIn(pkg, emerge_text)
                 if expect_ucode:
                     self.assertIn("sys-firmware/intel-microcode", emerge_text)

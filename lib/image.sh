@@ -1,4 +1,5 @@
-# Sourced by disk image builders (build-gce.sh, build-oci.sh, build-ps4.sh).
+# Sourced by disk image builders and installer (build-gce.sh, build-oci.sh,
+# build-ps4.sh, install.sh).
 # Requires lib/common.sh to be loaded.
 
 _image_lib_dir="${BASH_SOURCE[0]%/*}"
