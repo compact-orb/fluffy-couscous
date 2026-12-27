@@ -37,6 +37,7 @@ EXPECTED_BASE_PACKAGES = (
     "sec-policy/apparmor-d",
     "sys-apps/zram-generator",
     "sys-auth/pam_ssh_agent_auth",
+    "sys-auth/polkit",
     "sys-fs/btrfs-progs",
     "sys-fs/dosfstools",
     "sys-process/audit",

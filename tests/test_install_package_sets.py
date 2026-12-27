@@ -167,6 +167,7 @@ class TestInstallPackageSets(unittest.TestCase):
             with self.subTest(profile=profile, script="build-install.sh"):
                 requested = _eval_install_packages(BUILD_INSTALL_SCRIPT, arch)
                 self.assertTrue(requested)
+                self.assertIn("sys-auth/polkit", requested)
                 self.assertIn("sys-kernel/gentoo-kernel", requested)
                 missing = sorted(set(requested) - available)
                 self.assertEqual(
@@ -184,6 +185,7 @@ class TestInstallPackageSets(unittest.TestCase):
                     + extra_install_pkgs
                 )
                 self.assertTrue(requested)
+                self.assertIn("sys-auth/polkit", requested)
                 self.assertIn("sys-kernel/gentoo-kernel", requested)
                 missing = sorted(set(requested) - available)
                 self.assertEqual(

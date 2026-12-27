@@ -83,6 +83,7 @@ install_packages=(
     "net-misc/networkmanager"
     "net-misc/rclone"
     "sys-apps/fwupd"
+    "sys-auth/polkit"
     "sys-boot/shim"
     "sys-fs/btrfs-progs"
     "sys-fs/dosfstools"
