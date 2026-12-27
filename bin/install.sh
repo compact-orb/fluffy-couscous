@@ -324,6 +324,7 @@ install_packages=(
     "dev-vcs/git"
     "net-misc/networkmanager"
     "sec-policy/apparmor-d"
+    "sys-apps/apparmor-utils"
     "sys-apps/fwupd"
     "sys-apps/zram-generator"
     "sys-auth/pam_ssh_agent_auth"
