@@ -168,8 +168,10 @@ workflow defines input `choices`.
   `avrea-ubuntu-26.04-32-vcpu` / `github_hosted: false` override).
 - **`build-{install,gce,oci,ps4}.yml`** (`workflow_dispatch`): each takes
   required `profile`, sets `timeout-minutes: 180`, routes `arm64` profiles to
-  `ubuntu-26.04-arm` (except `build-ps4.yml` fixed on `ubuntu-26.04`), sets up
-  `setup-tools`, `configure-apt-retries`, and host packages, validates
+  `ubuntu-26.04-arm` (except `build-ps4.yml` fixed on `ubuntu-26.04`), runs
+  `configure-apt-retries`, installs sorted host `apt-install` packages (the 13
+  shared packages from `run-resumable-attempt` minus `criu` plus
+  target-specific packages), then runs `setup-tools`, validates
   `TARGET_PROFILE` against `list_profiles` **before** `sudo`, and runs
   `bin/build-{install,gce,oci,ps4}.sh` with explicit `SUDO_PRESERVE_ENV`
   secrets (`build-install.yml` and `build-ps4.yml` pass
@@ -278,15 +280,18 @@ workflow defines input `choices`.
 - **Adding a target image workflow (`build-<target>.yml`)**: Mirror
   `build-gce.yml`: include workflow-level `concurrency`
   (`group: build-<target>-${{ inputs.profile }}`, `cancel-in-progress: false`),
-  `timeout-minutes: 180`, `setup-tools` (with `storageto: "true"`), required
-  `apt-install` host tools,
-  `TARGET_PROFILE` env-var validation against `list_profiles` before `sudo`,
-  and `SUDO_PRESERVE_ENV` (`SIGNING_KEY`, `S3_SECRET_ACCESS_KEY`,
-  `STORAGETO_KEY`, plus `SECUREBOOT_KEY`/`IMAGE_SSH_PUBLIC_KEY` if used);
-  register the new workflow in `TARGET_WORKFLOWS` inside
-  `tests/test_workflow_profile_validation.py` and in `EXPECTED_WORKFLOWS` and
-  `IMAGE_WORKFLOWS` inside `tests/test_workflow_security.py` so
-  profile-validation, permissions, and concurrency tests cover it.
+  `timeout-minutes: 180`, `configure-apt-retries`, sorted `apt-install` host
+  packages (the shared host packages from `run-resumable-attempt` minus `criu`
+  plus target-specific packages), and then `setup-tools` (default
+  `storageto: "true"`), `TARGET_PROFILE` env-var validation against
+  `list_profiles` before `sudo`, and `SUDO_PRESERVE_ENV` (`SIGNING_KEY`,
+  `S3_SECRET_ACCESS_KEY`, `STORAGETO_KEY`, plus
+  `SECUREBOOT_KEY`/`IMAGE_SSH_PUBLIC_KEY` if used); register the new workflow
+  in `TARGET_WORKFLOWS` inside `tests/test_workflow_profile_validation.py`, in
+  `EXPECTED_WORKFLOWS` and `IMAGE_WORKFLOWS` inside
+  `tests/test_workflow_security.py`, and in `IMAGE_WORKFLOW_EXTRA_PACKAGES`
+  inside `tests/test_image_workflow_host_deps.py` so profile-validation,
+  permissions, concurrency, step-order, and host-package tests cover it.
 - **Bumping pinned tools**: Updating `rclone` or `storageto` versions without
   caller-supplied SHA-256 inputs requires updating the default inputs in
   `.github/actions/setup-tools/action.yml`, the single canonical digest lookup
@@ -327,6 +332,7 @@ workflow defines input `choices`.
   PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
     tests.test_workflow_profile_validation \
     tests.test_workflow_security \
+    tests.test_image_workflow_host_deps \
     tests.test_setup_tools \
     tests.test_publish_resume_stage \
     tests.test_resume_streaming_restore \

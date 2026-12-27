@@ -143,10 +143,21 @@ class TestBuildInstallIsolationAndWorkflow(unittest.TestCase):
         self.assertEqual(
             packages,
             [
+                "aria2",
                 "btrfs-progs",
+                "cryptsetup",
+                "curl",
                 "dosfstools",
+                "fuse3",
+                "gawk",
+                "git",
+                "gnupg",
                 "squashfs-tools",
+                "udev",
+                "unzip",
+                "util-linux-extra",
                 "xorriso",
+                "xz-utils",
                 "zstd",
             ],
         )
