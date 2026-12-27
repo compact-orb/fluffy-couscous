@@ -35,8 +35,9 @@ workflow defines input `choices`.
   `/etc/apt/apt.conf.d/80-retries` (`Acquire::Retries "5"`,
   `Acquire::http::Timeout "30"`, `Acquire::https::Timeout "30"`,
   `DPkg::Lock::Timeout "60"`) before `eclipse-score/apt-install@c1b9a8ff`
-  across `run-resumable-attempt` and `build-{install,gce,oci,ps4}.yml`, and
-  before `apt-get` in `ci.yml`.
+  across `run-resumable-attempt`, `_resumable-pipeline.yml` (`prune`),
+  `_resumable-profile.yml` (`cleanup`), and `build-{install,gce,oci,ps4}.yml`,
+  and before `apt-get` in `ci.yml`.
 - **`setup-tools/action.yml`** (with colocated `digests.sh`,
   `resolve-digests.sh`, and `install-tools.sh` invoked via
   `${{ github.action_path }}`):
@@ -124,11 +125,13 @@ workflow defines input `choices`.
   - `setup` (`timeout-minutes: 10`) runs a sparse checkout of `config` and
     `lib` and builds `profiles` JSON (single `inputs.profile` for `bootstrap`,
     else `list_profiles` from `config/profiles`).
-  - Parallel `prune` job (`timeout-minutes: 15`, `if: ${{ inputs.github_hosted }}`,
-    no `needs:` link from `profile`) installs `rclone` (`storageto: "false"`)
-    and prunes `:s3:${S3_BUCKET_NAME}/resumes/` snapshots older than `24h`
-    (failing closed on S3 delete errors without `|| true`, with
-    `S3_SECRET_ACCESS_KEY` scoped to the `Prune Stale Snapshots` step).
+  - Parallel `prune` job (`timeout-minutes: 15`,
+    `if: ${{ inputs.github_hosted }}`, no `needs:` link from `profile`) runs
+    `configure-apt-retries`, installs host `aria2` and `unzip` packages,
+    installs `rclone` (`storageto: "false"`), and prunes
+    `:s3:${S3_BUCKET_NAME}/resumes/` snapshots older than `24h` (failing closed
+    on S3 delete errors without `|| true`, with `S3_SECRET_ACCESS_KEY` scoped
+    to the `Prune Stale Snapshots` step).
   - `profile` fans out with `fail-fast: false` into `_resumable-profile.yml`
     with explicit `secrets:`.
 - **`_resumable-profile.yml` (`workflow_call`)**:
@@ -144,12 +147,14 @@ workflow defines input `choices`.
     `attempt-1`..`attempt-7` and `"false"` for `attempt-8` so the final
     allowed attempt skips snapshot upload and fails with exit `124` on
     timeout, and passing secrets via `run-resumable-attempt` inputs.
-  - `cleanup` (`timeout-minutes: 15`, `always() && inputs.github_hosted`)
-    deletes run-scoped S3 resume snapshots on cancellation, on failure with
-    `has_resume == 'true'`, or after defensive `max_attempts` exhaustion with
-    `has_resume == 'true'` (failing closed on S3 delete errors without
-    `|| true` and exiting non-zero if `EXHAUSTED == 'true'`, with
-    `S3_SECRET_ACCESS_KEY` scoped to `Purge Run Snapshots`).
+  - `cleanup` (`timeout-minutes: 15`, `always() && inputs.github_hosted`) runs
+    `configure-apt-retries`, installs host `aria2` and `unzip` packages,
+    installs `rclone` (`storageto: "false"`), and deletes run-scoped S3 resume
+    snapshots on cancellation, on failure with `has_resume == 'true'`, or after
+    defensive `max_attempts` exhaustion with `has_resume == 'true'` (failing
+    closed on S3 delete errors without `|| true` and exiting non-zero if
+    `EXHAUSTED == 'true'`, with `S3_SECRET_ACCESS_KEY` scoped to
+    `Purge Run Snapshots`).
 
 ### Dispatch & CI Workflows (`.github/workflows/`)
 

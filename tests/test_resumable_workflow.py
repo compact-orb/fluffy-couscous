@@ -341,6 +341,8 @@ class TestResumableWorkflowStructure(unittest.TestCase):
     def test_configure_apt_retries_runs_before_apt_install(self) -> None:
         targets = [
             ATTEMPT_ACTION_YML,
+            PIPELINE_YML,
+            PROFILE_YML,
             WORKFLOWS_DIR / "build-oci.yml",
             WORKFLOWS_DIR / "build-gce.yml",
             WORKFLOWS_DIR / "build-install.yml",
@@ -354,6 +356,50 @@ class TestResumableWorkflowStructure(unittest.TestCase):
                 self.assertIn(apt_cfg, text)
                 self.assertIn(apt_inst, text)
                 self.assertLess(text.index(apt_cfg), text.index(apt_inst))
+
+    def test_prune_and_cleanup_install_setup_tools_host_deps(self) -> None:
+        targets = (
+            (PIPELINE_YML, "prune"),
+            (PROFILE_YML, "cleanup"),
+        )
+        for path, job_name in targets:
+            with self.subTest(file=path.name, job=job_name):
+                block = self._extract_job_block(
+                    path.read_text(encoding="utf-8"), job_name
+                )
+                checkout_marker = "uses: actions/checkout@v7"
+                apt_cfg_marker = (
+                    "uses: ./.github/actions/configure-apt-retries"
+                )
+                apt_inst_marker = "uses: eclipse-score/apt-install@"
+                setup_tools_marker = "uses: ./.github/actions/setup-tools"
+                positions = []
+                for marker in (
+                    checkout_marker,
+                    apt_cfg_marker,
+                    apt_inst_marker,
+                    setup_tools_marker,
+                ):
+                    self.assertIn(marker, block)
+                    positions.append(block.index(marker))
+                self.assertEqual(positions, sorted(positions))
+
+                install_match = re.search(
+                    r"- name:\s*Install Host Dependencies\n"
+                    r"(?:\s+#.*\n)*"
+                    r"\s+uses:\s*eclipse-score/apt-install@[0-9a-f]{40}\n"
+                    r"\s+with:\n"
+                    r"\s+packages:\s*\|\n"
+                    r"((?:\s+[a-z0-9.+-]+\n)+)",
+                    block,
+                )
+                self.assertIsNotNone(install_match)
+                pkgs = [
+                    line.strip()
+                    for line in install_match.group(1).splitlines()
+                ]
+                self.assertEqual(pkgs, ["aria2", "unzip"])
+                self.assertEqual(pkgs, sorted(pkgs))
 
     def test_composite_action_uses_heuristic_btrfs_compression(self) -> None:
         action_text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
