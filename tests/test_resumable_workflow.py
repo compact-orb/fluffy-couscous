@@ -1562,6 +1562,7 @@ class TestResumableProfileSelection(unittest.TestCase):
             ("build", ps4, [ps4]),
             ("update", f"{ps4}\r", [ps4]),
             ("build", f"  {ps4}   {arm}  ", [ps4, arm]),
+            ("build", f"{ps4}\r{arm}", [ps4, arm]),
             ("update", f"{v3}\t{ps4}\r\n{v3}\n{ps4}", [v3, ps4]),
         ]
         for mode, raw_input, expected in cases:
@@ -1581,11 +1582,16 @@ class TestResumableProfileSelection(unittest.TestCase):
         ps4 = "automatic-journey:amd64/ps4/gnome"
         bad_inputs = [
             "automatic-journey:amd64/ps4/gnmoe",
+            "automatic-journey:amd64/\rps4/gnome",
             f"{ps4} unknown:amd64/nope/gnome",
             f"{ps4}$(touch {canary})",
             f"{ps4} `touch {canary}`",
             f'{ps4}"; touch {canary}; #',
             f"{ps4}\n$(touch {canary})",
+            "\v",
+            "\f",
+            "  \v  ",
+            f"{ps4}\v",
             "#",
             "*",
             ".*",
