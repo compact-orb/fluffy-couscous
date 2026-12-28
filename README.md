@@ -185,7 +185,13 @@ When a build times out, CRIU (`criu dump` / `criu restore`) saves the running
 `emerge` processes, uploads the intermediate Btrfs image to S3, and resumes on
 the next job (up to 8 attempts for `Build` and `Bootstrap`, and up to 4
 attempts for `Update`). Old snapshots are deleted automatically, though setting
-a 1-2 day expiration rule on `resumes/` in S3 is recommended.
+a 1-2 day expiration rule on `resumes/` in S3 is recommended. Passing
+`use_avrea: true` keeps `setup` on GitHub-hosted `ubuntu-26.04`, routes build
+attempts to `avrea-ubuntu-26.04-32-vcpu` (`amd64`) or
+`avrea-ubuntu-26.04-arm-16-vcpu` (`arm64`, since Avrea's ARM64 tier caps at 16
+vCPU), raises `attempt-1`'s job timeout to 24 hours (`1440` minutes), disables
+GitHub-hosted runner prep/CRIU resume, and auto-clears the default `330m`
+timeout (custom timeout values are preserved).
 
 ## Google Cloud Custom Images (Secure Boot)
 

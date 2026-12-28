@@ -81,9 +81,13 @@ class TestResumableWorkflowStructure(unittest.TestCase):
         self.assertNotIn("setup-tools", setup_block)
         self.assertNotIn("Prune Stale Snapshots", setup_block)
         self.assertNotIn("s3_rclone", setup_block)
+        self.assertIn("runs-on: ubuntu-26.04", setup_block)
         self.assertIn("Generate Profile Matrix", setup_block)
 
-        self.assertIn("if: ${{ inputs.github_hosted }}", prune_block)
+        self.assertIn(
+            "if: ${{ inputs.github_hosted && !inputs.use_avrea }}", prune_block
+        )
+        self.assertIn("runs-on: ubuntu-26.04", prune_block)
         self.assertNotIn("needs:", prune_block)
         self.assertIn("compact-orb/optimize-runner-network@v1", prune_block)
         self.assertRegex(
@@ -1623,6 +1627,194 @@ class TestResumableProfileSelection(unittest.TestCase):
             json.loads(line.removeprefix("profiles=")),
             [target],
         )
+
+
+class TestAvreaRunnerSwitch(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="avrea-switch-test-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_dispatch_workflows_expose_and_forward_use_avrea(self) -> None:
+        for wf_name in ("bootstrap.yml", "build.yml", "update.yml"):
+            with self.subTest(workflow=wf_name):
+                text = (WORKFLOWS_DIR / wf_name).read_text(encoding="utf-8")
+                inputs_block = text.split("\njobs:\n", 1)[0]
+                self.assertRegex(
+                    inputs_block,
+                    r"(?m)^      use_avrea:\n"
+                    r"        description: >-\n"
+                    r"(?:          .+\n)+"
+                    r"        required: false\n"
+                    r"        type: boolean\n"
+                    r"        default: false$",
+                )
+                self.assertIn("use_avrea: ${{ inputs.use_avrea }}", text)
+                self.assertNotIn("# For Avrea:", text)
+                self.assertNotIn("Disabled for Avrea", text)
+
+    def test_pipeline_and_profile_route_avrea_runners(self) -> None:
+        pipeline_text = PIPELINE_YML.read_text(encoding="utf-8")
+        pipeline_inputs = pipeline_text.split("\njobs:\n", 1)[0]
+        self.assertRegex(
+            pipeline_inputs,
+            r"(?m)^      arm_runner:\n"
+            r"        description: .+\n"
+            r"        required: false\n"
+            r"        type: string\n"
+            r"        default: ubuntu-26\.04-arm$",
+        )
+        self.assertRegex(
+            pipeline_inputs,
+            r"(?m)^      use_avrea:\n"
+            r"        description: >-\n"
+            r"(?:          .+\n)+"
+            r"        required: false\n"
+            r"        type: boolean\n"
+            r"        default: false$",
+        )
+        profile_block = TestResumableWorkflowStructure._extract_job_block(
+            pipeline_text, "profile"
+        )
+        self.assertIn(
+            "${{ inputs.use_avrea && 'avrea-ubuntu-26.04-32-vcpu' || "
+            "inputs.runner }}",
+            profile_block,
+        )
+        self.assertIn(
+            "${{ inputs.use_avrea && 'avrea-ubuntu-26.04-arm-16-vcpu' ||\n"
+            "        inputs.arm_runner }}",
+            profile_block,
+        )
+        self.assertIn(
+            "github_hosted: ${{ inputs.github_hosted && !inputs.use_avrea }}",
+            profile_block,
+        )
+
+        profile_text = PROFILE_YML.read_text(encoding="utf-8")
+        self.assertIn("      arm_runner:\n", profile_text)
+        for attempt in range(1, 9):
+            block = TestResumableWorkflowStructure._extract_job_block(
+                profile_text, f"attempt-{attempt}"
+            )
+            self.assertIn(
+                "${{ contains(inputs.profile, 'arm64') && "
+                "inputs.arm_runner ||\n      inputs.runner }}",
+                block,
+            )
+            if attempt == 1:
+                self.assertIn(
+                    "timeout-minutes: "
+                    "${{ inputs.github_hosted && 360 || 1440 }}",
+                    block,
+                )
+            else:
+                self.assertIn("timeout-minutes: 360", block)
+        cleanup_block = TestResumableWorkflowStructure._extract_job_block(
+            profile_text, "cleanup"
+        )
+        self.assertIn("runs-on: ubuntu-26.04", cleanup_block)
+
+    def test_run_attempt_clears_default_timeout_when_use_avrea(self) -> None:
+        action_text = ATTEMPT_ACTION_YML.read_text(encoding="utf-8")
+        self.assertIn(
+            "USE_AVREA: ${{ fromJson(inputs.config).use_avrea }}",
+            action_text,
+        )
+
+        cases: list[tuple[str | None, str | None, str]] = [
+            ("true", "330m", "--timeout="),
+            ("true", "330m\r", "--timeout="),
+            ("true\r", "330m", "--timeout="),
+            ("true", "", "--timeout="),
+            ("true", None, "--timeout="),
+            ("true", "120m", "--timeout=120m"),
+            ("true", "120m\r", "--timeout=120m"),
+            ("false", "330m", "--timeout=330m"),
+            ("false", None, "--timeout="),
+            (None, "330m", "--timeout=330m"),
+        ]
+        for idx, (use_avrea, build_timeout, expected_arg) in enumerate(cases):
+            with self.subTest(
+                use_avrea=use_avrea, build_timeout=build_timeout
+            ):
+                args_log = self.tmp / f"args-{idx}.log"
+                gh_out = self.tmp / f"ghout-{idx}.log"
+                gh_out.write_text("", encoding="utf-8")
+                resume_file = self.tmp / f"resume-{idx}"
+                bin_dir = self.tmp / f"bin-{idx}"
+                bin_dir.mkdir(exist_ok=True)
+                sudo_shim = bin_dir / "sudo"
+                sudo_shim.write_text(
+                    "#!/usr/bin/env bash\n"
+                    'if [[ "${1:-}" == "mkdir" ]]; then exit 0; fi\n'
+                    'if [[ "${1:-}" == --preserve-env=* ]]; then shift; fi\n'
+                    f'printf "%s\\n" "$@" > "{args_log}"\n',
+                    encoding="utf-8",
+                )
+                sudo_shim.chmod(0o755)
+                stub_missing_common_commands(bin_dir)
+                env = os.environ.copy()
+                env.pop("BUILD_TIMEOUT", None)
+                env.pop("USE_AVREA", None)
+                env.update(
+                    {
+                        "ALLOW_RESUME_SAVE": "false",
+                        "ATTEMPT_NUM": "1",
+                        "BINPKGS_HOST_DIR": "",
+                        "BUILD_USEPKG_EXCLUDE": "",
+                        "CLEAN_BINPKGS": "false",
+                        "CRIU_CPU_CLAMP": "auto",
+                        "FIX_BINHOST": "true",
+                        "GITHUB_HOSTED": "false",
+                        "GITHUB_OUTPUT": str(gh_out),
+                        "GITHUB_RUN_ID": "55555",
+                        "INPUT_PACKAGES": "",
+                        "INPUT_PRE_PACKAGES": "",
+                        "JOB_START_TIME": "1700000000",
+                        "MODE": "build",
+                        "NO_JOBS": "false",
+                        "PATH": f"{bin_dir}:{env.get('PATH', '')}",
+                        "RESUME_ENCRYPTION_KEY": "k",
+                        "RESUME_STAGE_FILE": str(resume_file),
+                        "S3_SECRET_ACCESS_KEY": "k",
+                        "SECUREBOOT_KEY": "k",
+                        "SEED_ARCH": "",
+                        "SEED_NAME": "",
+                        "SEED_STAGE": "",
+                        "SIGNING_KEY": "k",
+                        "SKIP_SYSTEM": "false",
+                        "SUDO_PRESERVE_ENV": (
+                            "SIGNING_KEY,S3_SECRET_ACCESS_KEY,SECUREBOOT_KEY,"
+                            "RESUME_ENCRYPTION_KEY,"
+                            "CRIU_CPU_CLAMP,RESUME_STAGE_FILE,BINPKGS_HOST_DIR"
+                        ),
+                        "TARGET_PROFILE": (
+                            "automatic-journey:amd64/x86-64-v3/gnome"
+                        ),
+                        "WORKAROUND": "false",
+                    }
+                )
+                if build_timeout is not None:
+                    env["BUILD_TIMEOUT"] = build_timeout
+                if use_avrea is not None:
+                    env["USE_AVREA"] = use_avrea
+                res = subprocess.run(
+                    [str(RUN_ATTEMPT_SH)],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    check=False,
+                    env=env,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                argv = args_log.read_text(encoding="utf-8").splitlines()
+                self.assertIn(expected_arg, argv)
+                self.assertFalse(
+                    any(a.startswith("--resume-id") for a in argv)
+                )
+                self.assertNotIn("--no-resume-save", argv)
 
 
 if __name__ == "__main__":

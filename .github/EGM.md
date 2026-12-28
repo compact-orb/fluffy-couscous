@@ -59,9 +59,10 @@ workflow defines input `choices`.
   `env:`): executes one resumable build, update, or bootstrap attempt:
   - **Inputs**: accepts required `attempt` (1-based), `profile`, `config` (JSON
     string carrying `_resumable-pipeline.yml` inputs: `mode`, `timeout`,
-    `no_jobs`, `seed_arch`, `seed_name`, `seed_stage`, `workaround`,
-    `pre_packages`, `packages`, `usepkg_exclude`, `clean_binpkgs`,
-    `fix_binhost`, `skip_system`), `github_hosted`, secret inputs
+    `use_avrea`, `no_jobs`, `seed_arch`, `seed_name`, `seed_stage`,
+    `workaround`, `pre_packages`, `packages`, `usepkg_exclude`,
+    `clean_binpkgs`, `fix_binhost`, `skip_system`), `github_hosted`, secret
+    inputs
     (`signing_key`, `s3_secret_access_key`, `secureboot_key`,
     `resume_encryption_key`), and optional `allow_resume_save` (default
     `"true"`) and `resume_stage` (default `stage3`).
@@ -108,7 +109,9 @@ workflow defines input `choices`.
     canonical `validate_package_atoms` (`lib/common/validate.sh`) before
     `sudo`, maps positive `fix_binhost != 'true'` to `--skip-binhost-fix`, runs
     `bin/{bootstrap,build,update}.sh` with `--start-time=${JOB_START_TIME}` and
-    `--timeout=${BUILD_TIMEOUT}` (adding `--resume-id=${GITHUB_RUN_ID}` only
+    `--timeout=${effective_timeout}` (clearing the default `"330m"` timeout
+    when `USE_AVREA == 'true'` while preserving custom durations; adding
+    `--resume-id=${GITHUB_RUN_ID}` only
     when `github_hosted == 'true'`, plus `--no-resume-save` when
     `github_hosted == 'true'` and `allow_resume_save != 'true'`), and outputs
     `has_resume` (`true`/`false`) + `resume_stage` read from
@@ -118,38 +121,48 @@ workflow defines input `choices`.
 
 - **`_resumable-pipeline.yml` (`workflow_call`)**:
   - Requires `mode` (`bootstrap|build|update`); accepts `max_attempts` (default
-    `8`), `runner` (default `ubuntu-26.04`), `github_hosted` (default `true`),
-    `timeout` (default `"330m"`), mode-specific inputs, and explicit
+    `8`), `runner` (default `ubuntu-26.04`), `arm_runner` (default
+    `ubuntu-26.04-arm`), `github_hosted` (default `true`), `use_avrea` (default
+    `false`), `timeout` (default `"330m"`), mode-specific inputs, and explicit
     `workflow_call` `secrets` (`SIGNING_KEY`, `S3_SECRET_ACCESS_KEY`,
     `SECUREBOOT_KEY`, `RESUME_ENCRYPTION_KEY`).
-  - `setup` (`timeout-minutes: 10`) runs a sparse checkout of `config` and
-    `lib` and builds `profiles` JSON (single `inputs.profile` for `bootstrap`,
-    else `resolve_profiles` over optional space-separated `inputs.profiles`
-    validated against `list_profiles` / `config/profiles`, defaulting to all
-    configured profiles when empty).
-  - Parallel `prune` job (`timeout-minutes: 15`,
-    `if: ${{ inputs.github_hosted }}`, no `needs:` link from `profile`) runs
+  - `setup` (`timeout-minutes: 10`, always on `ubuntu-26.04`) runs a sparse
+    checkout of `config` and `lib` and builds `profiles` JSON (single
+    `inputs.profile` for `bootstrap`, else `resolve_profiles` over optional
+    space-separated `inputs.profiles` validated against `list_profiles` /
+    `config/profiles`, defaulting to all configured profiles when empty).
+  - Parallel `prune` job (`timeout-minutes: 15`, always on `ubuntu-26.04`,
+    `if: ${{ inputs.github_hosted && !inputs.use_avrea }}`, no `needs:` link
+    from `profile`) runs
     `configure-apt-retries`, installs host `aria2` and `unzip` packages,
     installs `rclone` (`storageto: "false"`), and prunes
     `:s3:${S3_BUCKET_NAME}/resumes/` snapshots older than `24h` (failing closed
     on S3 delete errors without `|| true`, with `S3_SECRET_ACCESS_KEY` scoped
     to the `Prune Stale Snapshots` step).
   - `profile` fans out with `fail-fast: false` into `_resumable-profile.yml`
-    with explicit `secrets:`.
+    with explicit `secrets:`, switching `runner` to
+    `avrea-ubuntu-26.04-32-vcpu`, `arm_runner` to
+    `avrea-ubuntu-26.04-arm-16-vcpu`, and `github_hosted` to
+    `inputs.github_hosted && !inputs.use_avrea` when `inputs.use_avrea` is
+    `true`.
 - **`_resumable-profile.yml` (`workflow_call`)**:
-  - Requires `profile`, `mode`, `max_attempts`, `runner`, `github_hosted`,
-    `config`, and explicit `workflow_call` `secrets` (`SIGNING_KEY`,
-    `S3_SECRET_ACCESS_KEY`, `SECUREBOOT_KEY`, `RESUME_ENCRYPTION_KEY`); sets
-    `CRIU_CPU_CLAMP: "auto"`.
-  - Chains up to 8 static jobs (`attempt-1`..`attempt-8`, each
-    `timeout-minutes: 360`), gating `attempt-N` on `inputs.github_hosted &&
+  - Requires `profile`, `mode`, `max_attempts`, `runner`, `arm_runner`,
+    `github_hosted`, `config`, and explicit `workflow_call` `secrets`
+    (`SIGNING_KEY`, `S3_SECRET_ACCESS_KEY`, `SECUREBOOT_KEY`,
+    `RESUME_ENCRYPTION_KEY`); sets `CRIU_CPU_CLAMP: "auto"`.
+  - Chains up to 8 static jobs (`attempt-1` with
+    `timeout-minutes: ${{ inputs.github_hosted && 360 || 1440 }}`, and
+    `attempt-2`..`attempt-8` each with `timeout-minutes: 360`), gating
+    `attempt-N` on `inputs.github_hosted &&
     inputs.max_attempts >= N && needs.attempt-(N-1).outputs.has_resume ==
-    'true'`, routing `arm64` profiles to `ubuntu-26.04-arm`, passing
+    'true'`, routing `arm64` profiles to `inputs.arm_runner` and others to
+    `inputs.runner`, passing
     `allow_resume_save: ${{ inputs.max_attempts > N }}` for
     `attempt-1`..`attempt-7` and `"false"` for `attempt-8` so the final
     allowed attempt skips snapshot upload and fails with exit `124` on
     timeout, and passing secrets via `run-resumable-attempt` inputs.
-  - `cleanup` (`timeout-minutes: 15`, `always() && inputs.github_hosted`) runs
+  - `cleanup` (`timeout-minutes: 15`, always on `ubuntu-26.04`,
+    `always() && inputs.github_hosted`) runs
     `configure-apt-retries`, installs host `aria2` and `unzip` packages,
     installs `rclone` (`storageto: "false"`), and deletes run-scoped S3 resume
     snapshots on cancellation, on failure with `has_resume == 'true'`, or after
@@ -163,17 +176,15 @@ workflow defines input `choices`.
 - **`bootstrap.yml`** (`workflow_dispatch`): calls `_resumable-pipeline.yml`
   (`mode: bootstrap`, `max_attempts: 8`), requiring `profile` and exposing
   `seed_arch`, `seed_name`, `seed_stage`, `workaround`, `fix_binhost`,
-  `no_jobs`, `timeout`.
+  `no_jobs`, `timeout`, `use_avrea`.
 - **`build.yml`** (`workflow_dispatch`): calls `_resumable-pipeline.yml`
   (`mode: build`, `max_attempts: 8`), exposing `profiles`, `packages`,
   `pre_packages`, `usepkg_exclude`, `clean_binpkgs`, `fix_binhost`, `no_jobs`,
-  `timeout` (includes commented `avrea-ubuntu-26.04-32-vcpu` /
-  `github_hosted: false` self-hosted runner override).
+  `timeout`, `use_avrea`.
 - **`update.yml`** (`workflow_dispatch`): calls `_resumable-pipeline.yml`
   (`mode: update`, `max_attempts: 4`), exposing `profiles`, `packages`,
-  `usepkg_exclude`, `skip_system`, `fix_binhost`, `no_jobs`, `timeout`
-  (includes commented `avrea-ubuntu-26.04-32-vcpu` / `github_hosted: false`
-  override).
+  `usepkg_exclude`, `skip_system`, `fix_binhost`, `no_jobs`, `timeout`,
+  `use_avrea`.
 - **`build-{install,gce,oci,ps4}.yml`** (`workflow_dispatch`): each takes
   required `profile`, sets `timeout-minutes: 180`, routes `arm64` profiles to
   `ubuntu-26.04-arm` (except `build-ps4.yml` fixed on `ubuntu-26.04`), runs
@@ -265,13 +276,18 @@ workflow defines input `choices`.
 - **Explicit job timeouts**: Every execution job declares an explicit
   `timeout-minutes` limit (`10` for `setup` and `overlay-allowlist-drift`, `15`
   for `ci`, `prune`, and `cleanup`, `30` for `sync`, `180` for
-  `build-{install,gce,oci,ps4}`, and `360` for `attempt-1`..`attempt-8`).
+  `build-{install,gce,oci,ps4}`, `360` when `github_hosted` is `true` or `1440`
+  when `false` for `attempt-1`, and `360` for `attempt-2`..`attempt-8`).
 - **CRIU host compatibility**: `run-resumable-attempt` sets
   `kernel.io_uring_disabled=2` and `_resumable-profile.yml` sets
   `CRIU_CPU_CLAMP="auto"` before running resumable chroots.
 - **Arch runner routing**: Profiles containing `arm64` execute on
-  `ubuntu-26.04-arm` across `_resumable-profile.yml`, `build-install.yml`,
-  `build-gce.yml`, and `build-oci.yml`.
+  `inputs.arm_runner` (`ubuntu-26.04-arm` by default, or
+  `avrea-ubuntu-26.04-arm-16-vcpu` when `use_avrea` is `true`, while `amd64`
+  uses `avrea-ubuntu-26.04-32-vcpu`) in `_resumable-profile.yml`, and on
+  `ubuntu-26.04-arm` across `build-install.yml`, `build-gce.yml`, and
+  `build-oci.yml`. `setup`, `prune`, and `cleanup` in the resumable pipeline
+  always run on GitHub-hosted `ubuntu-26.04`.
 
 ### Extension Boundaries
 

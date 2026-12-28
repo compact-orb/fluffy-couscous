@@ -168,12 +168,49 @@ def _extract_jobs(text: str) -> dict[str, list[str]]:
     return jobs
 
 
-def _job_timeout_minutes(job_lines: list[str]) -> int | None:
+def _job_timeout_minutes(
+    job_lines: list[str],
+) -> tuple[int, int | None] | None:
     for line in job_lines:
-        match = re.match(r"^    timeout-minutes:\s*(\d+)\s*$", line)
-        if match:
-            return int(match.group(1))
+        static_match = re.match(r"^    timeout-minutes:\s*(\d+)\s*$", line)
+        if static_match:
+            return (int(static_match.group(1)), None)
+        cond_match = re.match(
+            r"^    timeout-minutes:\s*\$\{\{\s*"
+            r"inputs\.github_hosted\s*&&\s*(\d+)\s*\|\|\s*(\d+)\s*"
+            r"\}\}\s*$",
+            line,
+        )
+        if cond_match:
+            return (int(cond_match.group(1)), int(cond_match.group(2)))
     return None
+
+
+def _declares_boolean_github_hosted_input(text: str) -> bool:
+    header_lines = text.split("\njobs:\n", 1)[0].splitlines()
+    for idx, line in enumerate(header_lines):
+        if not re.match(r"^    inputs:\s*$", line):
+            continue
+        inputs_block = _collect_block(header_lines, idx + 1, 4)
+        for in_idx, in_line in enumerate(inputs_block):
+            if not re.match(r"^      github_hosted:\s*$", in_line):
+                continue
+            gh_block = _collect_block(inputs_block, in_idx + 1, 6)
+            if any(
+                re.match(r"^        type:\s*boolean(?:\s+#.*|\s*)$", field)
+                for field in gh_block
+            ):
+                return True
+    return False
+
+
+def _job_has_static_github_hosted_runner(job_lines: list[str]) -> bool:
+    for line in job_lines:
+        match = re.match(r"^    runs-on:\s*([^\s#]+)\s*(?:#.*)?$", line)
+        if match:
+            runner = match.group(1).strip("\"'")
+            return runner.startswith("ubuntu-")
+    return False
 
 
 class TestWorkflowSecurity(unittest.TestCase):
@@ -442,7 +479,9 @@ class TestWorkflowSecurity(unittest.TestCase):
 
     def test_all_execution_jobs_declare_timeout_minutes(self) -> None:
         for wf in sorted(WORKFLOWS_DIR.glob("*.yml")):
-            jobs = _extract_jobs(wf.read_text(encoding="utf-8"))
+            text = wf.read_text(encoding="utf-8")
+            has_gh_hosted_input = _declares_boolean_github_hosted_input(text)
+            jobs = _extract_jobs(text)
             for job_id, job_lines in jobs.items():
                 if any(
                     re.match(r"^    uses:\s*", line) for line in job_lines
@@ -458,8 +497,105 @@ class TestWorkflowSecurity(unittest.TestCase):
                         ),
                     )
                     assert timeout is not None
-                    self.assertGreater(timeout, 0)
-                    self.assertLessEqual(timeout, 360)
+                    hosted_timeout, non_hosted_timeout = timeout
+                    self.assertGreater(hosted_timeout, 0)
+                    self.assertLessEqual(hosted_timeout, 360)
+                    if non_hosted_timeout is not None:
+                        self.assertTrue(
+                            has_gh_hosted_input,
+                            msg=(
+                                f"{wf.name} job {job_id} uses conditional "
+                                "inputs.github_hosted timeout without "
+                                "declaring boolean github_hosted input"
+                            ),
+                        )
+                        self.assertGreater(non_hosted_timeout, 0)
+                        self.assertLessEqual(non_hosted_timeout, 1440)
+                        if non_hosted_timeout > 360:
+                            self.assertFalse(
+                                _job_has_static_github_hosted_runner(
+                                    job_lines
+                                ),
+                                msg=(
+                                    f"{wf.name} job {job_id} allows >360m "
+                                    "timeout on a static ubuntu-* runner"
+                                ),
+                            )
+
+    def test_job_timeout_minutes_parser_edges(self) -> None:
+        self.assertEqual(
+            _job_timeout_minutes(["    timeout-minutes: 360"]), (360, None)
+        )
+        self.assertEqual(
+            _job_timeout_minutes(
+                [
+                    "    timeout-minutes: "
+                    "${{ inputs.github_hosted && 360 || 1440 }}"
+                ]
+            ),
+            (360, 1440),
+        )
+        self.assertIsNone(
+            _job_timeout_minutes(
+                ["    timeout-minutes: ${{ inputs.timeout }}"]
+            )
+        )
+        self.assertIsNone(
+            _job_timeout_minutes(
+                [
+                    "    timeout-minutes: "
+                    "${{ inputs.github_hosted && 360 || inputs.timeout }}"
+                ]
+            )
+        )
+        self.assertIsNone(
+            _job_timeout_minutes(["    runs-on: ubuntu-26.04"])
+        )
+
+        self.assertTrue(
+            _declares_boolean_github_hosted_input(
+                "on:\n  workflow_call:\n    inputs:\n"
+                "      github_hosted:\n        type: boolean\n"
+                "        required: true\njobs:\n"
+            )
+        )
+        self.assertTrue(
+            _declares_boolean_github_hosted_input(
+                "on:\n  workflow_call:\n    inputs:\n"
+                "      github_hosted:\n        description: >-\n"
+                "          line 1\n\n          line 2\n"
+                "        type: boolean\njobs:\n"
+            )
+        )
+        self.assertFalse(
+            _declares_boolean_github_hosted_input(
+                "on:\n  workflow_call:\n    inputs:\n"
+                "      github_hosted:\n        type: string\njobs:\n"
+            )
+        )
+        self.assertFalse(
+            _declares_boolean_github_hosted_input(
+                "on:\n  workflow_call:\n    secrets:\n"
+                "      github_hosted:\n        description: fake\n"
+                "        type: boolean\njobs:\n"
+            )
+        )
+
+        self.assertTrue(
+            _job_has_static_github_hosted_runner(
+                ["    runs-on: ubuntu-26.04"]
+            )
+        )
+        self.assertTrue(
+            _job_has_static_github_hosted_runner(
+                ["    runs-on: ubuntu-26.04-arm"]
+            )
+        )
+        self.assertFalse(
+            _job_has_static_github_hosted_runner(
+                ["    runs-on: >-", "      ${{ inputs.runner }}"]
+            )
+        )
 
     def test_ci_workflow_configures_apt_retries_and_noninteractive(
         self,

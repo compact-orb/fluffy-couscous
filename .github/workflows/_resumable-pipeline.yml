@@ -17,12 +17,23 @@ on:
         required: false
         type: string
         default: ubuntu-26.04
+      arm_runner:
+        description: GitHub Actions ARM64 runner label
+        required: false
+        type: string
+        default: ubuntu-26.04-arm
       github_hosted:
         description: >-
           Use GitHub-hosted runner setup, Btrfs loopback image, and CRIU resume
         required: false
         type: boolean
         default: true
+      use_avrea:
+        description: >-
+          Run attempts on Avrea runners and disable GitHub-hosted setup
+        required: false
+        type: boolean
+        default: false
       profile:
         description: Single profile for bootstrap mode
         required: false
@@ -117,7 +128,7 @@ permissions:
 jobs:
   setup:
     name: Setup
-    runs-on: ${{ inputs.runner }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       profiles: ${{ steps.matrix.outputs.profiles }}
@@ -150,8 +161,8 @@ jobs:
 
   prune:
     name: Prune Stale Snapshots
-    if: ${{ inputs.github_hosted }}
-    runs-on: ${{ inputs.runner }}
+    if: ${{ inputs.github_hosted && !inputs.use_avrea }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - name: Optimize Runner Network
@@ -205,8 +216,12 @@ jobs:
       profile: ${{ matrix.profile }}
       mode: ${{ inputs.mode }}
       max_attempts: ${{ inputs.max_attempts }}
-      runner: ${{ inputs.runner }}
-      github_hosted: ${{ inputs.github_hosted }}
+      runner: >-
+        ${{ inputs.use_avrea && 'avrea-ubuntu-26.04-32-vcpu' || inputs.runner }}
+      arm_runner: >-
+        ${{ inputs.use_avrea && 'avrea-ubuntu-26.04-arm-16-vcpu' ||
+        inputs.arm_runner }}
+      github_hosted: ${{ inputs.github_hosted && !inputs.use_avrea }}
       config: ${{ toJson(inputs) }}
     secrets:
       SIGNING_KEY: ${{ secrets.SIGNING_KEY }}

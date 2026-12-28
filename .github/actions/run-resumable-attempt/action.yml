@@ -146,6 +146,7 @@ runs:
         RESUME_ENCRYPTION_KEY: ${{ inputs.resume_encryption_key }}
         MODE: ${{ fromJson(inputs.config).mode }}
         BUILD_TIMEOUT: ${{ fromJson(inputs.config).timeout }}
+        USE_AVREA: ${{ fromJson(inputs.config).use_avrea }}
         NO_JOBS: ${{ fromJson(inputs.config).no_jobs }}
         SEED_ARCH: ${{ fromJson(inputs.config).seed_arch }}
         SEED_NAME: ${{ fromJson(inputs.config).seed_name }}

@@ -41,7 +41,13 @@ on:
         required: false
         type: string
         default: "330m"
-        # default: "" # Disabled for Avrea
+      use_avrea:
+        description: >-
+          Run attempts on Avrea runners (32-vCPU x86_64 / 16-vCPU arm64),
+          disabling GitHub-hosted setup and default 330m timeout
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -57,9 +63,6 @@ jobs:
     with:
       mode: update
       max_attempts: 4
-      # For Avrea:
-      # runner: avrea-ubuntu-26.04-32-vcpu
-      # github_hosted: false
       profiles: ${{ inputs.profiles }}
       packages: ${{ inputs.packages }}
       usepkg_exclude: ${{ inputs.usepkg_exclude }}
@@ -67,6 +70,7 @@ jobs:
       fix_binhost: ${{ inputs.fix_binhost }}
       no_jobs: ${{ inputs.no_jobs }}
       timeout: ${{ inputs.timeout }}
+      use_avrea: ${{ inputs.use_avrea }}
     secrets:
       SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
       S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}

@@ -19,6 +19,10 @@ on:
         description: GitHub Actions runner label
         required: true
         type: string
+      arm_runner:
+        description: GitHub Actions ARM64 runner label
+        required: true
+        type: string
       github_hosted:
         description: >-
           Use GitHub-hosted runner setup, Btrfs loopback image, and CRIU resume
@@ -52,9 +56,9 @@ jobs:
   attempt-1:
     name: Attempt 1
     runs-on: >-
-      ${{ contains(inputs.profile, 'arm64') && 'ubuntu-26.04-arm' ||
+      ${{ contains(inputs.profile, 'arm64') && inputs.arm_runner ||
       inputs.runner }}
-    timeout-minutes: 360
+    timeout-minutes: ${{ inputs.github_hosted && 360 || 1440 }}
     outputs:
       has_resume: ${{ steps.attempt.outputs.has_resume }}
       resume_stage: ${{ steps.attempt.outputs.resume_stage }}
@@ -86,7 +90,7 @@ jobs:
       inputs.github_hosted && inputs.max_attempts >= 2 &&
       needs.attempt-1.outputs.has_resume == 'true'
     runs-on: >-
-      ${{ contains(inputs.profile, 'arm64') && 'ubuntu-26.04-arm' ||
+      ${{ contains(inputs.profile, 'arm64') && inputs.arm_runner ||
       inputs.runner }}
     timeout-minutes: 360
     outputs:
@@ -125,7 +129,7 @@ jobs:
       inputs.github_hosted && inputs.max_attempts >= 3 &&
       needs.attempt-2.outputs.has_resume == 'true'
     runs-on: >-
-      ${{ contains(inputs.profile, 'arm64') && 'ubuntu-26.04-arm' ||
+      ${{ contains(inputs.profile, 'arm64') && inputs.arm_runner ||
       inputs.runner }}
     timeout-minutes: 360
     outputs:
@@ -164,7 +168,7 @@ jobs:
       inputs.github_hosted && inputs.max_attempts >= 4 &&
       needs.attempt-3.outputs.has_resume == 'true'
     runs-on: >-
-      ${{ contains(inputs.profile, 'arm64') && 'ubuntu-26.04-arm' ||
+      ${{ contains(inputs.profile, 'arm64') && inputs.arm_runner ||
       inputs.runner }}
     timeout-minutes: 360
     outputs:
@@ -203,7 +207,7 @@ jobs:
       inputs.github_hosted && inputs.max_attempts >= 5 &&
       needs.attempt-4.outputs.has_resume == 'true'
     runs-on: >-
-      ${{ contains(inputs.profile, 'arm64') && 'ubuntu-26.04-arm' ||
+      ${{ contains(inputs.profile, 'arm64') && inputs.arm_runner ||
       inputs.runner }}
     timeout-minutes: 360
     outputs:
@@ -242,7 +246,7 @@ jobs:
       inputs.github_hosted && inputs.max_attempts >= 6 &&
       needs.attempt-5.outputs.has_resume == 'true'
     runs-on: >-
-      ${{ contains(inputs.profile, 'arm64') && 'ubuntu-26.04-arm' ||
+      ${{ contains(inputs.profile, 'arm64') && inputs.arm_runner ||
       inputs.runner }}
     timeout-minutes: 360
     outputs:
@@ -281,7 +285,7 @@ jobs:
       inputs.github_hosted && inputs.max_attempts >= 7 &&
       needs.attempt-6.outputs.has_resume == 'true'
     runs-on: >-
-      ${{ contains(inputs.profile, 'arm64') && 'ubuntu-26.04-arm' ||
+      ${{ contains(inputs.profile, 'arm64') && inputs.arm_runner ||
       inputs.runner }}
     timeout-minutes: 360
     outputs:
@@ -320,7 +324,7 @@ jobs:
       inputs.github_hosted && inputs.max_attempts >= 8 &&
       needs.attempt-7.outputs.has_resume == 'true'
     runs-on: >-
-      ${{ contains(inputs.profile, 'arm64') && 'ubuntu-26.04-arm' ||
+      ${{ contains(inputs.profile, 'arm64') && inputs.arm_runner ||
       inputs.runner }}
     timeout-minutes: 360
     outputs:
@@ -354,7 +358,7 @@ jobs:
 
   cleanup:
     name: Cleanup Snapshots
-    runs-on: ${{ inputs.runner }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     needs:
       - attempt-1

@@ -21,10 +21,18 @@ normalize_atoms() {
     sed 's/#.*//; s/\r//' <<< "${1}" | tr '\n' ' '
 }
 
+effective_timeout="${BUILD_TIMEOUT:-}"
+effective_timeout="${effective_timeout//$'\r'/}"
+use_avrea="${USE_AVREA:-false}"
+use_avrea="${use_avrea//$'\r'/}"
+if [[ "${use_avrea}" == "true" && "${effective_timeout}" == "330m" ]]; then
+    effective_timeout=""
+fi
+
 args=(
     --profile="${TARGET_PROFILE}"
     --start-time="${JOB_START_TIME}"
-    --timeout="${BUILD_TIMEOUT}"
+    --timeout="${effective_timeout}"
 )
 if [[ "${NO_JOBS}" == "true" ]]; then
     args+=(--no-jobs)
