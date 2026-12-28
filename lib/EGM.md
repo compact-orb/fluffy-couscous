@@ -126,8 +126,10 @@ sourced individually with no load-time traps or `readonly` mutations.
     (populates caller variables via `parse_profile` with
     `validate_path_segment` and `validate_relative_path`), `get_profile_arch`
     (extracts first segment of `repo_profile`), `get_root_partition_type`,
-    `get_efi_arch`, `list_profiles`, `read_package_list`,
-    `resolve_profile_packages`, `resolve_pre_packages`.
+    `get_efi_arch`, `list_profiles`, `resolve_profiles` (validates and
+    deduplicates whitespace-separated profile overrides against
+    `list_profiles`, defaulting to all configured profiles when empty),
+    `read_package_list`, `resolve_profile_packages`, `resolve_pre_packages`.
 - **LIFO managed resources & hooks (`lib/common/resources.sh`)**:
   - `check_root` (marks `WORK_DIR` `rprivate` if in `/proc/mounts`).
   - `reexec_private_mount_namespace(guard_var, script_path, args...)`

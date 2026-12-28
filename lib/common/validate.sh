@@ -198,6 +198,63 @@ list_profiles() {
         "${WORK_DIR}/config/profiles"
 }
 
+# Resolves a whitespace-separated list of requested profiles against
+# config/profiles (preserving order and deduplicating). When empty or
+# whitespace-only, prints all profiles from config/profiles.
+resolve_profiles() {
+    local requested="${1-}"
+    local known_output
+    known_output="$(list_profiles)" || return 1
+
+    local -a known_profiles=()
+    local known
+    while IFS= read -r known; do
+        if [[ -n "${known}" ]]; then
+            known_profiles+=("${known}")
+        fi
+    done <<< "${known_output}"
+
+    requested="${requested//$'\r'/}"
+    requested="${requested//$'\n'/ }"
+    if [[ -z "${requested//[[:space:]]/}" ]]; then
+        if (( ${#known_profiles[@]} > 0 )); then
+            printf "%s\n" "${known_profiles[@]}"
+        fi
+        return 0
+    fi
+
+    local -a requested_profiles=()
+    IFS=$' \t' read -r -a requested_profiles <<< "${requested}"
+
+    local -a selected_profiles=()
+    local req valid dup seen
+    for req in "${requested_profiles[@]}"; do
+        valid=0
+        for known in "${known_profiles[@]}"; do
+            if [[ "${req}" == "${known}" ]]; then
+                valid=1
+                break
+            fi
+        done
+        if (( ! valid )); then
+            log_error "Unknown profile: ${req}"
+            return 1
+        fi
+        dup=0
+        for seen in "${selected_profiles[@]}"; do
+            if [[ "${req}" == "${seen}" ]]; then
+                dup=1
+                break
+            fi
+        done
+        if (( ! dup )); then
+            selected_profiles+=("${req}")
+        fi
+    done
+
+    printf "%s\n" "${selected_profiles[@]}"
+}
+
 # Reads space-separated package atoms from one or more plain-text list files.
 read_package_list() {
     awk '

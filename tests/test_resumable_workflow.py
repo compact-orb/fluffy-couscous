@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -1454,6 +1455,168 @@ fi
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         self.assertNotIn("\r", res.stdout)
         self.assertEqual(res.stdout, "A=[hello\nworld]\nB=[cleanvalue]\n")
+
+
+class TestResumableProfileSelection(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="profile-select-test-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _configured_profiles() -> list[str]:
+        profiles: list[str] = []
+        raw_lines = (REPO_ROOT / "config" / "profiles").read_text(
+            encoding="utf-8"
+        )
+        for raw in raw_lines.splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if line:
+                profiles.append(line.split()[0])
+        return profiles
+
+    def _run_generate_matrix(
+        self,
+        *,
+        mode: str,
+        input_profile: str = "",
+        input_profiles: str = "",
+    ) -> tuple[subprocess.CompletedProcess[str], Path]:
+        pipeline_text = PIPELINE_YML.read_text(encoding="utf-8")
+        setup_block = TestResumableWorkflowStructure._extract_job_block(
+            pipeline_text, "setup"
+        )
+        run_script = TestFinalAttemptExhaustion._extract_run_script(
+            setup_block, "Generate Profile Matrix"
+        )
+        gh_out = self.tmp / "github_output"
+        gh_out.write_text("", encoding="utf-8")
+        env = os.environ.copy()
+        env.update(
+            {
+                "GITHUB_OUTPUT": str(gh_out),
+                "INPUT_PROFILE": input_profile,
+                "INPUT_PROFILES": input_profiles,
+                "MODE": mode,
+            }
+        )
+        res = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", run_script],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+        return res, gh_out
+
+    def test_build_update_and_pipeline_wire_profiles_input(self) -> None:
+        for wf_name in ("build.yml", "update.yml", "_resumable-pipeline.yml"):
+            with self.subTest(workflow=wf_name):
+                text = (WORKFLOWS_DIR / wf_name).read_text(encoding="utf-8")
+                inputs_block = text.split("\njobs:\n", 1)[0]
+                self.assertRegex(
+                    inputs_block,
+                    r"(?m)^      profiles:\n"
+                    r"        description: >-\n"
+                    r"(?:          .+\n)+"
+                    r"        required: false\n"
+                    r"        type: string\n"
+                    r'        default: ""$',
+                )
+                if wf_name != "_resumable-pipeline.yml":
+                    self.assertIn("profiles: ${{ inputs.profiles }}", text)
+                else:
+                    self.assertIn(
+                        "INPUT_PROFILES: ${{ inputs.profiles }}", text
+                    )
+                    self.assertIn("resolve_profiles", text)
+
+    def test_matrix_defaults_to_all_configured_profiles_when_empty(
+        self,
+    ) -> None:
+        expected = self._configured_profiles()
+        self.assertGreaterEqual(len(expected), 4)
+        for mode in ("build", "update"):
+            for raw_input in ("", "   \t\r\n  "):
+                with self.subTest(mode=mode, raw_input=raw_input):
+                    res, gh_out = self._run_generate_matrix(
+                        mode=mode, input_profiles=raw_input
+                    )
+                    self.assertEqual(res.returncode, 0, msg=res.stderr)
+                    line = gh_out.read_text(encoding="utf-8").strip()
+                    self.assertTrue(line.startswith("profiles="), msg=line)
+                    self.assertEqual(
+                        json.loads(line.removeprefix("profiles=")),
+                        expected,
+                    )
+
+    def test_matrix_selects_subset_preserves_order_and_deduplicates(
+        self,
+    ) -> None:
+        ps4 = "automatic-journey:amd64/ps4/gnome"
+        v3 = "automatic-journey:amd64/x86-64-v3/gnome"
+        arm = "automatic-journey:arm64/armv8.2-a/gnome"
+        cases = [
+            ("build", ps4, [ps4]),
+            ("update", f"{ps4}\r", [ps4]),
+            ("build", f"  {ps4}   {arm}  ", [ps4, arm]),
+            ("update", f"{v3}\t{ps4}\r\n{v3}\n{ps4}", [v3, ps4]),
+        ]
+        for mode, raw_input, expected in cases:
+            with self.subTest(mode=mode, raw_input=raw_input):
+                res, gh_out = self._run_generate_matrix(
+                    mode=mode, input_profiles=raw_input
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                line = gh_out.read_text(encoding="utf-8").strip()
+                self.assertEqual(
+                    json.loads(line.removeprefix("profiles=")),
+                    expected,
+                )
+
+    def test_matrix_rejects_unknown_and_injection_profiles(self) -> None:
+        canary = self.tmp / "matrix-canary"
+        ps4 = "automatic-journey:amd64/ps4/gnome"
+        bad_inputs = [
+            "automatic-journey:amd64/ps4/gnmoe",
+            f"{ps4} unknown:amd64/nope/gnome",
+            f"{ps4}$(touch {canary})",
+            f"{ps4} `touch {canary}`",
+            f'{ps4}"; touch {canary}; #',
+            f"{ps4}\n$(touch {canary})",
+            "#",
+            "*",
+            ".*",
+            "--help",
+        ]
+        for mode in ("build", "update"):
+            for bad in bad_inputs:
+                with self.subTest(mode=mode, profiles=bad):
+                    res, gh_out = self._run_generate_matrix(
+                        mode=mode, input_profiles=bad
+                    )
+                    self.assertFalse(canary.exists())
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("Unknown profile:", res.stderr)
+                    self.assertEqual(gh_out.read_text(encoding="utf-8"), "")
+
+    def test_bootstrap_mode_ignores_profiles_and_uses_profile_input(
+        self,
+    ) -> None:
+        target = "custom-repo:amd64/custom/stage"
+        res, gh_out = self._run_generate_matrix(
+            mode="bootstrap",
+            input_profile=f"{target}\r",
+            input_profiles="ignored-invalid-profile",
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        line = gh_out.read_text(encoding="utf-8").strip()
+        self.assertEqual(
+            json.loads(line.removeprefix("profiles=")),
+            [target],
+        )
 
 
 if __name__ == "__main__":

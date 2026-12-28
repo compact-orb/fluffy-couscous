@@ -28,6 +28,13 @@ on:
         required: false
         type: string
         default: ""
+      profiles:
+        description: >-
+          Space-separated profiles in repository:profile format (build/update;
+          leave empty for config/profiles)
+        required: false
+        type: string
+        default: ""
       seed_arch:
         description: Stage seed architecture (bootstrap)
         required: false
@@ -128,15 +135,16 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           INPUT_PROFILE: ${{ inputs.profile }}
+          INPUT_PROFILES: ${{ inputs.profiles }}
         run: |
           if [[ "${MODE}" == "bootstrap" ]]; then
             matrix_json="$(jq --arg profile "${INPUT_PROFILE//$'\r'/}" \
               --compact-output --null-input '[$profile]')"
           else
             source lib/core.sh
-            matrix_json="$(list_profiles | \
-              jq --compact-output --raw-input --slurp \
-              '[split("\n")[] | select(test("\\S"))]')"
+            profiles_list="$(resolve_profiles "${INPUT_PROFILES:-}")"
+            matrix_json="$(jq --compact-output --raw-input --slurp \
+              '[split("\n")[] | select(test("\\S"))]' <<< "${profiles_list}")"
           fi
           echo "profiles=${matrix_json}" >> "$GITHUB_OUTPUT"
 

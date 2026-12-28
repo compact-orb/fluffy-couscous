@@ -324,6 +324,62 @@ class TestInputValidation(unittest.TestCase):
                 "/arm64/armv8.2-a/gnome", conf.read_text(encoding="utf-8")
             )
 
+    def test_resolve_profiles_handles_empty_and_missing_config(self) -> None:
+        fake_repo = self.tmp / "fake-repo"
+        shutil.copytree(REPO_ROOT / "lib", fake_repo / "lib")
+        (fake_repo / "config").mkdir()
+
+        # Empty (comments-only) config/profiles: empty request yields empty
+        # output, while any requested profile fails with Unknown profile.
+        profiles_file = fake_repo / "config" / "profiles"
+        profiles_file.write_text("# comment only\n\n", encoding="utf-8")
+        res_empty = subprocess.run(
+            [
+                "bash",
+                "-euo",
+                "pipefail",
+                "-c",
+                f'source "{fake_repo}/lib/core.sh"\nresolve_profiles ""\n',
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(res_empty.returncode, 0, msg=res_empty.stderr)
+        self.assertEqual(res_empty.stdout, "")
+
+        res_unknown = subprocess.run(
+            [
+                "bash",
+                "-euo",
+                "pipefail",
+                "-c",
+                f'source "{fake_repo}/lib/core.sh"\n'
+                'resolve_profiles "automatic-journey:amd64/ps4/gnome"\n',
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertNotEqual(res_unknown.returncode, 0)
+        self.assertIn("Unknown profile:", res_unknown.stderr)
+
+        # Missing config/profiles propagates failure from list_profiles.
+        profiles_file.unlink()
+        res_missing = subprocess.run(
+            [
+                "bash",
+                "-euo",
+                "pipefail",
+                "-c",
+                f'source "{fake_repo}/lib/core.sh"\nresolve_profiles ""\n',
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertNotEqual(res_missing.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

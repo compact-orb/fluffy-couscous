@@ -124,7 +124,9 @@ workflow defines input `choices`.
     `SECUREBOOT_KEY`, `RESUME_ENCRYPTION_KEY`).
   - `setup` (`timeout-minutes: 10`) runs a sparse checkout of `config` and
     `lib` and builds `profiles` JSON (single `inputs.profile` for `bootstrap`,
-    else `list_profiles` from `config/profiles`).
+    else `resolve_profiles` over optional space-separated `inputs.profiles`
+    validated against `list_profiles` / `config/profiles`, defaulting to all
+    configured profiles when empty).
   - Parallel `prune` job (`timeout-minutes: 15`,
     `if: ${{ inputs.github_hosted }}`, no `needs:` link from `profile`) runs
     `configure-apt-retries`, installs host `aria2` and `unzip` packages,
@@ -163,14 +165,15 @@ workflow defines input `choices`.
   `seed_arch`, `seed_name`, `seed_stage`, `workaround`, `fix_binhost`,
   `no_jobs`, `timeout`.
 - **`build.yml`** (`workflow_dispatch`): calls `_resumable-pipeline.yml`
-  (`mode: build`, `max_attempts: 8`), exposing `packages`, `pre_packages`,
-  `usepkg_exclude`, `clean_binpkgs`, `fix_binhost`, `no_jobs`, `timeout`
-  (includes commented `avrea-ubuntu-26.04-32-vcpu` / `github_hosted: false`
-  self-hosted runner override).
+  (`mode: build`, `max_attempts: 8`), exposing `profiles`, `packages`,
+  `pre_packages`, `usepkg_exclude`, `clean_binpkgs`, `fix_binhost`, `no_jobs`,
+  `timeout` (includes commented `avrea-ubuntu-26.04-32-vcpu` /
+  `github_hosted: false` self-hosted runner override).
 - **`update.yml`** (`workflow_dispatch`): calls `_resumable-pipeline.yml`
-  (`mode: update`, `max_attempts: 4`), exposing `packages`, `usepkg_exclude`,
-  `skip_system`, `fix_binhost`, `no_jobs`, `timeout` (includes commented
-  `avrea-ubuntu-26.04-32-vcpu` / `github_hosted: false` override).
+  (`mode: update`, `max_attempts: 4`), exposing `profiles`, `packages`,
+  `usepkg_exclude`, `skip_system`, `fix_binhost`, `no_jobs`, `timeout`
+  (includes commented `avrea-ubuntu-26.04-32-vcpu` / `github_hosted: false`
+  override).
 - **`build-{install,gce,oci,ps4}.yml`** (`workflow_dispatch`): each takes
   required `profile`, sets `timeout-minutes: 180`, routes `arm64` profiles to
   `ubuntu-26.04-arm` (except `build-ps4.yml` fixed on `ubuntu-26.04`), runs
@@ -228,7 +231,9 @@ workflow defines input `choices`.
   `\r` from `TARGET_PROFILE` and `SUDO_PRESERVE_ENV` and validate
   `TARGET_PROFILE` against `list_profiles` before invoking `sudo` (never
   interpolating `${{ inputs.* }}` directly into `run:` shell code). `build.yml`
-  and `update.yml` derive matrix profiles from `list_profiles`, and
+  and `update.yml` resolve matrix profiles via `resolve_profiles` against
+  `list_profiles` (defaulting to all profiles in `config/profiles` when
+  `profiles` is empty and rejecting unknown entries before fanning out), and
   `run-resumable-attempt` strips `\r` from `SUDO_PRESERVE_ENV` and validates
   `packages`, `pre_packages`, and `usepkg_exclude` via `validate_package_atoms`
   before `sudo` (`bootstrap.yml` forwards `inputs.profile` and string options

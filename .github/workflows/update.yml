@@ -3,6 +3,13 @@ name: Update
 on:
   workflow_dispatch:
     inputs:
+      profiles:
+        description: >-
+          Space-separated profiles in repository:profile format (leave empty
+          for all in config/profiles)
+        required: false
+        type: string
+        default: ""
       packages:
         description: >-
           Space-separated package atoms to emerge oneshot before @system update
@@ -53,6 +60,7 @@ jobs:
       # For Avrea:
       # runner: avrea-ubuntu-26.04-32-vcpu
       # github_hosted: false
+      profiles: ${{ inputs.profiles }}
       packages: ${{ inputs.packages }}
       usepkg_exclude: ${{ inputs.usepkg_exclude }}
       skip_system: ${{ inputs.skip_system }}
