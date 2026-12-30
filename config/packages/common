@@ -52,6 +52,7 @@ net-firewall/nftables
 net-fs/nfs-utils
 net-libs/nodejs
 net-mail/mail-mcp
+net-misc/laughing-octo-spork
 net-misc/moonlight
 net-misc/mosh
 net-misc/networkmanager
